@@ -406,6 +406,104 @@ const make = Effect.gen(function* () {
     return yield* getSnapshot(input.swarmId);
   });
 
+  const runSwarmHeartbeat = Effect.fn("SwarmRuntimeService.runSwarmHeartbeat")(function* (
+    swarm: SwarmRecord,
+    nowMs: number,
+    options?: { readonly forceWake?: boolean | undefined },
+  ) {
+    const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+    const nextHeartbeatAt = IsoDateTime.make(
+      DateTime.formatIso(DateTime.makeUnsafe(nowMs + swarm.heartbeatIntervalSec * 1000)),
+    );
+    const reclaimed = yield* boardStore.reclaimExpiredLeases(swarm.id, nowIso);
+    const [data, chats, quotas, compute] = yield* Effect.all([
+      boardStore.listSwarmData(swarm.id),
+      buildChatSummaries(swarm),
+      quotaMonitor.getProviderQuotas(swarm),
+      quotaMonitor.getComputeState(swarm),
+    ]);
+
+    const watermarks = yield* Ref.get(heartbeatWatermarkRef);
+    const prev = watermarks.get(swarm.id) ?? {
+      lastCheckedAtIso: swarm.createdAt,
+      settledChildCount: 0,
+      allDoneNotified: false,
+    };
+
+    const openTasks = data.tasks.filter((t) => t.status === "open" || t.status === "blocked");
+    const inProgressTasks = data.tasks.filter((t) => t.status === "in_progress");
+    const childChats = chats.filter((c) => !c.isOrchestrator);
+    const runningChildren = childChats.filter(
+      (c) => c.status === "running" || c.status === "waiting",
+    );
+    const settledChildCount = childChats.length - runningChildren.length;
+    const newHumanMessages = data.messages.filter(
+      (m) => m.authorThreadId === null && m.createdAt > prev.lastCheckedAtIso,
+    );
+
+    const hasWorkOrChanges =
+      openTasks.length > 0 ||
+      reclaimed.length > 0 ||
+      newHumanMessages.length > 0 ||
+      settledChildCount > prev.settledChildCount;
+    const shouldNotifyAllDone =
+      !hasWorkOrChanges &&
+      data.tasks.length > 0 &&
+      openTasks.length === 0 &&
+      inProgressTasks.length === 0 &&
+      runningChildren.length === 0 &&
+      !prev.allDoneNotified;
+
+    yield* boardStore.updateSwarmState({ swarmId: swarm.id, nextHeartbeatAt }).pipe(Effect.ignore);
+
+    yield* Ref.update(heartbeatWatermarkRef, (current) => {
+      const next = new Map(current);
+      next.set(swarm.id, {
+        lastCheckedAtIso: nowIso,
+        settledChildCount,
+        allDoneNotified: prev.allDoneNotified || shouldNotifyAllDone,
+      });
+      return next;
+    });
+
+    if (!options?.forceWake && !hasWorkOrChanges && !shouldNotifyAllDone) {
+      return;
+    }
+
+    const quotaSummary = quotas
+      .map((q) => {
+        const w =
+          q.weeklyUsedPercent === null
+            ? "n/a"
+            : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
+        const s = q.sessionUsedPercent === null ? "" : ` (5h: ${q.sessionUsedPercent.toFixed(0)}%)`;
+        return `${q.label}: ${q.state} weekly=${w}${s}`;
+      })
+      .join("; ");
+    const lines = [
+      options?.forceWake ? `[Swarm Check Requested]` : `[Swarm Heartbeat]`,
+      `Board: ${openTasks.length} open/blocked, ${inProgressTasks.length} in_progress, ${data.tasks.filter((t) => t.status === "done").length} done.`,
+      `Chats: ${runningChildren.length} active, ${settledChildCount} settled/idle.`,
+      ...(reclaimed.length > 0
+        ? [
+            `Reclaimed ${reclaimed.length} expired task lease(s): ${reclaimed.map((t) => t.key).join(", ")}.`,
+          ]
+        : []),
+      ...(newHumanMessages.length > 0
+        ? [`Unread human board message(s): ${newHumanMessages.length}.`]
+        : []),
+      ...(shouldNotifyAllDone
+        ? [
+            "All board tasks are resolved and child chats are idle. Review outcomes, post a summary, and call swarm(action='control', controlAction='finish') if done.",
+          ]
+        : []),
+      `Quotas: ${quotaSummary || "none reported"}`,
+      `Compute: CPU ${compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}%.`,
+    ].join("\n");
+
+    yield* sendAutoWake(swarm.projectId, swarm.rootThreadId, lines);
+  });
+
   const control: SwarmRuntimeService["Service"]["control"] = Effect.fn(
     "SwarmRuntimeService.control",
   )(function* (input) {
@@ -494,6 +592,12 @@ const make = Effect.gen(function* () {
               notify: false,
             })
             .pipe(Effect.ignore);
+        }
+        break;
+      }
+      case "check_now": {
+        if (swarm.status === "running") {
+          yield* runSwarmHeartbeat(swarm, nowMs, { forceWake: true });
         }
         break;
       }
@@ -792,101 +896,7 @@ const make = Effect.gen(function* () {
       if (swarm.nextHeartbeatAt && swarm.nextHeartbeatAt > nowIso) {
         continue;
       }
-      const nextHeartbeatAt = IsoDateTime.make(
-        DateTime.formatIso(DateTime.makeUnsafe(nowMs + swarm.heartbeatIntervalSec * 1000)),
-      );
-      yield* Effect.gen(function* () {
-        const reclaimed = yield* boardStore.reclaimExpiredLeases(swarm.id, nowIso);
-        const [data, chats, quotas, compute] = yield* Effect.all([
-          boardStore.listSwarmData(swarm.id),
-          buildChatSummaries(swarm),
-          quotaMonitor.getProviderQuotas(swarm),
-          quotaMonitor.getComputeState(swarm),
-        ]);
-
-        const watermarks = yield* Ref.get(heartbeatWatermarkRef);
-        const prev = watermarks.get(swarm.id) ?? {
-          lastCheckedAtIso: swarm.createdAt,
-          settledChildCount: 0,
-          allDoneNotified: false,
-        };
-
-        const openTasks = data.tasks.filter((t) => t.status === "open" || t.status === "blocked");
-        const inProgressTasks = data.tasks.filter((t) => t.status === "in_progress");
-        const childChats = chats.filter((c) => !c.isOrchestrator);
-        const runningChildren = childChats.filter(
-          (c) => c.status === "running" || c.status === "waiting",
-        );
-        const settledChildCount = childChats.length - runningChildren.length;
-        const newHumanMessages = data.messages.filter(
-          (m) => m.authorThreadId === null && m.createdAt > prev.lastCheckedAtIso,
-        );
-
-        const hasWorkOrChanges =
-          openTasks.length > 0 ||
-          reclaimed.length > 0 ||
-          newHumanMessages.length > 0 ||
-          settledChildCount > prev.settledChildCount;
-        const shouldNotifyAllDone =
-          !hasWorkOrChanges &&
-          data.tasks.length > 0 &&
-          openTasks.length === 0 &&
-          inProgressTasks.length === 0 &&
-          runningChildren.length === 0 &&
-          !prev.allDoneNotified;
-
-        yield* boardStore
-          .updateSwarmState({ swarmId: swarm.id, nextHeartbeatAt })
-          .pipe(Effect.ignore);
-
-        yield* Ref.update(heartbeatWatermarkRef, (current) => {
-          const next = new Map(current);
-          next.set(swarm.id, {
-            lastCheckedAtIso: nowIso,
-            settledChildCount,
-            allDoneNotified: prev.allDoneNotified || shouldNotifyAllDone,
-          });
-          return next;
-        });
-
-        if (!hasWorkOrChanges && !shouldNotifyAllDone) {
-          return;
-        }
-
-        const quotaSummary = quotas
-          .map((q) => {
-            const w =
-              q.weeklyUsedPercent === null
-                ? "n/a"
-                : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
-            const s =
-              q.sessionUsedPercent === null ? "" : ` (5h: ${q.sessionUsedPercent.toFixed(0)}%)`;
-            return `${q.label}: ${q.state} weekly=${w}${s}`;
-          })
-          .join("; ");
-        const lines = [
-          `[Swarm Heartbeat]`,
-          `Board: ${openTasks.length} open/blocked, ${inProgressTasks.length} in_progress, ${data.tasks.filter((t) => t.status === "done").length} done.`,
-          `Chats: ${runningChildren.length} active, ${settledChildCount} settled/idle.`,
-          ...(reclaimed.length > 0
-            ? [
-                `Reclaimed ${reclaimed.length} expired task lease(s): ${reclaimed.map((t) => t.key).join(", ")}.`,
-              ]
-            : []),
-          ...(newHumanMessages.length > 0
-            ? [`Unread human board message(s): ${newHumanMessages.length}.`]
-            : []),
-          ...(shouldNotifyAllDone
-            ? [
-                "All board tasks are resolved and child chats are idle. Review outcomes, post a summary, and call swarm(action='control', controlAction='finish') if done.",
-              ]
-            : []),
-          `Quotas: ${quotaSummary || "none reported"}`,
-          `Compute: CPU ${compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}%.`,
-        ].join("\n");
-
-        yield* sendAutoWake(swarm.projectId, swarm.rootThreadId, lines);
-      }).pipe(Effect.ignore);
+      yield* runSwarmHeartbeat(swarm, nowMs).pipe(Effect.ignore);
     }
   });
 

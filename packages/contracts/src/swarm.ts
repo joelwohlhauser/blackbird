@@ -331,7 +331,14 @@ export const SwarmUpdateLimitsInput = Schema.Struct({
 });
 export type SwarmUpdateLimitsInput = typeof SwarmUpdateLimitsInput.Type;
 
-export const SwarmControlAction = Schema.Literals(["drain", "pause", "resume", "stop", "finish"]);
+export const SwarmControlAction = Schema.Literals([
+  "drain",
+  "pause",
+  "resume",
+  "stop",
+  "finish",
+  "check_now",
+]);
 export type SwarmControlAction = typeof SwarmControlAction.Type;
 
 export const SwarmControlInput = Schema.Struct({

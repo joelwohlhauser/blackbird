@@ -323,6 +323,15 @@ it.effect(
       yield* runtime.heartbeatTickNow();
       assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
 
+      // Manual check_now forces an immediate check even when board is quiet and resets nextHeartbeatAt.
+      const beforeCheckNow = (yield* runtime.getSnapshot(swarmId)).swarm.nextHeartbeatAt;
+      yield* TestClock.adjust(Duration.seconds(5));
+      const afterCheckNow = yield* runtime.control({ swarmId, action: "check_now" });
+      assert.notEqual(afterCheckNow.swarm.nextHeartbeatAt, beforeCheckNow);
+      const checkNowSends = yield* Ref.get(h.sendsRef);
+      assert.equal(checkNowSends.length, 1);
+      assert.include(checkNowSends[0]?.text ?? "", "[Swarm Check Requested]");
+
       // Add a task, then advance past next 180s heartbeat -> wakes Orchestrator once with mode: "auto"!
       const task = yield* runtime.createTask({
         swarmId,
@@ -332,9 +341,9 @@ it.effect(
       yield* TestClock.adjust(Duration.seconds(185));
       yield* runtime.heartbeatTickNow();
       const afterHeartbeatSends = yield* Ref.get(h.sendsRef);
-      assert.equal(afterHeartbeatSends.length, 1);
-      assert.equal(afterHeartbeatSends[0]?.threadId, h.rootThreadId);
-      assert.equal(afterHeartbeatSends[0]?.mode, "auto");
+      assert.equal(afterHeartbeatSends.length, 2);
+      assert.equal(afterHeartbeatSends[1]?.threadId, h.rootThreadId);
+      assert.equal(afterHeartbeatSends[1]?.mode, "auto");
 
       // Human message in #general immediately wakes Orchestrator!
       const generalId = snapshot.channels.find((c) => c.name === "general")!.id;
@@ -344,7 +353,7 @@ it.effect(
         body: "Please prioritize backend routes first.",
       });
       const afterGeneralPost = yield* Ref.get(h.sendsRef);
-      assert.equal(afterGeneralPost.length, 2);
+      assert.equal(afterGeneralPost.length, 3);
 
       // Spawn a swarm chat assigned to SWM-1 with a worktree.
       const spawned = yield* runtime.spawnSwarmChat({

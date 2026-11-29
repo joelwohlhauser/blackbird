@@ -387,6 +387,7 @@ import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { LinkedThreadPane } from "./chat/LinkedThreadPane";
 import SideThreadPane from "./chat/SideThreadPane";
 import { SwarmTabView } from "./swarm/SwarmTabView";
+import { SwarmThreadNowLine } from "./swarm/SwarmThreadNowLine";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
@@ -4036,6 +4037,15 @@ export default function ChatView(props: ChatViewProps) {
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
   const hasThreadNow =
     attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
+  const isSwarmRootThread =
+    activeThreadRef !== null &&
+    isServerThread &&
+    !embedded &&
+    (activeThread?.tags?.includes(SWARM_ROOT_TAG) === true ||
+      activeThreadShell?.tags?.includes(SWARM_ROOT_TAG) === true ||
+      rightPanelState.mainSurfaces.some((surface) => surface.kind === "swarm") ||
+      rightPanelState.surfaces.some((surface) => surface.kind === "swarm"));
+  const showSwarmThreadNow = isSwarmRootThread && !isWorking;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -4062,6 +4072,7 @@ export default function ChatView(props: ChatViewProps) {
   const timelineFooter =
     pendingHandoff === null &&
     !hasThreadNow &&
+    !showSwarmThreadNow &&
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
     !hasQueuedTurns ? null : (
@@ -4083,6 +4094,9 @@ export default function ChatView(props: ChatViewProps) {
           syncPhase={shownThreadSyncPhase}
           goal={goalNow}
         />
+        {showSwarmThreadNow && activeThreadRef ? (
+          <SwarmThreadNowLine threadRef={activeThreadRef} />
+        ) : null}
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
