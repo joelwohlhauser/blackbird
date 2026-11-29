@@ -69,6 +69,23 @@ export function SwarmChannelsPanel({
           </div>
         ) : (
           channelMessages.map((msgItem) => {
+            const isSystem = msgItem.authorThreadId === null && msgItem.authorLabel === "System";
+            if (isSystem) {
+              return (
+                <div
+                  key={msgItem.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/40 bg-muted/25 px-3 py-1.5 text-2xs text-muted-foreground"
+                >
+                  <span className="whitespace-pre-wrap">{msgItem.body}</span>
+                  <span className="shrink-0">
+                    {new Date(msgItem.createdAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                </div>
+              );
+            }
             const isUser = msgItem.authorThreadId === null && msgItem.authorLabel === "User";
             return (
               <div

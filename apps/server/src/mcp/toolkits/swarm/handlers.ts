@@ -176,6 +176,13 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
               compute: snapshot.compute,
             };
           }
+          case "update_brief": {
+            const brief = yield* required(input.brief, "brief");
+            const snapshot = yield* runtime
+              .updateBrief({ swarmId, brief })
+              .pipe(Effect.mapError(mapSwarmError));
+            return { swarm: snapshot.swarm };
+          }
           default:
             return yield* invalid(`Unsupported swarm write action: ${input.action}`);
         }
@@ -250,7 +257,6 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.parentMessageId !== undefined
                   ? { parentMessageId: input.parentMessageId }
                   : {}),
-                ...(input.notify !== undefined ? { notify: input.notify } : {}),
                 authorThreadId: identity.threadId,
                 authorLabel: identity.label,
               })
@@ -277,6 +283,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
               .updateTask({
                 swarmId,
                 taskId,
+                actorThreadId: identity.threadId,
                 ...(input.title !== undefined ? { title: input.title } : {}),
                 ...(input.description !== undefined ? { description: input.description } : {}),
                 ...(input.status !== undefined ? { status: input.status } : {}),

@@ -28,6 +28,7 @@ import {
   DEFAULT_SWARM_DEFAULTS,
   SWARM_ROOT_TAG,
   swarmTagForId,
+  truncateSwarmBrief,
   type EnvironmentId,
   type ModelSelection,
   type PreviewAnnotationPayload,
@@ -1681,6 +1682,7 @@ export function useComposerSend(input: ComposerSendInput) {
             rootThreadId: threadIdForSend,
             projectId: activeProject.id,
             title,
+            ...(trimmed ? { brief: truncateSwarmBrief(trimmed) } : {}),
             limits: resolvedLimits,
           },
         });

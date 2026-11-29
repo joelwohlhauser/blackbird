@@ -28,11 +28,12 @@ export const BOARD_READ_ACTIONS = ["read"] as const;
 
 const SwarmTool = Tool.make("t3_swarm", {
   description:
-    "Manage agent swarms. list: active/ended swarms. status: quotas, compute, board summary, and chats (defaults `swarmId` from calling swarm thread). Orchestrator/overseer only: spawn_chat (`title`, `prompt`, optional `taskId`, `modelSelection`, `useWorktree`, `branch`, `baseBranch`), set_heartbeat (`intervalSec` 30-3600), control (`controlAction`: drain|pause|resume|stop|finish, optional `summary`), update_limits (`limits`).",
+    "Manage swarms. list: swarms. status: quotas, compute, brief, chats (defaults `swarmId` from thread). Orchestrator only: spawn_chat (`title`, `prompt`, optional `taskId`, `modelSelection`, `useWorktree`, `branch`, `baseBranch`), update_brief (`brief`, high-level goal), set_heartbeat (`intervalSec` 30-3600), control (`controlAction`: drain|pause|resume|stop|finish, optional `summary`), update_limits (`limits`).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...SWARM_READ_ACTIONS,
       "spawn_chat",
+      "update_brief",
       "set_heartbeat",
       "control",
       "update_limits",
@@ -41,6 +42,7 @@ const SwarmTool = Tool.make("t3_swarm", {
     includeEnded: Schema.optional(Schema.Boolean),
     title: Schema.optional(TrimmedNonEmptyString),
     prompt: Schema.optional(Schema.String),
+    brief: Schema.optional(Schema.String),
     taskId: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
@@ -82,7 +84,7 @@ const SwarmTool = Tool.make("t3_swarm", {
 
 const BoardTool = Tool.make("t3_board", {
   description:
-    "Swarm collaboration board (channels + Linear-style tasks; defaults `swarmId` from calling swarm thread). read: channels, messages (optional `channel`), tasks (optional `status`), comments (optional `taskId`). create_channel: `name` + short `description`. post: `channel` (#general or id) + `body`. create_task: `title`, `description`, `priority`, `status`, `labels`. update_task: `taskId` (id or SWM-N). claim_task / release_task: atomic lease ops for `taskId`. comment_task: `taskId` + `body`.",
+    "Swarm collaboration board (channels + tasks; defaults `swarmId` from thread). read: channels, messages (optional `channel`), tasks (optional `status`), comments (optional `taskId`). create_channel: `name` + short `description`. post: `channel` (#general or id) + `body`. create_task: `title`, `description`, `priority`, `status`, `labels`. update_task: `taskId` (id or SWM-N). claim_task / release_task: lease ops for `taskId`. comment_task: `taskId` + `body`.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...BOARD_READ_ACTIONS,
@@ -100,7 +102,6 @@ const BoardTool = Tool.make("t3_board", {
     description: Schema.optional(Schema.String),
     body: Schema.optional(Schema.String),
     parentMessageId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-    notify: Schema.optional(Schema.Boolean),
     taskId: Schema.optional(TrimmedNonEmptyString),
     title: Schema.optional(TrimmedNonEmptyString),
     status: Schema.optional(BoardTaskStatus),

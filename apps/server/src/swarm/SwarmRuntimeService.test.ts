@@ -53,6 +53,7 @@ function makeRuntimeHarness() {
   const tagsDispatchedRef = Ref.makeUnsafe<Array<string>>([]);
   const registeredSwarmThreadsRef = Ref.makeUnsafe<Array<string>>([]);
   const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
+  const launchedInitialMessagesRef = Ref.makeUnsafe<Array<string>>([]);
   const shellsRef = Ref.makeUnsafe<Array<OrchestrationV2ThreadShell>>([]);
 
   const baseModelSelection: ModelSelection = {
@@ -164,6 +165,10 @@ function makeRuntimeHarness() {
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) =>
           Effect.gen(function* () {
+            yield* Ref.update(launchedInitialMessagesRef, (arr) => [
+              ...arr,
+              input.initialMessage?.text ?? "",
+            ]);
             const shell = {
               id: childThreadId,
               projectId: input.projectId,
@@ -295,6 +300,7 @@ function makeRuntimeHarness() {
     tagsDispatchedRef,
     registeredSwarmThreadsRef,
     removedWorktreesRef,
+    launchedInitialMessagesRef,
   };
 }
 
@@ -443,6 +449,149 @@ it.effect(
       assert.equal(reopened.swarm.status, "running");
       assert.equal(reopened.swarm.completionSummary, null);
       assert.equal((yield* Ref.get(h.sendsRef)).length, beforeCompletedWakeCount + 1);
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "manages brief updates, quiet channel system notices, wake rules, blocked task wakes, and task handoffs",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+
+      const initial = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Brief & wake rules swarm",
+        brief: "Initial high-level goal",
+        limits,
+      });
+      const swarmId = initial.swarm.id;
+      assert.equal(initial.swarm.brief, "Initial high-level goal");
+
+      const afterBriefUpdate = yield* runtime.updateBrief({
+        swarmId,
+        brief: "Updated architectural goal",
+      });
+      assert.equal(afterBriefUpdate.swarm.brief, "Updated architectural goal");
+
+      // Creating a domain channel posts a quiet System notice to #general without triggering heartbeats.
+      const backendChannel = yield* runtime.createChannel({
+        swarmId,
+        name: "backend",
+        description: "Backend API routes",
+      });
+      const snapAfterChannel = yield* runtime.getSnapshot(swarmId);
+      const generalChannel = snapAfterChannel.channels.find((c) => c.name === "general")!;
+      const systemMessages = snapAfterChannel.messages.filter(
+        (m) => m.channelId === generalChannel.id && m.authorLabel === "System",
+      );
+      assert.equal(systemMessages.length, 1);
+      assert.equal(systemMessages[0]?.notify, false);
+      assert.include(
+        systemMessages[0]?.body ?? "",
+        "Channel #backend was created: Backend API routes",
+      );
+
+      yield* TestClock.adjust(Duration.seconds(185));
+      yield* runtime.heartbeatTickNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+      // Human post in domain channel wakes orchestrator; non-root agent post in domain channel stays quiet.
+      yield* runtime.postMessage({
+        swarmId,
+        channelId: backendChannel.id,
+        body: "Human note in #backend",
+      });
+      const afterHumanDomainPost = yield* Ref.get(h.sendsRef);
+      assert.equal(afterHumanDomainPost.length, 1);
+      assert.include(afterHumanDomainPost[0]?.text ?? "", "New message in #backend");
+
+      yield* runtime.postMessage({
+        swarmId,
+        channelId: backendChannel.id,
+        authorThreadId: h.childThreadId,
+        authorLabel: "Worker",
+        body: "Quiet domain note",
+      });
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
+
+      // Non-root agent post in #general wakes the orchestrator immediately.
+      yield* runtime.postMessage({
+        swarmId,
+        channelId: generalChannel.id,
+        authorThreadId: h.childThreadId,
+        authorLabel: "Worker",
+        body: "Need a quick decision in general",
+      });
+      const afterAgentGeneralPost = yield* Ref.get(h.sendsRef);
+      assert.equal(afterAgentGeneralPost.length, 2);
+      assert.include(afterAgentGeneralPost[1]?.text ?? "", 'from agent "Worker" in #general');
+
+      // spawnSwarmChat includes task description + claimed hint when assigned, and omits channel fallback when unassigned.
+      const assignedTask = yield* runtime.createTask({
+        swarmId,
+        title: "Patch auth middleware",
+        description: "Validate token audience and expiry.",
+      });
+      yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Auth worker",
+        prompt: "Fix token validation",
+        taskId: assignedTask.key,
+      });
+      yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Open worker",
+        prompt: "Explore test coverage gaps",
+      });
+      const launchedTexts = yield* Ref.get(h.launchedInitialMessagesRef);
+      assert.include(launchedTexts[0] ?? "", "Assigned board task (already claimed for you):");
+      assert.include(launchedTexts[0] ?? "", "Validate token audience and expiry.");
+      assert.equal(launchedTexts[1], "Explore test coverage gaps");
+
+      // Worker marking a task blocked wakes orchestrator once; releasing already-blocked task does not double-wake.
+      const beforeBlockedCount = (yield* Ref.get(h.sendsRef)).length;
+      yield* runtime.updateTask({
+        swarmId,
+        taskId: assignedTask.key,
+        status: "blocked",
+        actorThreadId: h.childThreadId,
+      });
+      const afterBlockedUpdate = yield* Ref.get(h.sendsRef);
+      assert.equal(afterBlockedUpdate.length, beforeBlockedCount + 1);
+      assert.include(afterBlockedUpdate.at(-1)?.text ?? "", `${assignedTask.key}`);
+      assert.include(afterBlockedUpdate.at(-1)?.text ?? "", "was marked blocked");
+
+      yield* runtime.releaseTask({
+        swarmId,
+        taskId: assignedTask.key,
+        threadId: h.childThreadId,
+        nextStatus: "blocked",
+      });
+      assert.equal((yield* Ref.get(h.sendsRef)).length, beforeBlockedCount + 1);
+
+      // Direct transition to blocked via releaseTask from an open/in_progress task also wakes orchestrator.
+      const secondTask = yield* runtime.createTask({
+        swarmId,
+        title: "Check rate limiter",
+      });
+      yield* runtime.claimTask({
+        swarmId,
+        taskId: secondTask.key,
+        threadId: h.childThreadId,
+      });
+      yield* runtime.releaseTask({
+        swarmId,
+        taskId: secondTask.key,
+        threadId: h.childThreadId,
+        nextStatus: "blocked",
+      });
+      const afterReleaseBlocked = yield* Ref.get(h.sendsRef);
+      assert.equal(afterReleaseBlocked.length, beforeBlockedCount + 2);
+      assert.include(afterReleaseBlocked.at(-1)?.text ?? "", `${secondTask.key}`);
     }).pipe(Effect.provide(h.layer));
   },
 );

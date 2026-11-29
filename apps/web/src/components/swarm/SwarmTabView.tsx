@@ -15,6 +15,7 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   CpuIcon,
+  FileTextIcon,
   GaugeIcon,
   HashIcon,
   KanbanIcon,
@@ -31,6 +32,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { SwarmBriefPanel } from "./SwarmBriefPanel";
 import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
 import { SwarmChatsPanel } from "./SwarmChatsPanel";
 import { SwarmComputePanel } from "./SwarmComputePanel";
@@ -40,6 +42,7 @@ import { SwarmTasksPanel } from "./SwarmTasksPanel";
 export type SwarmRailSection =
   | { readonly kind: "quota" }
   | { readonly kind: "compute" }
+  | { readonly kind: "brief" }
   | { readonly kind: "tasks" }
   | { readonly kind: "channel"; readonly channelId: string }
   | { readonly kind: "chats" };
@@ -65,6 +68,7 @@ export interface SwarmTabViewContentProps {
   readonly snapshot: SwarmSnapshot;
   readonly onControl: (action: SwarmControlAction) => Promise<void>;
   readonly onUpdateLimits: (limits: SwarmLimits) => void;
+  readonly onUpdateBrief: (brief: string) => Promise<void>;
   readonly onCreateChannel: (input: {
     readonly name: string;
     readonly description: string | null;
@@ -91,6 +95,7 @@ export function SwarmTabViewContent({
   snapshot,
   onControl,
   onUpdateLimits,
+  onUpdateBrief,
   onCreateChannel,
   onPostMessage,
   onCreateTask,
@@ -195,6 +200,20 @@ export function SwarmTabViewContent({
             <div className="px-2 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
               {gt("BOARD")}
             </div>
+            <button
+              type="button"
+              onClick={() => setSection({ kind: "brief" })}
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                section.kind === "brief"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <FileTextIcon className="size-3.5" />
+                {gt("Brief")}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setSection({ kind: "tasks" })}
@@ -396,6 +415,8 @@ export function SwarmTabViewContent({
             samples={samples}
             onUpdateLimits={onUpdateLimits}
           />
+        ) : section.kind === "brief" ? (
+          <SwarmBriefPanel brief={swarm.brief} onUpdateBrief={onUpdateBrief} />
         ) : section.kind === "tasks" ? (
           <SwarmTasksPanel
             tasks={tasks}
@@ -434,6 +455,7 @@ export function SwarmTabView({
     swarmEnvironment.byRootThread({ environmentId, input: { rootThreadId } }),
   );
   const updateLimits = useAtomCommand(swarmEnvironment.updateLimits);
+  const updateBrief = useAtomCommand(swarmEnvironment.updateBrief);
   const controlSwarm = useAtomCommand(swarmEnvironment.control);
   const createChannel = useAtomCommand(swarmEnvironment.createChannel);
   const postMessage = useAtomCommand(swarmEnvironment.postMessage);
@@ -459,6 +481,9 @@ export function SwarmTabView({
       onUpdateLimits={(limits) => {
         void updateLimits({ environmentId, input: { swarmId: snapshot.swarm.id, limits } });
       }}
+      onUpdateBrief={async (brief) => {
+        await updateBrief({ environmentId, input: { swarmId: snapshot.swarm.id, brief } });
+      }}
       onCreateChannel={async ({ name, description }) => {
         await createChannel({
           environmentId,
@@ -473,7 +498,6 @@ export function SwarmTabView({
             channelId,
             body,
             parentMessageId: null,
-            notify: true,
           },
         });
       }}

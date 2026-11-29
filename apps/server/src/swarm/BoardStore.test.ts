@@ -1,10 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SWARM_DEFAULTS,
   IsoDateTime,
   ProjectId,
+  SWARM_BRIEF_MAX_CHARS,
+  SwarmId,
   SwarmRequestError,
   ThreadId,
   defaultSwarmLimitsFromDefaults,
@@ -16,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BoardSqlite from "./BoardSqlite.ts";
 import { BoardStore, layer as boardStoreLayer } from "./BoardStore.ts";
@@ -39,15 +43,24 @@ it.effect("createSwarm seeds #general and sequential SWM-N task keys", () =>
       rootThreadId,
       projectId,
       title: "Refactor auth",
+      brief: "x".repeat(SWARM_BRIEF_MAX_CHARS + 100),
       limits: defaultLimits,
       heartbeatIntervalSec: 180,
       initialTaskTitle: "Audit existing sessions",
     });
 
     assert.equal(created.swarm.status, "running");
+    assert.equal(created.swarm.brief.length, SWARM_BRIEF_MAX_CHARS);
+    assert.isTrue(created.swarm.brief.endsWith("…"));
     assert.equal(created.generalChannel.name, "general");
     assert.equal(created.initialTask?.key, "SWM-1");
     assert.equal(created.initialTask?.status, "open");
+
+    const updatedBrief = yield* store.updateSwarmBrief({
+      swarmId: created.swarm.id,
+      brief: "Updated high-level goal",
+    });
+    assert.equal(updatedBrief.brief, "Updated high-level goal");
 
     const task2 = yield* store.createTask({
       swarmId: created.swarm.id,
@@ -277,5 +290,82 @@ it.effect("persists swarms and board items to boards.sqlite across restarts", ()
     assert.equal(reloaded.swarm.title, "Persistent swarm");
     assert.equal(reloaded.swarm.heartbeatIntervalSec, 120);
     assert.equal(reloaded.tasks[0]?.title, "Survive restart");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("migrates legacy swarms table lacking a brief column", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "board-sqlite-migrate-" });
+    const dbPath = path.join(tempDir, "boards.sqlite");
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const legacySql = yield* SqlClient.SqlClient;
+        yield* legacySql.unsafe(`
+          CREATE TABLE swarms (
+            swarm_id TEXT PRIMARY KEY,
+            root_thread_id TEXT NOT NULL UNIQUE,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,
+            limits_json TEXT NOT NULL,
+            heartbeat_interval_sec INTEGER NOT NULL,
+            next_heartbeat_at TEXT,
+            paused_providers_json TEXT NOT NULL DEFAULT '{}',
+            completion_summary TEXT,
+            next_task_seq INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `);
+        yield* legacySql`
+          INSERT INTO swarms (
+            swarm_id,
+            root_thread_id,
+            project_id,
+            title,
+            status,
+            limits_json,
+            heartbeat_interval_sec,
+            created_at,
+            updated_at
+          )
+          VALUES (
+            'legacy-swarm-1',
+            'thread-legacy-root',
+            'project-legacy',
+            'Legacy swarm',
+            'running',
+            '{}',
+            180,
+            '2026-01-01T00:00:00.000Z',
+            '2026-01-01T00:00:00.000Z'
+          )
+        `;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath }))),
+    );
+
+    const storeLayer = boardStoreLayer.pipe(
+      Layer.provideMerge(BoardSqlite.makeLayer(dbPath)),
+      Layer.provide(NodeCrypto.layer),
+    );
+
+    const loaded = yield* Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const before = yield* store.getSwarm(SwarmId.make("legacy-swarm-1"));
+      const after = yield* store.updateSwarmBrief({
+        swarmId: SwarmId.make("legacy-swarm-1"),
+        brief: "Migrated swarm brief",
+      });
+      return { before, after };
+    }).pipe(Effect.provide(storeLayer));
+
+    assert.isTrue(Option.isSome(loaded.before));
+    if (Option.isSome(loaded.before)) {
+      assert.equal(loaded.before.value.brief, "");
+    }
+    assert.equal(loaded.after.brief, "Migrated swarm brief");
   }).pipe(Effect.provide(NodeServices.layer)),
 );

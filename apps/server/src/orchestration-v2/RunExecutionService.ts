@@ -46,6 +46,7 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import { BoardStore } from "../swarm/BoardStore.ts";
+import { buildSwarmAgentContext } from "../swarm/SwarmContextPrompt.ts";
 import * as AgentInstructions from "../skills/AgentInstructions.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2251,24 +2252,10 @@ export const layer: Layer.Layer<
                   const isRoot =
                     input.appThread.tags?.includes(SWARM_ROOT_TAG) === true ||
                     data.swarm.rootThreadId === input.run.threadId;
-                  const channelList = data.channels
-                    .map((c) => (c.description ? `#${c.name} (${c.description})` : `#${c.name}`))
-                    .join(", ");
-                  const openCount = data.tasks.filter(
-                    (t) => t.status === "open" || t.status === "blocked",
-                  ).length;
-                  const activeCount = data.tasks.filter((t) => t.status === "in_progress").length;
-                  return [
-                    "<blackbird_swarm_context>",
-                    `Swarm: "${data.swarm.title}" (swarmId="${data.swarm.id}", status="${data.swarm.status}")`,
-                    `Role: ${isRoot ? "Orchestrator (root thread)" : "Swarm Chat (participant thread)"}`,
-                    `Channels: ${channelList || "#general"}`,
-                    `Board Tasks: ${openCount} open/blocked, ${activeCount} in_progress`,
-                    isRoot
-                      ? "Coordinate work on the swarm board (use MCP tools `board` and `swarm`). Provide a concise `description` when creating channels with `board(action='create_channel')`. Spawn specialized participant chats across enabled providers respecting weekly/5h quotas and host limits, adjust heartbeat with `swarm(action='set_heartbeat')` if needed, call `swarm(action='control', controlAction='finish')` once all objectives are satisfied, or call `swarm(action='control', controlAction='resume')` if a completed/stopped swarm needs to reopen."
-                      : "Claim tasks on the swarm board with `board(action='claim_task')`, post progress updates and findings in the swarm channels (`#general` or domain channels), release or complete tasks via `board(action='update_task')`, and keep scope focused.",
-                    "</blackbird_swarm_context>",
-                  ].join("\n");
+                  return buildSwarmAgentContext(data, {
+                    threadId: input.run.threadId,
+                    isRoot,
+                  });
                 }),
                 Effect.orElseSucceed(() => ""),
               )

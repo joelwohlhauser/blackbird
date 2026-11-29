@@ -265,6 +265,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.swarmGetByRootThread]: AuthOrchestrationReadScope,
   [WS_METHODS.swarmList]: AuthOrchestrationReadScope,
   [WS_METHODS.swarmUpdateLimits]: AuthOrchestrationOperateScope,
+  [WS_METHODS.swarmUpdateBrief]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmControl]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmListDirtyWorktrees]: AuthOrchestrationReadScope,
   [WS_METHODS.swarmRemoveWorktrees]: AuthOrchestrationOperateScope,

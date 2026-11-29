@@ -529,6 +529,7 @@ import {
   SwarmRequestError,
   SwarmSnapshot,
   SwarmSubscribeInput,
+  SwarmUpdateBriefInput,
   SwarmUpdateLimitsInput,
 } from "./swarm.ts";
 
@@ -710,6 +711,7 @@ export const WS_METHODS = {
   swarmGetByRootThread: "swarm.getByRootThread",
   swarmList: "swarm.list",
   swarmUpdateLimits: "swarm.updateLimits",
+  swarmUpdateBrief: "swarm.updateBrief",
   swarmControl: "swarm.control",
   swarmListDirtyWorktrees: "swarm.listDirtyWorktrees",
   swarmRemoveWorktrees: "swarm.removeWorktrees",
@@ -2571,6 +2573,12 @@ const WsSwarmUpdateLimitsRpc = Rpc.make(WS_METHODS.swarmUpdateLimits, {
   error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsSwarmUpdateBriefRpc = Rpc.make(WS_METHODS.swarmUpdateBrief, {
+  payload: SwarmUpdateBriefInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsSwarmControlRpc = Rpc.make(WS_METHODS.swarmControl, {
   payload: SwarmControlInput,
   success: SwarmSnapshot,
@@ -2821,6 +2829,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSwarmGetByRootThreadRpc,
   WsSwarmListRpc,
   WsSwarmUpdateLimitsRpc,
+  WsSwarmUpdateBriefRpc,
   WsSwarmControlRpc,
   WsSwarmListDirtyWorktreesRpc,
   WsSwarmRemoveWorktreesRpc,

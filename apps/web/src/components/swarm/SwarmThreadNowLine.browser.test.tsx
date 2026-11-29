@@ -36,6 +36,7 @@ function makeSnapshot(overrides?: {
       rootThreadId,
       projectId: ProjectId.make("proj-1"),
       title: "Swarm Timer Test",
+      brief: "Verify auth cookies across routes",
       status: overrides?.status ?? "running",
       limits: {
         compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },

@@ -75,7 +75,8 @@ it.effect(
   "defaults swarmId from caller thread tag and lets orchestrator spawn chats + post on board",
   () =>
     Effect.gen(function* () {
-      const spawnedCalls: Array<unknown> = [];
+      const spawnResultCalls: Array<unknown> = [];
+      const briefCalls: Array<unknown> = [];
       const postCalls: Array<unknown> = [];
       const channelCalls: Array<unknown> = [];
 
@@ -87,6 +88,13 @@ it.effect(
             title: "Auditor",
             prompt: "Audit routes",
             taskId: "SWM-1",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+
+        yield* toolkit
+          .handle("t3_swarm", {
+            action: "update_brief",
+            brief: "Focus on API auth routes first.",
           })
           .pipe(Stream.unwrap, Stream.runCollect);
 
@@ -115,6 +123,7 @@ it.effect(
                   rootThreadId,
                   projectId: ProjectId.make("proj-1"),
                   title: "MCP Swarm",
+                  brief: "",
                   status: "running",
                   limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
                   heartbeatIntervalSec: 180,
@@ -145,13 +154,52 @@ it.effect(
               }),
             spawnSwarmChat: (input) =>
               Effect.sync(() => {
-                spawnedCalls.push(input);
+                spawnResultCalls.push(input);
                 return {
                   threadId: ThreadId.make("thread-child-mcp"),
                   title: input.title,
                   branch: "main",
                   worktreePath: null,
                   taskKey: "SWM-1",
+                };
+              }),
+            updateBrief: (input) =>
+              Effect.sync(() => {
+                briefCalls.push(input);
+                return {
+                  swarm: {
+                    id: swarmId,
+                    rootThreadId,
+                    projectId: ProjectId.make("proj-1"),
+                    title: "MCP Swarm",
+                    brief: input.brief,
+                    status: "running",
+                    limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+                    heartbeatIntervalSec: 180,
+                    nextHeartbeatAt: null,
+                    pausedProviders: {},
+                    completionSummary: null,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                    updatedAt: "2026-01-03T12:00:00.000Z" as never,
+                  },
+                  channels: [],
+                  messages: [],
+                  tasks: [],
+                  comments: [],
+                  chats: [],
+                  quotas: [],
+                  compute: {
+                    cpuPercent: 10,
+                    memoryPercent: 20,
+                    cpuCount: 8,
+                    totalMemoryBytes: 16_000_000_000,
+                    availableMemoryBytes: 12_000_000_000,
+                    maxCpuPercent: 50,
+                    maxMemoryPercent: 50,
+                    sliceName: null,
+                    linuxCgroupActive: false,
+                  },
+                  samples: [],
                 };
               }),
             createChannel: (input) =>
@@ -184,8 +232,9 @@ it.effect(
         ),
       );
 
-      expect(spawnedCalls).toHaveLength(1);
-      expect((spawnedCalls[0] as { swarmId: SwarmId }).swarmId).toBe(swarmId);
+      expect(spawnResultCalls).toHaveLength(1);
+      expect((spawnResultCalls[0] as { swarmId: SwarmId }).swarmId).toBe(swarmId);
+      expect(briefCalls).toEqual([{ swarmId, brief: "Focus on API auth routes first." }]);
       expect(channelCalls).toHaveLength(1);
       expect(channelCalls[0]).toMatchObject({
         swarmId,
@@ -213,13 +262,19 @@ it.effect(
             prompt: "Should fail",
           })
           .pipe(Stream.unwrap, Stream.runCollect);
+        const denyBrief = yield* toolkit
+          .handle("t3_swarm", {
+            action: "update_brief",
+            brief: "Unauthorized overwrite",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
         const claimOk = yield* toolkit
           .handle("t3_board", {
             action: "claim_task",
             taskId: "SWM-1",
           })
           .pipe(Stream.unwrap, Stream.runCollect);
-        return { denySpawn, claimOk };
+        return { denySpawn, denyBrief, claimOk };
       }).pipe(
         Effect.provide(
           handlersWith(
@@ -264,6 +319,12 @@ it.effect(
       };
       expect(denyResult.isFailure).toBe(true);
       expect(denyResult.result).toMatchObject({ code: "capability_denied" });
+      const denyBriefResult = Array.from(results.denyBrief).at(-1) as {
+        readonly isFailure?: boolean;
+        readonly result: { readonly code?: string };
+      };
+      expect(denyBriefResult.isFailure).toBe(true);
+      expect(denyBriefResult.result).toMatchObject({ code: "capability_denied" });
       expect(claimed).toHaveLength(1);
       expect((claimed[0] as { threadId: ThreadId }).threadId).toBe(childId);
     }),

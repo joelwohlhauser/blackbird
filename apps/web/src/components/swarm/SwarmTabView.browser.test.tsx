@@ -24,6 +24,7 @@ function makeFixtureSnapshot(): SwarmSnapshot {
       rootThreadId,
       projectId: ProjectId.make("proj-1"),
       title: "Fix Test Suite Swarm",
+      brief: "Ship release telemetry & fix flaky tests.",
       status: "running",
       limits: {
         compute: { maxCpuPercent: 50, maxMemoryPercent: 60 },
@@ -49,7 +50,19 @@ function makeFixtureSnapshot(): SwarmSnapshot {
         createdAt: t1,
       },
     ],
-    messages: [],
+    messages: [
+      {
+        id: "msg-sys-1",
+        swarmId,
+        channelId: "ch-general",
+        parentMessageId: null,
+        authorThreadId: null,
+        authorLabel: "System",
+        body: "Channel #backend was created: API routes & tests",
+        notify: false,
+        createdAt: t1,
+      },
+    ],
     tasks: [
       {
         id: "task-1",
@@ -156,6 +169,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const snapshot = makeFixtureSnapshot();
   const onControl = vi.fn(async () => {});
   const onUpdateLimits = vi.fn();
+  const onUpdateBrief = vi.fn(async () => {});
   const onCreateChannel = vi.fn(async () => {});
   const onPostMessage = vi.fn(async () => {});
   const onCreateTask = vi.fn(async () => {});
@@ -168,6 +182,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
       snapshot={snapshot}
       onControl={onControl}
       onUpdateLimits={onUpdateLimits}
+      onUpdateBrief={onUpdateBrief}
       onCreateChannel={onCreateChannel}
       onPostMessage={onPostMessage}
       onCreateTask={onCreateTask}
@@ -186,12 +201,29 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS
+  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS, with Brief above Tasks
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
   );
   expect(railSections).toEqual(["RESOURCES", "BOARD", "CHANNELS", "CHATS"]);
+  const boardButtons = Array.from(
+    screen.container.querySelectorAll('[data-swarm-rail-section="BOARD"] button'),
+    (el) => el.textContent?.trim(),
+  );
+  expect(boardButtons[0]).toBe("Brief");
+  expect(boardButtons[1]?.startsWith("Tasks")).toBe(true);
+
+  // Brief tab: view seeded brief, edit, and save
+  await page.getByRole("button", { name: "Brief" }).click();
+  await expect.element(page.getByText("Ship release telemetry & fix flaky tests.")).toBeVisible();
+  await page.getByRole("button", { name: "Edit" }).click();
+  const briefTextarea = page.getByPlaceholder(
+    "Describe the high-level goal and key direction for this swarm…",
+  );
+  await briefTextarea.fill("Ship release telemetry and stabilize CI.");
+  await page.getByRole("button", { name: "Save" }).click();
+  expect(onUpdateBrief).toHaveBeenCalledWith("Ship release telemetry and stabilize CI.");
 
   // Orchestrator chat is excluded from CHATS rail and SwarmChatsPanel.
   const chatsSection = screen.container.querySelector('[data-swarm-rail-section="CHATS"]');
@@ -246,6 +278,9 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   });
 
   await page.getByRole("button", { name: /^general/ }).click();
+  await expect
+    .element(page.getByText("Channel #backend was created: API routes & tests"))
+    .toBeVisible();
   await page
     .getByPlaceholder("Message #general (wakes Orchestrator)…")
     .fill("Focus on flaky tests.");

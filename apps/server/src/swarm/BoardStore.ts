@@ -15,6 +15,7 @@ import {
   SwarmRequestError,
   type SwarmStatus,
   ThreadId,
+  truncateSwarmBrief,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
@@ -57,6 +58,7 @@ interface SwarmRow {
   readonly root_thread_id: string;
   readonly project_id: string;
   readonly title: string;
+  readonly brief: string;
   readonly status: string;
   readonly limits_json: string;
   readonly heartbeat_interval_sec: number;
@@ -161,6 +163,7 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
   rootThreadId: ThreadId.make(row.root_thread_id),
   projectId: ProjectId.make(row.project_id),
   title: row.title,
+  brief: row.brief,
   status: row.status as SwarmStatus,
   limits: parseJsonRecord<SwarmLimits>(row.limits_json, {
     compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
@@ -245,6 +248,7 @@ export class BoardStore extends Context.Service<
       readonly rootThreadId: ThreadId;
       readonly projectId: ProjectId;
       readonly title: string;
+      readonly brief?: string | undefined;
       readonly limits: SwarmLimits;
       readonly heartbeatIntervalSec: number;
       readonly initialTaskTitle?: string | undefined;
@@ -269,6 +273,10 @@ export class BoardStore extends Context.Service<
     readonly updateSwarmLimits: (input: {
       readonly swarmId: SwarmId;
       readonly limits: SwarmLimits;
+    }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
+    readonly updateSwarmBrief: (input: {
+      readonly swarmId: SwarmId;
+      readonly brief: string;
     }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
     readonly updateSwarmState: (input: {
       readonly swarmId: SwarmId;
@@ -418,6 +426,7 @@ const make = Effect.gen(function* () {
   const createSwarm: BoardStore["Service"]["createSwarm"] = Effect.fn("BoardStore.createSwarm")(
     function* (input) {
       const title = input.title.trim() || "Swarm";
+      const brief = truncateSwarmBrief(input.brief ?? "");
       const createdAt = input.nowIso ?? (yield* nowIso());
       const swarmId = input.swarmId ?? SwarmId.make(yield* random.uuidV4());
       const generalChannelId = yield* random.uuidV4();
@@ -447,6 +456,7 @@ const make = Effect.gen(function* () {
                 root_thread_id,
                 project_id,
                 title,
+                brief,
                 status,
                 limits_json,
                 heartbeat_interval_sec,
@@ -462,6 +472,7 @@ const make = Effect.gen(function* () {
                 ${input.rootThreadId},
                 ${input.projectId},
                 ${title},
+                ${brief},
                 'running',
                 ${limitsJson},
                 ${input.heartbeatIntervalSec},
@@ -633,6 +644,28 @@ const make = Effect.gen(function* () {
             const rows = yield* sql<SwarmRow>`
               UPDATE swarms
               SET limits_json = ${limitsJson},
+                  updated_at = ${updatedAt}
+              WHERE swarm_id = ${input.swarmId}
+              RETURNING *
+            `;
+            return decodeSwarmRow(rows[0]!);
+          }),
+        ),
+      );
+      yield* emit({ swarmId: updated.id, kind: "swarm" });
+      return updated;
+    }),
+
+    updateSwarmBrief: Effect.fn("BoardStore.updateSwarmBrief")(function* (input) {
+      const updatedAt = yield* nowIso();
+      const brief = truncateSwarmBrief(input.brief);
+      const updated = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireSwarmRow(input.swarmId);
+            const rows = yield* sql<SwarmRow>`
+              UPDATE swarms
+              SET brief = ${brief},
                   updated_at = ${updatedAt}
               WHERE swarm_id = ${input.swarmId}
               RETURNING *

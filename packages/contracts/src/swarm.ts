@@ -129,11 +129,21 @@ export const SwarmProviderPauseState = Schema.Struct({
 });
 export type SwarmProviderPauseState = typeof SwarmProviderPauseState.Type;
 
+export const SWARM_BRIEF_MAX_CHARS = 1500;
+
+export function truncateSwarmBrief(raw: string, maxChars = SWARM_BRIEF_MAX_CHARS): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
 export const SwarmRecord = Schema.Struct({
   id: SwarmId,
   rootThreadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
+  brief: Schema.String,
   status: SwarmStatus,
   limits: SwarmLimits,
   heartbeatIntervalSec: SwarmHeartbeatIntervalSec,
@@ -312,6 +322,7 @@ export const SwarmCreateInput = Schema.Struct({
   rootThreadId: ThreadId,
   projectId: ProjectId,
   title: Schema.optionalKey(Schema.String),
+  brief: Schema.optionalKey(Schema.String),
   limits: Schema.optionalKey(SwarmLimits),
   initialTaskTitle: Schema.optionalKey(Schema.String),
 });
@@ -330,6 +341,12 @@ export const SwarmUpdateLimitsInput = Schema.Struct({
   limits: SwarmLimits,
 });
 export type SwarmUpdateLimitsInput = typeof SwarmUpdateLimitsInput.Type;
+
+export const SwarmUpdateBriefInput = Schema.Struct({
+  swarmId: SwarmId,
+  brief: Schema.String,
+});
+export type SwarmUpdateBriefInput = typeof SwarmUpdateBriefInput.Type;
 
 export const SwarmControlAction = Schema.Literals([
   "drain",
