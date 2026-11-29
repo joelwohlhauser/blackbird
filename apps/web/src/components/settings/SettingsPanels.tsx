@@ -389,9 +389,6 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt("Project Grouping")]
       : []),
-    ...(settings.sidebarShowThreadDetails !== DEFAULT_UNIFIED_SETTINGS.sidebarShowThreadDetails
-      ? ["Thread details"]
-      : []),
     ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
       ? [gt("Project order")]
       : []),
@@ -600,7 +597,6 @@ export function useSettingsRestore(onRestored?: () => void) {
       glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity,
       panelAnimationDurationMs: DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs,
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
-      sidebarShowThreadDetails: DEFAULT_UNIFIED_SETTINGS.sidebarShowThreadDetails,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
       sidebarWorkListLinksEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkListLinksEnabled,
@@ -860,21 +856,6 @@ export function GeneralSettingsPanel() {
                 ))}
               </SelectPopup>
             </Select>
-          }
-        />
-        <SettingsRow
-          {...setting("thread-details")}
-          description={gt(
-            "Show the worktree, branch, pull request, and agent under each thread. Off makes the sidebar more compact.",
-          )}
-          control={
-            <Switch
-              checked={settings.sidebarShowThreadDetails}
-              onCheckedChange={(checked) =>
-                updateSettings({ sidebarShowThreadDetails: Boolean(checked) })
-              }
-              aria-label={gt("Thread details")}
-            />
           }
         />
         <SettingsRow

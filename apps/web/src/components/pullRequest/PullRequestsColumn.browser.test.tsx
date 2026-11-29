@@ -4,10 +4,76 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import { registerCommands } from "../../shortcuts/dispatcher";
+import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import { PullRequestSearchInput } from "./PullRequestListFilters";
 import { PullRequestsColumn } from "./PullRequestsColumn";
 
 import "~/index.css";
+
+function createColumn(rightPanelOpen: boolean, scrollRef: RefObject<HTMLDivElement | null>) {
+  return (
+    <PullRequestsColumn
+      refreshing={false}
+      onRefresh={() => {}}
+      searchValue=""
+      involvement="all"
+      state="open"
+      host={undefined}
+      hostMenuOptions={[]}
+      onInvolvement={() => {}}
+      onState={() => {}}
+      onHost={() => {}}
+      searchInput={<input aria-label="Search pull requests" />}
+      sortMenu={null}
+      filtersMenu={null}
+      savedViewsMenu={null}
+      rightPanelControl={null}
+      titlebarControls={null}
+      rightPanelOpen={rightPanelOpen}
+      listBody={null}
+      scrollRef={scrollRef}
+    />
+  );
+}
+
+function dispatchFindShortcut(target: EventTarget = window) {
+  const event = new KeyboardEvent("keydown", {
+    key: "f",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe("PullRequestsColumn find shortcut", () => {
+  it("focuses the pull request search input on Cmd/Ctrl+F", async () => {
+    const scrollRef = createRef<HTMLDivElement>();
+    await using screen = await render(createColumn(false, scrollRef));
+
+    expect(dispatchFindShortcut().defaultPrevented).toBe(true);
+    await expect
+      .element(screen.getByRole("textbox", { name: "Search pull requests" }))
+      .toHaveFocus();
+  });
+
+  it("ignores Cmd/Ctrl+F while a dialog is open", async () => {
+    const scrollRef = createRef<HTMLDivElement>();
+    await using screen = await render(
+      <>
+        {createColumn(false, scrollRef)}
+        <div role="dialog">
+          <input aria-label="View name" />
+        </div>
+      </>,
+    );
+    const dialogInput = screen.getByRole("textbox", { name: "View name" });
+    await userEvent.click(dialogInput);
+    expect(dispatchFindShortcut(dialogInput.element()).defaultPrevented).toBe(false);
+    await expect.element(dialogInput).toHaveFocus();
+  });
+});
 
 function CondensedSearchColumn({
   scrollRef,
@@ -108,5 +174,34 @@ describe("PullRequestsColumn condensed search", () => {
     await expect
       .element(page.getByRole("button", { name: "Search pull requests" }))
       .toBeInTheDocument();
+  });
+});
+
+describe("PullRequestChecksPopover", () => {
+  it("keeps clicks inside the popover from selecting the parent row", async () => {
+    const onSelect = vi.fn();
+    await using screen = await render(
+      <button type="button" onClick={onSelect}>
+        <span>Open PR</span>
+        <PullRequestChecksPopover
+          checksState="failing"
+          checks={[
+            { name: "Lint", status: "failure", description: null, url: null },
+            { name: "Test", status: "success", description: null, url: null },
+          ]}
+        />
+      </button>,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Checks: Some checks were not successful" }),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Show all" }));
+    await expect.element(page.getByText("Test", { exact: true })).toBeInTheDocument();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByText("Open PR", { exact: true }));
+    expect(onSelect).toHaveBeenCalledOnce();
   });
 });

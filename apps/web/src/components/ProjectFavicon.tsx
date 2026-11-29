@@ -4,7 +4,7 @@ import {
   isProjectFaviconFallbackUrl,
 } from "@t3tools/shared/projectFavicon";
 import { FolderCodeIcon } from "lucide-react";
-import { createElement, lazy, Suspense, useState, type ReactNode } from "react";
+import { createElement, lazy, Suspense, useState, type ComponentType, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { projectFaviconUrlAtom, refreshProjectFaviconUrl } from "../state/assets";
 import { projectIconColorClassName } from "../projectIconColors";
@@ -34,6 +34,11 @@ export function ProjectFavicon(input: {
   project: ProjectFaviconProject;
   className?: string | undefined;
   fallback?: ReactNode;
+  fallbackIcon?: ComponentType<{ className?: string }> | undefined;
+  /** Projects whose icon to show, in order, when this project has none. */
+  fallbackProjects?: ReadonlyArray<ProjectFaviconProject>;
+  /** The monogram shown when none of them has an icon. Defaults to this project's title. */
+  monogramTitle?: string;
 }) {
   const { project } = input;
   if (project.projectIcon?.kind === "monogram") {
@@ -78,6 +83,19 @@ function AutomaticProjectFavicon(input: Parameters<typeof ProjectFavicon>[0]) {
   };
   const src = useAtomValue(projectFaviconUrlAtom(target));
   if (!project.faviconPath || !src || isProjectFaviconFallbackUrl(src)) {
+    const [nextProject, ...laterProjects] = input.fallbackProjects ?? [];
+    if (nextProject) {
+      return (
+        <ProjectFavicon
+          project={nextProject}
+          className={input.className}
+          fallback={input.fallback}
+          fallbackIcon={input.fallbackIcon}
+          fallbackProjects={laterProjects}
+          monogramTitle={input.monogramTitle ?? project.title}
+        />
+      );
+    }
     return input.fallback ?? null;
   }
 

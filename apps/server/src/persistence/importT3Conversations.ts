@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type ChatAttachment,
@@ -600,7 +601,11 @@ export async function importT3Conversations(
         sourceDirectory,
         stagedAttachments,
         onProgress,
-      ).pipe(Effect.provide(Logger.layer([], { mergeWithExisting: false }))),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(PlatformNodeCrypto.layer, Logger.layer([], { mergeWithExisting: false })),
+        ),
+      ),
     );
     onProgress?.({ stage: "saving" });
     assertEmpty();

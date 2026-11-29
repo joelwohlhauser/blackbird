@@ -1,0 +1,81 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "../../index.css";
+import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
+import {
+  matchSidebarRowLayoutPreset,
+  resolveSidebarRowLayout,
+  sidebarRowLayoutForPreset,
+  storedSidebarRowLayout,
+} from "../sidebar/sidebarRowLayout";
+
+const ENV_ID = EnvironmentId.make("env-preview");
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  usePrimaryEnvironmentId: () => ENV_ID,
+  useEnvironmentIdentities: () => [
+    {
+      environmentId: ENV_ID,
+      label: "This Mac",
+      isPrimary: true,
+    } as never,
+  ],
+  useEnvironmentMachines: () => new Map([[ENV_ID, "laptop" as const]]),
+}));
+
+import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
+
+describe("SidebarRowLayoutRow", () => {
+  it("defaults to 2 rows, switches between 1, 2, and 3 row presets, and renders Issue priority in Customize", async () => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    await using _screen = await render(<SidebarRowLayoutRow />);
+
+    const presetSelect = page.getByRole("combobox", { name: "Sidebar thread row preset" });
+    await expect.element(presetSelect).toHaveTextContent("2 rows");
+
+    await userEvent.click(presetSelect);
+    await userEvent.click(page.getByRole("option", { name: "1 row" }));
+    await expect.element(presetSelect).toHaveTextContent("1 row");
+    expect(
+      matchSidebarRowLayoutPreset(resolveSidebarRowLayout(getClientSettings().sidebarRowLayout)),
+    ).toBe("1");
+
+    await userEvent.click(presetSelect);
+    await userEvent.click(page.getByRole("option", { name: "3 rows" }));
+    await expect.element(presetSelect).toHaveTextContent("3 rows");
+    expect(
+      matchSidebarRowLayoutPreset(resolveSidebarRowLayout(getClientSettings().sidebarRowLayout)),
+    ).toBe("3");
+
+    await userEvent.click(page.getByRole("button", { name: "Customize" }));
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await expect.element(page.getByText("Issue priority")).toBeVisible();
+    await expect.element(page.getByRole("img", { name: "Priority: High" })).toBeVisible();
+    await expect.element(page.getByRole("img", { name: "Priority: Urgent" })).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "2 rows" }));
+    expect(getClientSettings().sidebarRowLayout).toEqual({});
+  });
+
+  it("shows Custom when the layout does not match a preset", async () => {
+    const custom = sidebarRowLayoutForPreset("2");
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: storedSidebarRowLayout({
+        ...custom,
+        keepLines: ["middle", "bottom"],
+      }),
+    });
+
+    await using _screen = await render(<SidebarRowLayoutRow />);
+
+    await expect
+      .element(page.getByRole("combobox", { name: "Sidebar thread row preset" }))
+      .toHaveTextContent("Custom");
+  });
+});

@@ -399,16 +399,8 @@ describe("ClientSettings sidebar", () => {
       sidebarThreadPreviewCount: 6,
       sidebarShowThreadDetails: false,
     });
-    expect(settings.sidebarShowThreadDetails).toBe(false);
+    expect(settings).not.toHaveProperty("sidebarShowThreadDetails");
     expect(settings).not.toHaveProperty("pinnedSites");
-  });
-
-  it("shows sidebar thread details by default and lets them be hidden", () => {
-    expect(decodeClientSettings({}).sidebarShowThreadDetails).toBe(true);
-    expect(
-      decodeClientSettingsPatch({ sidebarShowThreadDetails: false }).sidebarShowThreadDetails,
-    ).toBe(false);
-    expect(() => decodeClientSettingsPatch({ sidebarShowThreadDetails: "no" })).toThrow();
   });
 });
 

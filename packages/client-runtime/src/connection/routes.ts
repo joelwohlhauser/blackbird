@@ -73,7 +73,7 @@ export function routeEntry(
   return entryWithRoutes(entry, [route]);
 }
 
-function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTarget {
+export function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTarget {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
       return new PrimaryConnectionTarget({ ...target, label, customLabel: true });
@@ -89,7 +89,6 @@ function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTar
 export function routeWithLabel(route: ConnectionRoute, label: string): ConnectionRoute {
   return { target: targetWithLabel(route.target, label), profile: route.profile };
 }
-
 export function routeHttpBaseUrl(route: ConnectionRoute): string | null {
   if (route.target._tag === "PrimaryConnectionTarget") return route.target.httpBaseUrl;
   const profile = Option.getOrNull(route.profile);

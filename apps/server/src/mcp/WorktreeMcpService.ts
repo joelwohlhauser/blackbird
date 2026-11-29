@@ -90,7 +90,7 @@ interface CreateWorktreePlan {
     readonly projectStart: { readonly refName: string; readonly baseRefName: string };
     readonly baseBranch: string | undefined;
     readonly startFromOrigin: boolean;
-    readonly projectCommands: boolean;
+    readonly projectCommands: Effect.Effect<TaskFolders.ProjectCommands>;
   } | null;
 }
 
@@ -133,6 +133,8 @@ const make = Effect.gen(function* () {
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  // The administrator's limit, fixed for the server's life as it is where turns start.
+  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
   // Serialize handoffs per thread to avoid creating two worktrees and orphaning one.
   const handoffThreadsInFlight = new Set<string>();
@@ -293,6 +295,15 @@ const make = Effect.gen(function* () {
     }
 
     const sourceProject = yield* loadProject(scope, threadProjectId);
+    // The agent asks, so its thread's modes decide what of the project's own code runs for it:
+    // as they are when each piece is about to run, since the fetch in between can take a while.
+    const projectCommandsNow = loadThread(scope).pipe(
+      Effect.map(({ thread: latestThread }) =>
+        TaskFolders.projectCommandsForAgent(latestThread.linkOrigin, latestThread, maxRuntimeMode),
+      ),
+      // A thread that cannot be read might be below Full access.
+      Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
+    );
 
     const destination =
       input.repositoryPath === undefined
@@ -304,7 +315,6 @@ const make = Effect.gen(function* () {
         ? sourceProject
         : yield* findOrCreateProject(destination.projectRoot, ids.projectId, ids.projectCommandId);
     const projectCwd = project.workspaceRoot;
-    const projectCommands = TaskFolders.linkRunsProjectCommands(thread.linkOrigin);
 
     const localStatus = yield* gitWorkflow
       .localStatus({ cwd: input.branch === undefined ? destination.folder : projectCwd })
@@ -315,9 +325,9 @@ const make = Effect.gen(function* () {
       destination.folder,
       localStatus,
       input,
-      projectCommands,
+      projectCommandsNow,
     );
-    return { ids, project, projectCwd, localStatus, plan };
+    return { ids, project, projectCwd, localStatus, plan, projectCommandsNow };
   });
 
   const planWorktree = Effect.fn("WorktreeMcpService.planWorktree")(function* (
@@ -325,7 +335,7 @@ const make = Effect.gen(function* () {
     folder: string,
     localStatus: { readonly isRepo: boolean; readonly refName: string | null },
     input: WorkspaceTarget,
-    projectCommands: boolean,
+    projectCommands: Effect.Effect<TaskFolders.ProjectCommands>,
   ) {
     const projectCwd = project.workspaceRoot;
     const branch = input.branch;
@@ -527,11 +537,8 @@ const make = Effect.gen(function* () {
         `Thread '${scope.thread.threadId}' is archived and cannot be handed off to another workspace.`,
       );
     }
-    const { ids, project, projectCwd, localStatus, plan } = yield* resolveWorkspace(
-      scope,
-      projection.thread,
-      input,
-    );
+    const { ids, project, projectCwd, localStatus, plan, projectCommandsNow } =
+      yield* resolveWorkspace(scope, projection.thread, input);
 
     const reusedPath = plan.type === "reuse" ? plan.path : null;
     const projectChanged = project.id !== projection.thread.projectId;
@@ -567,8 +574,7 @@ const make = Effect.gen(function* () {
                       root: createdWorktree.taskFolder,
                       force: true,
                       forget: true,
-                      projectCommands:
-                        plan.type === "create" && plan.taskFolder?.projectCommands === true,
+                      projectCommands: projectCommandsNow,
                       deleteBranch: createdWorktree.refName,
                     })
                   : gitWorkflow
@@ -657,7 +663,16 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
-        if (createdWorktree !== null && (input.runSetupScript ?? true)) {
+        // The saved setup script is the project's code too: below Full access it waits for a person.
+        const setupWaitsForFullAccess =
+          createdWorktree !== null &&
+          (input.runSetupScript ?? true) &&
+          (yield* projectCommandsNow) === "agent-below-full-access";
+        if (
+          createdWorktree !== null &&
+          (input.runSetupScript ?? true) &&
+          !setupWaitsForFullAccess
+        ) {
           setupScript = yield* runSetupScript(scope.thread.threadId, project, worktreePath);
         }
 
@@ -669,7 +684,15 @@ const make = Effect.gen(function* () {
           startedFromOrigin: createdWorktree?.startedFromOrigin ?? false,
           setupScript,
           continuation,
-          note: "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn in the new workspace with the conversation preserved. Worktrees are not removed automatically when the thread is deleted.",
+          note: `${
+            continuation.status === "scheduled"
+              ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn in the new workspace with the conversation preserved. Worktrees are not removed automatically when the thread is deleted."
+              : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues in the new workspace when the thread receives its next message. Pass continuationPrompt to resume automatically. Worktrees are not removed automatically when the thread is deleted."
+          }${
+            setupWaitsForFullAccess
+              ? " Project setup scripts do not run for a handoff from a thread below Full access."
+              : ""
+          }`,
         };
         return result;
       }),
@@ -708,13 +731,20 @@ const make = Effect.gen(function* () {
     yield* requireCapability(callerScope);
     const scope = yield* requireThreadScope(callerScope);
     const projection = yield* loadThread(scope);
-    const { project, plan } = yield* resolveWorkspace(scope, projection.thread, input);
+    const { project, plan, projectCommandsNow } = yield* resolveWorkspace(
+      scope,
+      projection.thread,
+      input,
+    );
     if (plan.type === "reuse") return { path: plan.path, branch: input.branch, created: false };
     // Uninterruptible once the worktree exists so a client cancel cannot skip its setup.
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const worktree = yield* restore(createPlannedWorktree(plan));
-        if (input.runSetupScript ?? true) {
+        if (
+          (input.runSetupScript ?? true) &&
+          (yield* projectCommandsNow) !== "agent-below-full-access"
+        ) {
           yield* runSetupScript(scope.thread.threadId, project, worktree.path);
         }
         return { path: worktree.path, branch: worktree.refName, created: true };

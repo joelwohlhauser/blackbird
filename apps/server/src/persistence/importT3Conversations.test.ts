@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -51,6 +52,7 @@ function databaseLayer(databasePath: string) {
   );
   return Layer.mergeAll(EventSink.layer, ProjectionReplay.layer).pipe(
     Layer.provideMerge(stores),
+    Layer.provideMerge(NodeCrypto.layer),
     Layer.provide(NodeServices.layer),
   );
 }

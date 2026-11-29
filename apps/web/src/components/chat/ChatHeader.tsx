@@ -11,7 +11,7 @@ import ProjectScriptsControl, {
   type NewProjectScriptInput,
   type ProjectScriptActionResult,
 } from "../ProjectScriptsControl";
-import { useT3ProjectFileScripts } from "~/hooks/useT3ProjectFileScripts";
+import { useT3ProjectFileState } from "~/hooks/useT3ProjectFileScripts";
 import { cn } from "~/lib/utils";
 import { isElectron } from "../../env";
 import { ChatNotificationToggle } from "./ChatNotificationToggle";
@@ -57,10 +57,10 @@ export const ChatHeader = memo(function ChatHeader({
   onUpdateProjectScript,
   onDeleteProjectScript,
 }: ChatHeaderProps) {
-  const fileScripts = useT3ProjectFileScripts(
+  const fileScripts = useT3ProjectFileState(
     activeThreadEnvironmentId,
     activeProjectScripts ? activeProjectCwd : null,
-  );
+  ).scripts;
   return (
     <div className="@container/header-actions flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-3">

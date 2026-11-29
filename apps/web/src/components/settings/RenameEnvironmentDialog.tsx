@@ -1,18 +1,19 @@
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { T, useGT } from "gt-react";
 
 import { environmentCatalog } from "~/connection/catalog";
-import { useAtomCommand } from "../../state/use-atom-command";
+import { m } from "~/i18n/messages";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import {
   Dialog,
-  DialogDescription,
+  DialogClose,
   DialogFooter,
   DialogHeader,
   DialogPanel,
@@ -20,106 +21,120 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Spinner } from "../ui/spinner";
+import { Label } from "../ui/label";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 
-interface RenameEnvironmentDialogProps {
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly open: boolean;
-  readonly onClose: () => void;
-}
-
-export function RenameEnvironmentDialog({
-  environmentId,
-  label,
-  open,
-  onClose,
-}: RenameEnvironmentDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      {open ? (
-        <RenameEnvironmentForm environmentId={environmentId} label={label} onClose={onClose} />
-      ) : null}
-    </Dialog>
-  );
-}
-
+// The popup unmounts when closed, so each open starts from the current label.
 function RenameEnvironmentForm({
   environmentId,
-  label,
-  onClose,
-}: Omit<RenameEnvironmentDialogProps, "open">) {
+  label: currentLabel,
+  onSaveStart,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly onSaveStart: () => () => void;
+}) {
   const gt = useGT();
-  const messages = useMessages();
-  const rename = useAtomCommand(environmentCatalog.rename, { reportFailure: false });
-  const [draft, setDraft] = useState(label);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const nextLabel = draft.trim();
-  const canSave = !busy && nextLabel !== "" && nextLabel !== label;
+  const [label, setLabel] = useState(currentLabel);
+  const [saving, setSaving] = useState(false);
+  const setEnvironmentLabel = useAtomCommand(environmentCatalog.setLabel);
+  const canSave = !saving && label.trim() !== "";
 
   const save = async () => {
-    setBusy(true);
-    setProblem(null);
-    const result = await rename({ environmentId, label: nextLabel });
-    setBusy(false);
+    if (!canSave) return;
+    const onDone = onSaveStart();
+    setSaving(true);
+    const result = await setEnvironmentLabel({ environmentId, label });
+    setSaving(false);
     if (result._tag === "Success") {
-      onClose();
-    } else if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      setProblem(
-        error instanceof Error
-          ? (errorDisplayMessage(error, messages) ?? error.message)
-          : gt("Could not rename the environment."),
-      );
+      onDone();
+      return;
     }
+    if (isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: gt("Could not rename environment"),
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, m) ?? error.message)
+            : gt("The label was not saved."),
+      }),
+    );
   };
 
   return (
-    <DialogPopup className="max-w-md">
-      <form
-        className="flex min-h-0 flex-col"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (canSave) void save();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>
-            <T>Rename environment</T>
-          </DialogTitle>
-          <DialogDescription>
-            <T>This name is only used on this device.</T>
-          </DialogDescription>
-        </DialogHeader>
-        <DialogPanel>
-          <label className="block space-y-1.5 text-sm">
-            <span>
-              <T>Name</T>
-            </span>
-            <Input
-              autoFocus
-              required
-              value={draft}
-              disabled={busy}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
-          {problem === null ? null : (
-            <p className="mt-2 text-xs text-destructive" role="alert">
-              {problem}
-            </p>
-          )}
-        </DialogPanel>
-        <DialogFooter>
-          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
-            <T>Cancel</T>
-          </Button>
-          <Button type="submit" disabled={!canSave}>
-            {busy ? <Spinner size="xs" /> : null} <T>Save</T>
-          </Button>
-        </DialogFooter>
-      </form>
-    </DialogPopup>
+    <form
+      className="flex min-h-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>
+          <T>Rename environment</T>
+        </DialogTitle>
+      </DialogHeader>
+      <DialogPanel>
+        <div className="grid gap-1.5">
+          <Label htmlFor="environment-label">
+            <T>Label</T>
+          </Label>
+          <Input
+            id="environment-label"
+            value={label}
+            onChange={(event) => setLabel(event.target.value)}
+            disabled={saving}
+            required
+            autoFocus
+          />
+        </div>
+      </DialogPanel>
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="outline" />}>
+          <T>Cancel</T>
+        </DialogClose>
+        <Button type="submit" disabled={!canSave}>
+          {saving ? gt("Saving…") : gt("Save")}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+export function RenameEnvironmentDialog({
+  open,
+  onOpenChange,
+  environmentId,
+  label,
+}: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+}) {
+  const openingRef = useRef(0);
+  const handleOpenChange = (nextOpen: boolean) => {
+    openingRef.current += 1;
+    onOpenChange(nextOpen);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogPopup className="max-w-md">
+        <RenameEnvironmentForm
+          environmentId={environmentId}
+          label={label}
+          onSaveStart={() => {
+            const opening = openingRef.current;
+            return () => {
+              if (openingRef.current === opening) handleOpenChange(false);
+            };
+          }}
+        />
+      </DialogPopup>
+    </Dialog>
   );
 }

@@ -271,6 +271,7 @@ function makeRuntimeHarness() {
     ),
     Layer.provide(
       Layer.succeed(AgentScope, {
+        controlGroups: Effect.undefined,
         wrap: ({ command, args }) => Effect.succeed({ command, args }),
         oomKilled: () => Effect.succeed(false),
         stop: () => Effect.void,

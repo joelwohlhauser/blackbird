@@ -18,8 +18,10 @@ import {
   type ElementType,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useState,
 } from "react";
 
@@ -42,10 +44,16 @@ import {
 } from "./WorkspaceTabStrip";
 import { GitHubIcon, LinearIcon } from "./Icons";
 
+export interface RightPanelTabsHandle {
+  closeSelectedTabs: () => boolean;
+}
+
 export interface RightPanelTabsProps {
+  ref?: Ref<RightPanelTabsHandle>;
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
+  selectionScope?: string | null;
   widthStorageKey?: string;
   layoutControls?: ReactNode;
   surfaces: readonly RightPanelSurface[];
@@ -58,13 +66,16 @@ export interface RightPanelTabsProps {
   terminalLabelsById: ReadonlyMap<string, string>;
   onActivate: (surface: RightPanelSurface) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
+  onCloseSurfaces?: (surfaces: readonly RightPanelSurface[]) => void;
   /** Moves a subagent, side chat or linked thread tab to the main screen. */
   onOpenInMainView?: (
     surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>,
   ) => void;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
+  onCloseSelectedSurfaces?: (surfaces: readonly RightPanelSurface[]) => void;
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
+  onMoveSurfaces?: (surfaceIds: readonly string[], targetId: string) => void;
   onCopyFilePath: (relativePath: string) => void;
   onOpenNewTab?: () => void;
   onDuplicateBrowser?: (surface: RightPanelSurface) => void;
@@ -475,7 +486,8 @@ export function NewTabPage(props: {
   );
 }
 
-export function RightPanelTabs(props: RightPanelTabsProps) {
+export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+  useImperativeHandle(ref, () => ({ closeSelectedTabs: () => false }), []);
   const gt = useGT();
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);

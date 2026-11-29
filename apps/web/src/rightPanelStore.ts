@@ -328,9 +328,11 @@ interface RightPanelStoreState {
     target: { container: WorkspaceTabContainer; index: number },
   ) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
+  closeSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[]) => void;
   closeOtherSurfaces: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfacesToRight: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeAllSurfaces: (ref: ScopedThreadRef, container?: WorkspaceTabContainer) => void;
+  moveSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[], targetId: string) => void;
   reconcileBrowserSurfaces: (
     ref: ScopedThreadRef,
     tabIds: readonly string[],
@@ -1027,6 +1029,8 @@ const closeAction = (
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
 ): Partial<RightPanelStoreState> => userAction(state, threadKey, updater, true);
 
+// One counter for every file tab, so a reopened tab never reuses a request a viewer already handled.
+let lastFileRevealRequestId = 0;
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
@@ -1405,7 +1409,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const surface = fileSurface(
               relativePath,
               normalizeRevealLine(line),
-              (existing?.revealRequestId ?? 0) + 1,
+              ++lastFileRevealRequestId,
             );
             if (existing) {
               return {
@@ -1586,7 +1590,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                     terminalIds,
                     activeTerminalId:
                       entry.activeTerminalId === terminalId
-                        ? (terminalIds.at(-1) ?? terminalIds[0]!)
+                        ? terminalIds[
+                            Math.min(entry.terminalIds.indexOf(terminalId), terminalIds.length - 1)
+                          ]!
                         : entry.activeTerminalId,
                   }
                 : entry;
@@ -1712,6 +1718,66 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         })),
+      closeSurfaces: (ref, surfaceIds) => {
+        const closing = new Set(surfaceIds);
+        set((state) => ({
+          ...closeAction(state, scopedThreadKey(ref), (current) => {
+            const surfaces = current.surfaces.filter(
+              (surface) => !closing.has(surface.id) || isNonClosableSurface(surface),
+            );
+            const mainSurfaces = current.mainSurfaces.filter(
+              (surface) => !closing.has(surface.id) || isNonClosableSurface(surface),
+            );
+            if (
+              surfaces.length === current.surfaces.length &&
+              mainSurfaces.length === current.mainSurfaces.length
+            ) {
+              return current;
+            }
+            let activeSurfaceId = current.activeSurfaceId;
+            if (
+              activeSurfaceId !== null &&
+              closing.has(activeSurfaceId) &&
+              !surfaces.some((surface) => surface.id === activeSurfaceId)
+            ) {
+              const activeIndex = current.surfaces.findIndex(
+                (surface) => surface.id === activeSurfaceId,
+              );
+              const fallbackIndex = current.surfaces
+                .slice(0, activeIndex)
+                .filter(
+                  (surface) => !closing.has(surface.id) || isNonClosableSurface(surface),
+                ).length;
+              activeSurfaceId = surfaces[Math.min(fallbackIndex, surfaces.length - 1)]?.id ?? null;
+            }
+            let activeMainSurfaceId = current.activeMainSurfaceId;
+            if (
+              activeMainSurfaceId !== null &&
+              closing.has(activeMainSurfaceId) &&
+              !mainSurfaces.some((surface) => surface.id === activeMainSurfaceId)
+            ) {
+              const activeIndex = current.mainSurfaces.findIndex(
+                (surface) => surface.id === activeMainSurfaceId,
+              );
+              const fallbackIndex = current.mainSurfaces
+                .slice(0, activeIndex)
+                .filter(
+                  (surface) => !closing.has(surface.id) || isNonClosableSurface(surface),
+                ).length;
+              activeMainSurfaceId =
+                mainSurfaces[Math.min(fallbackIndex, mainSurfaces.length - 1)]?.id ?? null;
+            }
+            return {
+              ...current,
+              isOpen: surfaces.length > 0 && current.isOpen,
+              surfaces,
+              activeSurfaceId,
+              mainSurfaces,
+              activeMainSurfaceId,
+            };
+          }),
+        }));
+      },
       closeOtherSurfaces: (ref, surfaceId) =>
         set((state) => ({
           ...closeAction(state, scopedThreadKey(ref), (current) => {
@@ -1801,6 +1867,23 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 ? current.activeSurfaceId
                 : (kept[0]?.id ?? null),
             };
+          }),
+        })),
+      moveSurfaces: (ref, surfaceIds, targetId) =>
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
+            const movingIds = new Set(surfaceIds);
+            if (movingIds.has(targetId)) return current;
+            const firstIndex = current.surfaces.findIndex((surface) => movingIds.has(surface.id));
+            const targetIndex = current.surfaces.findIndex((surface) => surface.id === targetId);
+            if (firstIndex < 0 || targetIndex < 0) return current;
+            const moving = current.surfaces.filter((surface) => movingIds.has(surface.id));
+            const surfaces = current.surfaces.filter((surface) => !movingIds.has(surface.id));
+            const insertIndex =
+              surfaces.findIndex((surface) => surface.id === targetId) +
+              Number(firstIndex < targetIndex);
+            surfaces.splice(insertIndex, 0, ...moving);
+            return { ...current, surfaces };
           }),
         })),
       reconcileBrowserSurfaces: (ref, tabIds, hiddenTabIds) =>
@@ -2108,6 +2191,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       }),
       migrate: migratePersistedRightPanelState,
+      onRehydrateStorage: () => (state) => {
+        for (const thread of Object.values(state?.byThreadKey ?? {})) {
+          for (const surface of thread.surfaces) {
+            if (surface.kind === "file") {
+              lastFileRevealRequestId = Math.max(lastFileRevealRequestId, surface.revealRequestId);
+            }
+          }
+        }
+      },
     },
   ),
 );
