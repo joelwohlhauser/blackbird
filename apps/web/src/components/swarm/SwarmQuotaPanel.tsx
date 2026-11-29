@@ -57,7 +57,7 @@ export function SwarmQuotaPanel({
 
   const updatePolicy = (providerId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
     const current = limits.providerQuotas[providerId] ?? {
-      enabled: true,
+      enabled: false,
       softLimitPercent: 65,
       hardLimitPercent: 70,
     };
@@ -76,7 +76,9 @@ export function SwarmQuotaPanel({
     });
   };
 
-  const chartSeries = quotas
+  const sortedQuotas = quotas.toSorted((a, b) => Number(b.enabled) - Number(a.enabled));
+
+  const chartSeries = sortedQuotas
     .filter((q) => q.enabled)
     .map((q, idx) => ({
       id: q.providerInstanceId,
@@ -85,15 +87,27 @@ export function SwarmQuotaPanel({
       values: samples.map((s) => s.providerWeeklyPercent[q.providerInstanceId] ?? null),
     }));
 
-  const enabledQuotas = quotas.filter((q) => q.enabled);
+  const enabledQuotas = sortedQuotas.filter((q) => q.enabled);
   const firstSoft = enabledQuotas[0]?.softLimitPercent;
   const firstHard = enabledQuotas[0]?.hardLimitPercent;
   const thresholds = [
     ...(firstSoft !== undefined
-      ? [{ label: gt("Soft {pct}%", { pct: firstSoft }), value: firstSoft, color: "#f59e0b" }]
+      ? [
+          {
+            label: gt("Soft {pct}%", { pct: firstSoft }),
+            value: firstSoft,
+            color: "var(--warning, #f59e0b)",
+          },
+        ]
       : []),
     ...(firstHard !== undefined
-      ? [{ label: gt("Hard {pct}%", { pct: firstHard }), value: firstHard, color: "#ef4444" }]
+      ? [
+          {
+            label: gt("Hard {pct}%", { pct: firstHard }),
+            value: firstHard,
+            color: "var(--destructive, #ef4444)",
+          },
+        ]
       : []),
   ];
 
@@ -108,7 +122,10 @@ export function SwarmQuotaPanel({
             )}
           </p>
         </div>
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <label
+          data-slot="label"
+          className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground hover:text-foreground"
+        >
           <Switch
             checked={limits.autoResumeOnReset}
             disabled={disabled}
@@ -129,156 +146,165 @@ export function SwarmQuotaPanel({
         emptyLabel={gt("Waiting for first quota telemetry sample (polls every 30s)…")}
       />
 
-      <div className="grid gap-3 md:grid-cols-2">
-        {quotas.map((quota) => {
-          const badge = stateBadge(quota.state, gt);
-          const weekly = quota.weeklyUsedPercent;
-          return (
-            <div
-              key={quota.providerInstanceId}
-              className="flex flex-col justify-between gap-3 rounded-lg border border-border/70 bg-card/50 p-3.5"
-            >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">{quota.label}</span>
-                      <Badge variant={badge.variant} size="sm">
-                        {badge.label}
-                      </Badge>
+      {sortedQuotas.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
+          {gt("No enabled providers configured on this environment.")}
+        </div>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          {sortedQuotas.map((quota) => {
+            const badge = stateBadge(quota.state, gt);
+            const weekly = quota.weeklyUsedPercent;
+            return (
+              <div
+                key={quota.providerInstanceId}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-border/70 bg-card/50 p-3.5"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-foreground">{quota.label}</span>
+                        <Badge variant={badge.variant} size="sm">
+                          {badge.label}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 text-2xs text-muted-foreground">
+                        {weekly === null
+                          ? gt("Weekly reading unavailable")
+                          : gt("Weekly: {pct}% used", { pct: weekly.toFixed(1) })}
+                        {quota.weeklyBurnRatePerHour !== null
+                          ? gt(" · {rate}%/hr", { rate: quota.weeklyBurnRatePerHour.toFixed(1) })
+                          : ""}
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-2xs text-muted-foreground">
-                      {weekly === null
-                        ? gt("Weekly reading unavailable")
-                        : gt("Weekly: {pct}% used", { pct: weekly.toFixed(1) })}
-                      {quota.weeklyBurnRatePerHour !== null
-                        ? gt(" · {rate}%/hr", { rate: quota.weeklyBurnRatePerHour.toFixed(1) })
-                        : ""}
-                    </p>
+                    <label
+                      data-slot="label"
+                      className="flex cursor-pointer select-none items-center gap-2"
+                    >
+                      <span className="text-2xs text-muted-foreground">
+                        {quota.enabled ? gt("Enabled") : gt("Blocked")}
+                      </span>
+                      <Switch
+                        checked={quota.enabled}
+                        disabled={disabled}
+                        onCheckedChange={(checked) =>
+                          updatePolicy(quota.providerInstanceId, { enabled: Boolean(checked) })
+                        }
+                        aria-label={gt("Allow {provider} in swarm", { provider: quota.label })}
+                      />
+                    </label>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-2xs text-muted-foreground">
-                      {quota.enabled ? gt("Enabled") : gt("Blocked")}
-                    </span>
-                    <Switch
-                      checked={quota.enabled}
-                      disabled={disabled}
-                      onCheckedChange={(checked) =>
-                        updatePolicy(quota.providerInstanceId, { enabled: Boolean(checked) })
-                      }
-                      aria-label={gt("Allow {provider} in swarm", { provider: quota.label })}
-                    />
-                  </div>
-                </div>
 
-                {/* Weekly gauge with Soft / Hard limit markers */}
-                <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted/60">
-                  {weekly !== null ? (
+                  {/* Weekly gauge with Soft / Hard limit markers */}
+                  <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted/60">
+                    {weekly !== null ? (
+                      <div
+                        className="h-full rounded-full transition-[width]"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, weekly))}%`,
+                          backgroundColor:
+                            quota.state === "hard_limited"
+                              ? "var(--destructive, #ef4444)"
+                              : quota.state === "soft_limited"
+                                ? "var(--warning, #f59e0b)"
+                                : "var(--primary, #60a5fa)",
+                        }}
+                      />
+                    ) : null}
                     <div
-                      className="h-full rounded-full transition-[width]"
-                      style={{
-                        width: `${Math.min(100, Math.max(0, weekly))}%`,
-                        backgroundColor:
-                          quota.state === "hard_limited"
-                            ? "var(--destructive, #ef4444)"
-                            : quota.state === "soft_limited"
-                              ? "var(--warning, #f59e0b)"
-                              : "var(--primary, #60a5fa)",
-                      }}
+                      className="absolute inset-y-0 w-0.5 bg-warning/80"
+                      style={{ left: `${quota.softLimitPercent}%` }}
                     />
-                  ) : null}
-                  <div
-                    className="absolute inset-y-0 w-0.5 bg-warning/80"
-                    style={{ left: `${quota.softLimitPercent}%` }}
-                  />
-                  <div
-                    className="absolute inset-y-0 w-0.5 bg-error/90"
-                    style={{ left: `${quota.hardLimitPercent}%` }}
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1">
-                    {quota.weeklyResetsAt ? (
-                      <>
-                        <TimerIcon className="size-3" />
-                        {gt("Resets {time}", {
-                          time: new Date(quota.weeklyResetsAt).toLocaleString([], {
-                            month: "short",
-                            day: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          }),
-                        })}
-                      </>
-                    ) : (
-                      <span>{gt("No reset timestamp")}</span>
-                    )}
-                  </span>
-                  {quota.sessionUsedPercent !== null ? (
-                    <Badge variant="outline" size="sm">
-                      {gt("5h session: {pct}% (pacing only)", {
-                        pct: quota.sessionUsedPercent.toFixed(0),
-                      })}
-                    </Badge>
-                  ) : null}
-                </div>
-              </div>
-
-              {quota.enabled ? (
-                <div className="grid grid-cols-2 gap-2 border-t border-border/50 pt-2.5">
-                  <label className="space-y-1 text-2xs text-muted-foreground">
-                    <span>{gt("Soft cap (%)")}</span>
-                    <DraftInput
-                      type="number"
-                      size="sm"
-                      min={1}
-                      max={100}
-                      disabled={disabled}
-                      value={String(quota.softLimitPercent)}
-                      onCommit={(raw) =>
-                        updatePolicy(quota.providerInstanceId, {
-                          softLimitPercent: clampPercent(
-                            raw.trim() === "" ? Number.NaN : Number(raw),
-                            quota.softLimitPercent,
-                          ),
-                        })
-                      }
+                    <div
+                      className="absolute inset-y-0 w-0.5 bg-error/90"
+                      style={{ left: `${quota.hardLimitPercent}%` }}
                     />
-                  </label>
-                  <label className="space-y-1 text-2xs text-muted-foreground">
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1">
-                      <ShieldAlertIcon className="size-3 text-error" />
-                      {gt("Hard cap (%)")}
+                      {quota.weeklyResetsAt ? (
+                        <>
+                          <TimerIcon className="size-3" />
+                          {gt("Resets {time}", {
+                            time: new Date(quota.weeklyResetsAt).toLocaleString([], {
+                              month: "short",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            }),
+                          })}
+                        </>
+                      ) : (
+                        <span>{gt("No reset timestamp")}</span>
+                      )}
                     </span>
-                    <DraftInput
-                      type="number"
-                      size="sm"
-                      min={1}
-                      max={100}
-                      disabled={disabled}
-                      value={String(quota.hardLimitPercent)}
-                      onCommit={(raw) =>
-                        updatePolicy(quota.providerInstanceId, {
-                          hardLimitPercent: clampPercent(
-                            raw.trim() === "" ? Number.NaN : Number(raw),
-                            quota.hardLimitPercent,
-                          ),
-                        })
-                      }
-                    />
-                  </label>
+                    {quota.sessionUsedPercent !== null ? (
+                      <Badge variant="outline" size="sm">
+                        {gt("5h session: {pct}% (pacing only)", {
+                          pct: quota.sessionUsedPercent.toFixed(0),
+                        })}
+                      </Badge>
+                    ) : null}
+                  </div>
                 </div>
-              ) : (
-                <div className="flex items-center gap-1.5 border-t border-border/50 pt-2.5 text-2xs text-muted-foreground">
-                  <BanIcon className="size-3.5" />
-                  <span>{gt("Blocked: orchestrator cannot spawn chats on this provider.")}</span>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+
+                {quota.enabled ? (
+                  <div className="grid grid-cols-2 gap-2 border-t border-border/50 pt-2.5">
+                    <label className="space-y-1 text-2xs text-muted-foreground">
+                      <span>{gt("Soft cap (%)")}</span>
+                      <DraftInput
+                        type="number"
+                        size="sm"
+                        min={1}
+                        max={100}
+                        disabled={disabled}
+                        value={String(quota.softLimitPercent)}
+                        onCommit={(raw) =>
+                          updatePolicy(quota.providerInstanceId, {
+                            softLimitPercent: clampPercent(
+                              raw.trim() === "" ? Number.NaN : Number(raw),
+                              quota.softLimitPercent,
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="space-y-1 text-2xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1">
+                        <ShieldAlertIcon className="size-3 text-error" />
+                        {gt("Hard cap (%)")}
+                      </span>
+                      <DraftInput
+                        type="number"
+                        size="sm"
+                        min={1}
+                        max={100}
+                        disabled={disabled}
+                        value={String(quota.hardLimitPercent)}
+                        onCommit={(raw) =>
+                          updatePolicy(quota.providerInstanceId, {
+                            hardLimitPercent: clampPercent(
+                              raw.trim() === "" ? Number.NaN : Number(raw),
+                              quota.hardLimitPercent,
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 border-t border-border/50 pt-2.5 text-2xs text-muted-foreground">
+                    <BanIcon className="size-3.5" />
+                    <span>{gt("Blocked: orchestrator cannot spawn chats on this provider.")}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

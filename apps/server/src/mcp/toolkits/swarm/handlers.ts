@@ -156,6 +156,11 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 swarmId,
                 action: controlAction,
                 ...(input.summary !== undefined ? { summary: input.summary } : {}),
+                ...(controlAction === "resume" &&
+                identity.threadId !== null &&
+                identity.label === "Orchestrator"
+                  ? { skipSelfWake: true }
+                  : {}),
               })
               .pipe(Effect.mapError(mapSwarmError));
             return { swarm: snapshot.swarm };

@@ -312,6 +312,8 @@ it.effect(
         limits,
       });
       const swarmId = snapshot.swarm.id;
+      assert.deepEqual(Object.keys(snapshot.swarm.limits.providerQuotas), ["codex"]);
+      assert.equal(snapshot.swarm.limits.providerQuotas["codex"]?.enabled, true);
 
       const tags = yield* Ref.get(h.tagsDispatchedRef);
       assert.deepEqual(tags, [SWARM_ROOT_TAG, swarmTagForId(swarmId)]);
@@ -406,6 +408,31 @@ it.effect(
       });
       assert.equal(finished.swarm.status, "completed");
       assert.equal(finished.swarm.completionSummary, "All backend routes fixed and verified.");
+
+      // Posting in #general as user while completed wakes the Orchestrator to decide whether to reopen.
+      const beforeCompletedWakeCount = (yield* Ref.get(h.sendsRef)).length;
+      yield* runtime.postMessage({
+        swarmId,
+        channelId: generalId,
+        body: "One more edge case: please also check cookie flags.",
+      });
+      const afterCompletedWake = yield* Ref.get(h.sendsRef);
+      assert.equal(afterCompletedWake.length, beforeCompletedWakeCount + 1);
+      assert.equal(afterCompletedWake.at(-1)?.threadId, h.rootThreadId);
+      assert.equal(afterCompletedWake.at(-1)?.mode, "auto");
+      assert.include(afterCompletedWake.at(-1)?.text ?? "", 'controlAction="resume"');
+
+      // Status stays "completed" until orchestrator explicitly resumes.
+      assert.equal((yield* runtime.getSnapshot(swarmId)).swarm.status, "completed");
+
+      const reopened = yield* runtime.control({
+        swarmId,
+        action: "resume",
+        skipSelfWake: true,
+      });
+      assert.equal(reopened.swarm.status, "running");
+      assert.equal(reopened.swarm.completionSummary, null);
+      assert.equal((yield* Ref.get(h.sendsRef)).length, beforeCompletedWakeCount + 1);
     }).pipe(Effect.provide(h.layer));
   },
 );

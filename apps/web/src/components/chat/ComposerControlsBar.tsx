@@ -271,6 +271,7 @@ export function ComposerControlsBar(props: {
         routeKind={routeKind}
         routeThreadRef={routeThreadRef}
         draftId={draftId}
+        selectedInstanceId={selectedInstanceId}
         providerInstanceEntries={providerInstanceEntries}
         size={controlSize}
       />

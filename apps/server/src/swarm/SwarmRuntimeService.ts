@@ -102,7 +102,9 @@ export class SwarmRuntimeService extends Context.Service<
     readonly updateLimits: (
       input: SwarmUpdateLimitsInput,
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
-    readonly control: (input: SwarmControlInput) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
+    readonly control: (
+      input: SwarmControlInput & { readonly skipSelfWake?: boolean | undefined },
+    ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly setHeartbeat: (input: {
       readonly swarmId: SwarmId;
       readonly intervalSec: number;
@@ -339,12 +341,33 @@ const make = Effect.gen(function* () {
     input: SwarmCreateInput,
   ) {
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const rootShell = yield* threads
+      .getThreadShell(input.rootThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const defaults = settings?.swarmDefaults;
     const heartbeatIntervalSec = Math.max(
       MIN_HEARTBEAT_SEC,
-      Math.min(MAX_HEARTBEAT_SEC, settings?.swarmDefaults.defaultHeartbeatSec ?? 180),
+      Math.min(MAX_HEARTBEAT_SEC, defaults?.defaultHeartbeatSec ?? 180),
     );
     const title = input.title?.trim() || input.initialTaskTitle?.trim() || "Swarm";
-    const limits = input.limits ?? defaultSwarmLimitsFromDefaults(settings?.swarmDefaults);
+    const baseLimits =
+      input.limits ??
+      defaultSwarmLimitsFromDefaults(defaults, rootShell?.providerInstanceId ?? null);
+    const limits =
+      input.limits !== undefined &&
+      Object.keys(input.limits.providerQuotas).length === 0 &&
+      rootShell?.providerInstanceId
+        ? {
+            ...baseLimits,
+            providerQuotas: {
+              [rootShell.providerInstanceId]: {
+                enabled: true,
+                softLimitPercent: defaults?.defaultSoftQuotaPercent ?? 65,
+                hardLimitPercent: defaults?.defaultHardQuotaPercent ?? 70,
+              },
+            },
+          }
+        : baseLimits;
     const created = yield* boardStore.createSwarm({
       rootThreadId: input.rootThreadId,
       projectId: input.projectId,
@@ -383,7 +406,9 @@ const make = Effect.gen(function* () {
     return yield* getSnapshot(input.swarmId);
   });
 
-  const control = Effect.fn("SwarmRuntimeService.control")(function* (input: SwarmControlInput) {
+  const control: SwarmRuntimeService["Service"]["control"] = Effect.fn(
+    "SwarmRuntimeService.control",
+  )(function* (input) {
     const swarm = yield* boardStore.requireSwarm(input.swarmId);
     const nowMs = yield* Clock.currentTimeMillis;
 
@@ -411,13 +436,25 @@ const make = Effect.gen(function* () {
           swarmId: swarm.id,
           status: "running",
           nextHeartbeatAt,
+          completionSummary: null,
+        });
+        yield* Ref.update(heartbeatWatermarkRef, (current) => {
+          const existing = current.get(swarm.id);
+          if (!existing || !existing.allDoneNotified) {
+            return current;
+          }
+          const next = new Map(current);
+          next.set(swarm.id, { ...existing, allDoneNotified: false });
+          return next;
         });
         yield* quotaMonitor.evaluateSwarmNow(swarm.id);
-        yield* sendAutoWake(
-          swarm.projectId,
-          swarm.rootThreadId,
-          "Swarm resumed. Check the board for open tasks and active chats and continue orchestrating.",
-        );
+        if (input.skipSelfWake !== true) {
+          yield* sendAutoWake(
+            swarm.projectId,
+            swarm.rootThreadId,
+            "Swarm resumed. Check the board for open tasks and active chats and continue orchestrating.",
+          );
+        }
         break;
       }
       case "stop": {
@@ -608,16 +645,21 @@ const make = Effect.gen(function* () {
       notify: input.notify ?? true,
     });
 
-    if (swarm.status === "running" && message.notify) {
+    if (message.notify && channel.name === "general") {
       const isHumanPost = message.authorThreadId === null;
-      const isGeneral = channel.name === "general";
       const isNonRootAgentPost =
         message.authorThreadId !== null && message.authorThreadId !== swarm.rootThreadId;
-      if ((isHumanPost && isGeneral) || (isNonRootAgentPost && isGeneral)) {
+      if (swarm.status === "running" && (isHumanPost || isNonRootAgentPost)) {
         yield* sendAutoWake(
           swarm.projectId,
           swarm.rootThreadId,
           `New message in #${channel.name} from ${message.authorLabel}:\n\n${message.body}\n\nRespond on #${channel.name} or adjust board tasks/chats as needed.`,
+        );
+      } else if ((swarm.status === "completed" || swarm.status === "stopped") && isHumanPost) {
+        yield* sendAutoWake(
+          swarm.projectId,
+          swarm.rootThreadId,
+          `New message in #${channel.name} from ${message.authorLabel} while this swarm is currently "${swarm.status}":\n\n${message.body}\n\nReview the user's message. If follow-up work is needed, call \`swarm(action="control", controlAction="resume")\` to reopen the swarm before spawning chats or resuming coordination, and reply in #${channel.name}.`,
         );
       }
     }
@@ -836,7 +878,7 @@ const make = Effect.gen(function* () {
             : []),
           ...(shouldNotifyAllDone
             ? [
-                "All board tasks are resolved and child chats are idle. Review outcomes, post a summary, and call swarm(action='finish') if done.",
+                "All board tasks are resolved and child chats are idle. Review outcomes, post a summary, and call swarm(action='control', controlAction='finish') if done.",
               ]
             : []),
           `Quotas: ${quotaSummary || "none reported"}`,

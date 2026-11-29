@@ -1,6 +1,6 @@
 import type { BoardTask, SwarmChatSummary, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { BotIcon, ExternalLinkIcon, GitBranchIcon, NetworkIcon } from "lucide-react";
+import { BotIcon, ExternalLinkIcon, GitBranchIcon } from "lucide-react";
 
 import { Badge } from "../ui/badge";
 
@@ -27,6 +27,7 @@ export function SwarmChatsPanel({
   readonly onOpenChat: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
+  const participantChats = chats.filter((chat) => !chat.isOrchestrator);
 
   return (
     <div className="space-y-3">
@@ -34,18 +35,18 @@ export function SwarmChatsPanel({
         <h3 className="text-sm font-medium text-foreground">{gt("Swarm Chats")}</h3>
         <p className="text-xs text-muted-foreground">
           {gt(
-            "Every participant is a full Blackbird chat hidden from the main sidebar. Click any chat to inspect its transcript, diffs, or terminal.",
+            "Every spawned chat is a full Blackbird thread hidden from the main sidebar. Click any chat to open it in the right side panel.",
           )}
         </p>
       </div>
 
-      {chats.length === 0 ? (
+      {participantChats.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt("No swarm chats active yet.")}
+          {gt("No spawned chats yet.")}
         </div>
       ) : (
         <div className="space-y-2">
-          {chats.map((chat) => {
+          {participantChats.map((chat) => {
             const assignedTasks = tasks.filter(
               (t) => t.assigneeThreadId === chat.threadId && t.status !== "cancelled",
             );
@@ -54,26 +55,17 @@ export function SwarmChatsPanel({
                 key={chat.threadId}
                 type="button"
                 onClick={() => onOpenChat(chat.threadId)}
-                className="flex w-full items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/50 px-3.5 py-2.5 text-left transition-colors hover:bg-accent/40"
+                className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/50 px-3.5 py-2.5 text-left transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`size-2 shrink-0 rounded-full ${chatStatusColor(chat.status)}`}
                     />
-                    {chat.isOrchestrator ? (
-                      <NetworkIcon className="size-3.5 shrink-0 text-warning" />
-                    ) : (
-                      <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    )}
+                    <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate text-xs font-medium text-foreground">
                       {chat.title}
                     </span>
-                    {chat.isOrchestrator ? (
-                      <Badge variant="warning" size="sm">
-                        {gt("Orchestrator")}
-                      </Badge>
-                    ) : null}
                     <Badge variant="outline" size="sm">
                       {chat.modelLabel}
                     </Badge>

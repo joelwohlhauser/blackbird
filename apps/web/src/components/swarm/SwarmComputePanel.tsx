@@ -163,13 +163,13 @@ export function SwarmComputePanel({
           {
             id: "cpu",
             label: gt("CPU %"),
-            color: "#38bdf8",
+            color: "var(--info, #38bdf8)",
             values: samples.map((s) => s.cpuPercent),
           },
           {
             id: "mem",
             label: gt("Memory %"),
-            color: "#34d399",
+            color: "var(--success, #34d399)",
             values: samples.map((s) => s.memoryPercent),
           },
         ]}
@@ -177,12 +177,12 @@ export function SwarmComputePanel({
           {
             label: gt("CPU cap {pct}%", { pct: limits.compute.maxCpuPercent }),
             value: limits.compute.maxCpuPercent,
-            color: "#38bdf8",
+            color: "var(--info, #38bdf8)",
           },
           {
             label: gt("RAM cap {pct}%", { pct: limits.compute.maxMemoryPercent }),
             value: limits.compute.maxMemoryPercent,
-            color: "#34d399",
+            color: "var(--success, #34d399)",
           },
         ]}
         emptyLabel={gt("Waiting for first compute telemetry sample…")}

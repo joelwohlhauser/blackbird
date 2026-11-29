@@ -77,6 +77,7 @@ it.effect(
     Effect.gen(function* () {
       const spawnedCalls: Array<unknown> = [];
       const postCalls: Array<unknown> = [];
+      const channelCalls: Array<unknown> = [];
 
       yield* Effect.gen(function* () {
         const toolkit = yield* SwarmToolkit;
@@ -86,6 +87,14 @@ it.effect(
             title: "Auditor",
             prompt: "Audit routes",
             taskId: "SWM-1",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+
+        yield* toolkit
+          .handle("t3_board", {
+            action: "create_channel",
+            name: "backend",
+            description: "Backend API & auth work",
           })
           .pipe(Stream.unwrap, Stream.runCollect);
 
@@ -145,6 +154,17 @@ it.effect(
                   taskKey: "SWM-1",
                 };
               }),
+            createChannel: (input) =>
+              Effect.sync(() => {
+                channelCalls.push(input);
+                return {
+                  id: "ch-backend",
+                  swarmId: input.swarmId,
+                  name: input.name,
+                  description: input.description ?? null,
+                  createdAt: "2026-01-03T12:00:00.000Z" as never,
+                };
+              }),
             postMessage: (input) =>
               Effect.sync(() => {
                 postCalls.push(input);
@@ -166,6 +186,12 @@ it.effect(
 
       expect(spawnedCalls).toHaveLength(1);
       expect((spawnedCalls[0] as { swarmId: SwarmId }).swarmId).toBe(swarmId);
+      expect(channelCalls).toHaveLength(1);
+      expect(channelCalls[0]).toMatchObject({
+        swarmId,
+        name: "backend",
+        description: "Backend API & auth work",
+      });
       expect(postCalls).toHaveLength(1);
       expect((postCalls[0] as { authorLabel: string }).authorLabel).toBe("Orchestrator");
     }),

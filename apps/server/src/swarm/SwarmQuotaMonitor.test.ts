@@ -40,6 +40,8 @@ function makeProvider(input: {
   readonly weeklyPercent: number | null;
   readonly sessionPercent?: number | null;
   readonly resetsAt?: string | null;
+  readonly enabled?: boolean;
+  readonly status?: ServerProvider["status"];
 }): ServerProvider {
   const windows = [
     ...(input.weeklyPercent === null
@@ -69,8 +71,8 @@ function makeProvider(input: {
     instanceId: ProviderInstanceId.make(input.id),
     driver: ProviderDriverKind.make(input.driver),
     displayName: input.label,
-    status: "ready",
-    enabled: true,
+    status: input.status ?? "ready",
+    enabled: input.enabled ?? true,
     installed: true,
     availability: "available",
     auth: { status: "authenticated" },
@@ -371,6 +373,73 @@ it.effect(
       assert.deepEqual(resumedSwarm.pausedProviders, {});
       const sends = yield* Ref.get(h.sendsRef);
       assert.isTrue(sends.some((s) => s.threadId === rootThreadId && s.mode === "auto"));
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "excludes disabled registry providers from quotas and blocks unspecified enabled providers by default",
+  () => {
+    const h = makeHarness({
+      providers: [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 12 }),
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 20,
+        }),
+        makeProvider({
+          id: "pi",
+          driver: "pi",
+          label: "Pi",
+          weeklyPercent: null,
+          enabled: false,
+          status: "disabled",
+        }),
+        makeProvider({
+          id: "kiro",
+          driver: "kiro",
+          label: "Kiro",
+          weeklyPercent: null,
+          enabled: true,
+          status: "disabled",
+        }),
+      ],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS, "codex");
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-filter-test"),
+        projectId: ProjectId.make("proj-filter"),
+        title: "Filter test",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const quotas = yield* monitor.getProviderQuotas(swarm);
+      assert.deepEqual(
+        quotas.map((q) => q.providerInstanceId),
+        ["codex", "claudeAgent"],
+      );
+      assert.equal(quotas.find((q) => q.providerInstanceId === "codex")?.enabled, true);
+      assert.equal(quotas.find((q) => q.providerInstanceId === "claudeAgent")?.enabled, false);
+      assert.equal(quotas.find((q) => q.providerInstanceId === "claudeAgent")?.state, "blocked");
+
+      yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("codex"));
+      const claudeExit = yield* Effect.exit(
+        monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("claudeAgent")),
+      );
+      assert.isTrue(Exit.isFailure(claudeExit));
+      if (Exit.isFailure(claudeExit)) {
+        const err = claudeExit.cause.reasons
+          .map((r) => (r._tag === "Fail" ? r.error : null))
+          .find((e): e is SwarmRequestError => isSwarmRequestError(e));
+        assert.equal(err?.code, "provider_blocked");
+      }
     }).pipe(Effect.provide(h.layer));
   },
 );

@@ -12,12 +12,12 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import {
+  ArrowUpRightIcon,
   BotIcon,
   CpuIcon,
   GaugeIcon,
   HashIcon,
   KanbanIcon,
-  NetworkIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { useRightPanelStore } from "~/rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { swarmEnvironment } from "~/state/swarm";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -65,7 +65,10 @@ export interface SwarmTabViewContentProps {
   readonly snapshot: SwarmSnapshot;
   readonly onControl: (action: SwarmControlAction) => Promise<void>;
   readonly onUpdateLimits: (limits: SwarmLimits) => void;
-  readonly onCreateChannel: (name: string) => Promise<void>;
+  readonly onCreateChannel: (input: {
+    readonly name: string;
+    readonly description: string | null;
+  }) => Promise<void>;
   readonly onPostMessage: (input: {
     readonly channelId: string;
     readonly body: string;
@@ -99,71 +102,51 @@ export function SwarmTabViewContent({
   const [section, setSection] = useState<SwarmRailSection>({ kind: "tasks" });
   const [addingChannel, setAddingChannel] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
+  const [newChannelDescription, setNewChannelDescription] = useState("");
+  const [creatingChannel, setCreatingChannel] = useState(false);
   const { swarm, channels, messages, tasks, comments, chats, quotas, compute, samples } = snapshot;
 
   const statusInfo = swarmStatusMeta(swarm.status, gt);
   const openTaskCount = tasks.filter(
     (t) => t.status === "open" || t.status === "in_progress" || t.status === "blocked",
   ).length;
+  const activeQuotaCount = quotas.filter((q) => q.enabled).length;
+  const participantChats = chats.filter((chat) => !chat.isOrchestrator);
   const activeChannel =
     section.kind === "channel"
       ? (channels.find((c) => c.id === section.channelId) ?? channels[0] ?? null)
       : null;
 
-  const handleAddChannel = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = newChannelName.trim();
-    if (!trimmed) return;
-    await onCreateChannel(trimmed);
+  const closeAddChannel = () => {
     setNewChannelName("");
+    setNewChannelDescription("");
     setAddingChannel(false);
   };
 
+  const handleAddChannel = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = newChannelName.trim();
+    if (!trimmed || creatingChannel) return;
+    setCreatingChannel(true);
+    try {
+      const description = newChannelDescription.trim() || null;
+      await onCreateChannel({ name: trimmed, description });
+      setCreatingChannel(false);
+      closeAddChannel();
+    } catch (error) {
+      setCreatingChannel(false);
+      throw error;
+    }
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <NetworkIcon className="size-4 shrink-0 text-warning" />
-          <h2 className="truncate text-sm font-semibold">{swarm.title}</h2>
-          <Badge variant={statusInfo.variant} size="sm">
-            {statusInfo.label}
-          </Badge>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {swarm.status === "running" ? (
-            <>
-              <Button size="xs" variant="outline" onClick={() => void onControl("drain")}>
-                {gt("Drain")}
-              </Button>
-              <Button size="xs" variant="outline" onClick={() => void onControl("pause")}>
-                <PauseIcon className="size-3" />
-                {gt("Pause")}
-              </Button>
-            </>
-          ) : swarm.status === "paused_user" ||
-            swarm.status === "paused_budget" ||
-            swarm.status === "draining" ? (
-            <Button size="xs" variant="outline" onClick={() => void onControl("resume")}>
-              <PlayIcon className="size-3" />
-              {gt("Resume")}
-            </Button>
-          ) : null}
-          {swarm.status !== "stopped" && swarm.status !== "completed" ? (
-            <Button size="xs" variant="ghost" onClick={() => void onControl("stop")}>
-              <SquareIcon className="size-3" />
-              {gt("Stop")}
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="flex min-h-0 flex-1">
-        {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS */}
-        <aside
-          aria-label={gt("Swarm navigation")}
-          className="flex w-52 shrink-0 flex-col gap-4 overflow-y-auto border-r border-border/60 bg-card/20 p-3 text-xs"
-        >
+    <div className="flex h-full min-h-0 bg-background text-foreground">
+      {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS */}
+      <aside
+        aria-label={gt("Swarm navigation")}
+        className="flex w-56 shrink-0 flex-col border-r border-border/60 bg-card/20 text-xs"
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
           <section data-swarm-rail-section="RESOURCES" className="space-y-1">
             <div className="px-2 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
               {gt("RESOURCES")}
@@ -171,30 +154,40 @@ export function SwarmTabViewContent({
             <button
               type="button"
               onClick={() => setSection({ kind: "quota" })}
-              className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors ${
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                 section.kind === "quota"
                   ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
               }`}
             >
               <span className="inline-flex items-center gap-2">
                 <GaugeIcon className="size-3.5" />
                 {gt("Quota")}
               </span>
+              {activeQuotaCount > 0 ? (
+                <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
+                  {activeQuotaCount}
+                </span>
+              ) : null}
             </button>
             <button
               type="button"
               onClick={() => setSection({ kind: "compute" })}
-              className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors ${
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                 section.kind === "compute"
                   ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
               }`}
             >
               <span className="inline-flex items-center gap-2">
                 <CpuIcon className="size-3.5" />
                 {gt("Compute")}
               </span>
+              {compute.cpuPercent !== null ? (
+                <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
+                  {compute.cpuPercent.toFixed(0)}%
+                </span>
+              ) : null}
             </button>
           </section>
 
@@ -205,10 +198,10 @@ export function SwarmTabViewContent({
             <button
               type="button"
               onClick={() => setSection({ kind: "tasks" })}
-              className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors ${
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                 section.kind === "tasks"
                   ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
               }`}
             >
               <span className="inline-flex items-center gap-2">
@@ -231,20 +224,49 @@ export function SwarmTabViewContent({
               <button
                 type="button"
                 onClick={() => setAddingChannel((v) => !v)}
-                className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 aria-label={gt("Add channel")}
               >
                 <PlusIcon className="size-3" />
               </button>
             </div>
             {addingChannel ? (
-              <form onSubmit={(e) => void handleAddChannel(e)} className="flex gap-1 px-1 py-1">
+              <form
+                onSubmit={(e) => void handleAddChannel(e)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    closeAddChannel();
+                  }
+                }}
+                className="space-y-1.5 rounded-md border border-border/70 bg-background/60 p-2"
+              >
                 <Input
                   size="sm"
-                  placeholder="channel-name"
+                  autoFocus
+                  placeholder={gt("channel-name")}
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
                 />
+                <Input
+                  size="sm"
+                  maxLength={120}
+                  placeholder={gt("Short description (optional)")}
+                  value={newChannelDescription}
+                  onChange={(e) => setNewChannelDescription(e.target.value)}
+                />
+                <div className="flex justify-end gap-1">
+                  <Button type="button" size="xs" variant="ghost" onClick={closeAddChannel}>
+                    {gt("Cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="xs"
+                    disabled={!newChannelName.trim() || creatingChannel}
+                  >
+                    {gt("Create")}
+                  </Button>
+                </div>
               </form>
             ) : null}
             {channels.map((channel) => {
@@ -254,14 +276,21 @@ export function SwarmTabViewContent({
                   key={channel.id}
                   type="button"
                   onClick={() => setSection({ kind: "channel", channelId: channel.id })}
-                  className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors ${
+                  className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                     selected
                       ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   }`}
                 >
-                  <HashIcon className="size-3.5 shrink-0" />
-                  <span className="truncate">{channel.name}</span>
+                  <span className="flex w-full items-center gap-1.5">
+                    <HashIcon className="size-3.5 shrink-0" />
+                    <span className="truncate font-medium">{channel.name}</span>
+                  </span>
+                  {channel.description ? (
+                    <span className="block w-full truncate pl-5 text-3xs font-normal text-muted-foreground/80">
+                      {channel.description}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -271,69 +300,122 @@ export function SwarmTabViewContent({
             <button
               type="button"
               onClick={() => setSection({ kind: "chats" })}
-              className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left ${
-                section.kind === "chats" ? "bg-accent/70 text-foreground" : "text-muted-foreground"
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                section.kind === "chats" ? "bg-accent text-foreground" : "text-muted-foreground"
               }`}
             >
               <span className="text-3xs font-semibold tracking-wider uppercase">{gt("CHATS")}</span>
-              <span className="text-3xs">{chats.length}</span>
+              <span className="font-mono text-3xs">{participantChats.length}</span>
             </button>
             <div className="space-y-0.5">
-              {chats.map((chat) => (
-                <button
-                  key={chat.threadId}
-                  type="button"
-                  onClick={() => onOpenChat(chat.threadId)}
-                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
-                >
-                  {chat.isOrchestrator ? (
-                    <NetworkIcon className="size-3 shrink-0 text-warning" />
-                  ) : (
-                    <BotIcon className="size-3 shrink-0" />
-                  )}
-                  <span className="truncate">{chat.title}</span>
-                </button>
-              ))}
+              {participantChats.length === 0 ? (
+                <div className="px-2 py-1 text-2xs text-muted-foreground/70">
+                  {gt("No chats yet")}
+                </div>
+              ) : (
+                participantChats.map((chat) => (
+                  <button
+                    key={chat.threadId}
+                    type="button"
+                    onClick={() => onOpenChat(chat.threadId)}
+                    className="group flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <BotIcon className="size-3 shrink-0" />
+                      <span className="truncate">{chat.title}</span>
+                    </span>
+                    <ArrowUpRightIcon className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70" />
+                  </button>
+                ))
+              )}
             </div>
           </section>
-        </aside>
+        </div>
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4">
-          {section.kind === "quota" ? (
-            <SwarmQuotaPanel
-              quotas={quotas}
-              limits={swarm.limits}
-              samples={samples}
-              onUpdateLimits={onUpdateLimits}
-            />
-          ) : section.kind === "compute" ? (
-            <SwarmComputePanel
-              compute={compute}
-              limits={swarm.limits}
-              samples={samples}
-              onUpdateLimits={onUpdateLimits}
-            />
-          ) : section.kind === "tasks" ? (
-            <SwarmTasksPanel
-              tasks={tasks}
-              comments={comments}
-              chats={chats}
-              onCreateTask={onCreateTask}
-              onUpdateTask={onUpdateTask}
-              onAddComment={onAddComment}
-              onOpenChat={onOpenChat}
-            />
-          ) : section.kind === "channel" ? (
-            <SwarmChannelsPanel
-              channel={activeChannel}
-              messages={messages}
-              onPostMessage={onPostMessage}
-            />
-          ) : (
-            <SwarmChatsPanel chats={chats} tasks={tasks} onOpenChat={onOpenChat} />
-          )}
-        </main>
-      </div>
+        <div className="shrink-0 space-y-2 border-t border-border/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-2xs text-muted-foreground">{gt("Status")}</span>
+            <Badge variant={statusInfo.variant} size="sm">
+              {statusInfo.label}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {swarm.status === "running" ? (
+              <>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="flex-1"
+                  onClick={() => void onControl("drain")}
+                >
+                  {gt("Drain")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="flex-1"
+                  onClick={() => void onControl("pause")}
+                >
+                  <PauseIcon className="size-3" />
+                  {gt("Pause")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="xs"
+                variant="outline"
+                className="flex-1"
+                onClick={() => void onControl("resume")}
+              >
+                <PlayIcon className="size-3" />
+                {gt("Resume")}
+              </Button>
+            )}
+            {swarm.status !== "stopped" && swarm.status !== "completed" ? (
+              <Button size="xs" variant="ghost" onClick={() => void onControl("stop")}>
+                <SquareIcon className="size-3" />
+                {gt("Stop")}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </aside>
+
+      <main className="min-h-0 flex-1 overflow-y-auto p-4">
+        {section.kind === "quota" ? (
+          <SwarmQuotaPanel
+            quotas={quotas}
+            limits={swarm.limits}
+            samples={samples}
+            onUpdateLimits={onUpdateLimits}
+          />
+        ) : section.kind === "compute" ? (
+          <SwarmComputePanel
+            compute={compute}
+            limits={swarm.limits}
+            samples={samples}
+            onUpdateLimits={onUpdateLimits}
+          />
+        ) : section.kind === "tasks" ? (
+          <SwarmTasksPanel
+            tasks={tasks}
+            comments={comments}
+            chats={chats}
+            onCreateTask={onCreateTask}
+            onUpdateTask={onUpdateTask}
+            onAddComment={onAddComment}
+            onOpenChat={onOpenChat}
+          />
+        ) : section.kind === "channel" ? (
+          <SwarmChannelsPanel
+            channel={activeChannel}
+            messages={messages}
+            onPostMessage={onPostMessage}
+          />
+        ) : (
+          <SwarmChatsPanel chats={participantChats} tasks={tasks} onOpenChat={onOpenChat} />
+        )}
+      </main>
     </div>
   );
 }
@@ -377,10 +459,10 @@ export function SwarmTabView({
       onUpdateLimits={(limits) => {
         void updateLimits({ environmentId, input: { swarmId: snapshot.swarm.id, limits } });
       }}
-      onCreateChannel={async (name) => {
+      onCreateChannel={async ({ name, description }) => {
         await createChannel({
           environmentId,
-          input: { swarmId: snapshot.swarm.id, name, description: null },
+          input: { swarmId: snapshot.swarm.id, name, description },
         });
       }}
       onPostMessage={async ({ channelId, body }) => {
@@ -430,7 +512,17 @@ export function SwarmTabView({
           useRightPanelStore.getState().activateMainChat(threadRef);
           return;
         }
-        useRightPanelStore.getState().openThread(threadRef, chatThreadId, "panel");
+        const store = useRightPanelStore.getState();
+        const panelState = selectThreadRightPanelState(store.byThreadKey, threadRef);
+        const surfaceId = `thread:${chatThreadId}`;
+        if (panelState.mainSurfaces.some((surface) => surface.id === surfaceId)) {
+          store.moveSurface(threadRef, surfaceId, {
+            container: "panel",
+            index: panelState.surfaces.length,
+          });
+          return;
+        }
+        store.openThread(threadRef, chatThreadId, "panel");
       }}
     />
   );

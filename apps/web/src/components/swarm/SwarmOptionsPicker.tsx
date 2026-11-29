@@ -1,19 +1,20 @@
 import {
   DEFAULT_SWARM_DEFAULTS,
-  SWARM_ROOT_TAG,
   type EnvironmentId,
+  type ProviderInstanceId,
+  SWARM_ROOT_TAG,
   type ScopedThreadRef,
   type SwarmControlAction,
   type SwarmLimits,
+  type SwarmProviderLiveQuota,
   type SwarmProviderQuotaPolicy,
-  defaultSwarmLimitsFromDefaults,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
-import { NetworkIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
+import { NetworkIcon, PauseIcon, PlayIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
-import { useComposerDraftStore } from "~/composerDraftStore";
+import { resolveDraftSwarmLimits, useComposerDraftStore } from "~/composerDraftStore";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "~/providerInstances";
@@ -24,6 +25,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
+import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
@@ -36,37 +38,67 @@ function clampPercent(raw: number, fallback: number, min = 0): number {
 function SwarmLimitsEditor({
   limits,
   providerInstanceEntries,
+  orchestratorInstanceId,
+  liveQuotas,
   defaultSoft,
   defaultHard,
   onChange,
 }: {
   readonly limits: SwarmLimits;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly orchestratorInstanceId?: ProviderInstanceId | null | undefined;
+  readonly liveQuotas?: ReadonlyArray<SwarmProviderLiveQuota> | undefined;
   readonly defaultSoft: number;
   readonly defaultHard: number;
-  readonly onChange: (next: SwarmLimits) => void;
+  readonly onChange: (next: SwarmLimits, meta: { readonly providersChanged: boolean }) => void;
 }) {
   const gt = useGT();
+  const [addingProvider, setAddingProvider] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const configuredProviders = providerInstanceEntries.filter((entry) => entry.enabled);
+  const activeProviders = configuredProviders
+    .filter((entry) => limits.providerQuotas[entry.instanceId]?.enabled === true)
+    .toSorted((a, b) => {
+      if (a.instanceId === orchestratorInstanceId) return -1;
+      if (b.instanceId === orchestratorInstanceId) return 1;
+      return 0;
+    });
+  const availableProviders = configuredProviders.filter(
+    (entry) => limits.providerQuotas[entry.instanceId]?.enabled !== true,
+  );
+  const filteredAvailableProviders = availableProviders.filter((entry) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      entry.displayName.toLowerCase().includes(q) || entry.instanceId.toLowerCase().includes(q)
+    );
+  });
+
+  const liveQuotaById = new Map((liveQuotas ?? []).map((q) => [q.providerInstanceId, q]));
 
   const updateProviderPolicy = (instanceId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
     const existing = limits.providerQuotas[instanceId] ?? {
-      enabled: true,
+      enabled: false,
       softLimitPercent: defaultSoft,
       hardLimitPercent: defaultHard,
     };
     const soft = patch.softLimitPercent ?? existing.softLimitPercent;
     const hard = Math.max(soft, patch.hardLimitPercent ?? existing.hardLimitPercent);
-    onChange({
-      ...limits,
-      providerQuotas: {
-        ...limits.providerQuotas,
-        [instanceId]: {
-          enabled: patch.enabled ?? existing.enabled,
-          softLimitPercent: soft,
-          hardLimitPercent: hard,
+    onChange(
+      {
+        ...limits,
+        providerQuotas: {
+          ...limits.providerQuotas,
+          [instanceId]: {
+            enabled: patch.enabled ?? existing.enabled,
+            softLimitPercent: soft,
+            hardLimitPercent: hard,
+          },
         },
       },
-    });
+      { providersChanged: true },
+    );
   };
 
   return (
@@ -85,17 +117,20 @@ function SwarmLimitsEditor({
               max={100}
               value={String(limits.compute.maxCpuPercent)}
               onCommit={(raw) =>
-                onChange({
-                  ...limits,
-                  compute: {
-                    ...limits.compute,
-                    maxCpuPercent: clampPercent(
-                      raw.trim() === "" ? Number.NaN : Number(raw),
-                      limits.compute.maxCpuPercent,
-                      5,
-                    ),
+                onChange(
+                  {
+                    ...limits,
+                    compute: {
+                      ...limits.compute,
+                      maxCpuPercent: clampPercent(
+                        raw.trim() === "" ? Number.NaN : Number(raw),
+                        limits.compute.maxCpuPercent,
+                        5,
+                      ),
+                    },
                   },
-                })
+                  { providersChanged: false },
+                )
               }
             />
           </label>
@@ -108,17 +143,20 @@ function SwarmLimitsEditor({
               max={100}
               value={String(limits.compute.maxMemoryPercent)}
               onCommit={(raw) =>
-                onChange({
-                  ...limits,
-                  compute: {
-                    ...limits.compute,
-                    maxMemoryPercent: clampPercent(
-                      raw.trim() === "" ? Number.NaN : Number(raw),
-                      limits.compute.maxMemoryPercent,
-                      5,
-                    ),
+                onChange(
+                  {
+                    ...limits,
+                    compute: {
+                      ...limits.compute,
+                      maxMemoryPercent: clampPercent(
+                        raw.trim() === "" ? Number.NaN : Number(raw),
+                        limits.compute.maxMemoryPercent,
+                        5,
+                      ),
+                    },
                   },
-                })
+                  { providersChanged: false },
+                )
               }
             />
           </label>
@@ -126,95 +164,176 @@ function SwarmLimitsEditor({
       </div>
 
       <div className="space-y-1.5">
-        <div className="text-2xs font-medium text-muted-foreground">
-          {gt("Provider Weekly Limits")}
+        <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+          <span className="font-medium">
+            {gt("Allowed Providers ({count})", { count: activeProviders.length })}
+          </span>
+          <span>{gt("Soft / Hard weekly %")}</span>
         </div>
-        <div className="max-h-64 space-y-2 overflow-y-auto pr-0.5">
-          {providerInstanceEntries
-            .filter((entry) => entry.enabled)
-            .map((entry) => {
+
+        {activeProviders.length === 0 ? (
+          <div className="rounded-md border border-dashed border-border/60 px-2.5 py-2 text-2xs text-muted-foreground">
+            {gt("No providers enabled. Add at least one provider below.")}
+          </div>
+        ) : (
+          <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+            {activeProviders.map((entry) => {
               const policy = limits.providerQuotas[entry.instanceId] ?? {
                 enabled: true,
                 softLimitPercent: defaultSoft,
                 hardLimitPercent: defaultHard,
               };
+              const isOrchestrator = entry.instanceId === orchestratorInstanceId;
               return (
                 <div
                   key={entry.instanceId}
-                  className="space-y-1.5 rounded-md border border-border/60 bg-background/40 p-2"
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/40 px-2 py-1.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate font-medium text-foreground">
                       {entry.displayName}
                     </span>
-                    <Switch
-                      checked={policy.enabled}
-                      onCheckedChange={(checked) =>
-                        updateProviderPolicy(entry.instanceId, { enabled: Boolean(checked) })
-                      }
-                      aria-label={gt("Allow {provider} in swarm", {
+                    {isOrchestrator ? (
+                      <Badge variant="warning" size="sm">
+                        {gt("Orchestrator")}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <DraftInput
+                      type="number"
+                      size="sm"
+                      className="w-13 text-center"
+                      min={1}
+                      max={100}
+                      aria-label={gt("{provider} soft cap percent", {
                         provider: entry.displayName,
                       })}
+                      value={String(policy.softLimitPercent)}
+                      onCommit={(raw) =>
+                        updateProviderPolicy(entry.instanceId, {
+                          softLimitPercent: clampPercent(
+                            raw.trim() === "" ? Number.NaN : Number(raw),
+                            policy.softLimitPercent,
+                            1,
+                          ),
+                        })
+                      }
                     />
+                    <span className="text-2xs text-muted-foreground">/</span>
+                    <DraftInput
+                      type="number"
+                      size="sm"
+                      className="w-13 text-center"
+                      min={1}
+                      max={100}
+                      aria-label={gt("{provider} hard cap percent", {
+                        provider: entry.displayName,
+                      })}
+                      value={String(policy.hardLimitPercent)}
+                      onCommit={(raw) =>
+                        updateProviderPolicy(entry.instanceId, {
+                          hardLimitPercent: clampPercent(
+                            raw.trim() === "" ? Number.NaN : Number(raw),
+                            policy.hardLimitPercent,
+                            1,
+                          ),
+                        })
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateProviderPolicy(entry.instanceId, { enabled: false })}
+                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      aria-label={gt("Remove {provider}", { provider: entry.displayName })}
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
                   </div>
-                  {policy.enabled ? (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="flex items-center justify-between gap-1 text-2xs text-muted-foreground">
-                        <span>{gt("Soft %")}</span>
-                        <DraftInput
-                          type="number"
-                          size="sm"
-                          className="w-16"
-                          min={1}
-                          max={100}
-                          value={String(policy.softLimitPercent)}
-                          onCommit={(raw) =>
-                            updateProviderPolicy(entry.instanceId, {
-                              softLimitPercent: clampPercent(
-                                raw.trim() === "" ? Number.NaN : Number(raw),
-                                policy.softLimitPercent,
-                                1,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-1 text-2xs text-muted-foreground">
-                        <span>{gt("Hard %")}</span>
-                        <DraftInput
-                          type="number"
-                          size="sm"
-                          className="w-16"
-                          min={1}
-                          max={100}
-                          value={String(policy.hardLimitPercent)}
-                          onCommit={(raw) =>
-                            updateProviderPolicy(entry.instanceId, {
-                              hardLimitPercent: clampPercent(
-                                raw.trim() === "" ? Number.NaN : Number(raw),
-                                policy.hardLimitPercent,
-                                1,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    </div>
-                  ) : (
-                    <div className="text-2xs text-muted-foreground">{gt("Blocked")}</div>
-                  )}
                 </div>
               );
             })}
-        </div>
+          </div>
+        )}
+
+        {availableProviders.length > 0 ? (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAddingProvider((open) => {
+                  if (open) setSearchQuery("");
+                  return !open;
+                });
+              }}
+              className="flex h-7.5 w-full cursor-pointer items-center justify-center rounded-md border border-dashed border-border/70 text-2xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-accent/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {addingProvider
+                ? gt("Hide provider list")
+                : gt("+ Add provider ({count} more)", { count: availableProviders.length })}
+            </button>
+
+            {addingProvider ? (
+              <div className="space-y-1.5 rounded-md border border-border/70 bg-background/70 p-1.5">
+                <Input
+                  size="sm"
+                  autoFocus
+                  placeholder={gt("Search configured providers…")}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <div className="max-h-36 space-y-0.5 overflow-y-auto">
+                  {filteredAvailableProviders.length === 0 ? (
+                    <div className="px-2 py-1.5 text-2xs text-muted-foreground">
+                      {gt("No matching providers.")}
+                    </div>
+                  ) : (
+                    filteredAvailableProviders.map((entry) => {
+                      const liveQuota = liveQuotaById.get(entry.instanceId);
+                      return (
+                        <button
+                          key={entry.instanceId}
+                          type="button"
+                          onClick={() => {
+                            updateProviderPolicy(entry.instanceId, { enabled: true });
+                            setSearchQuery("");
+                            setAddingProvider(false);
+                          }}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <span className="truncate font-medium">{entry.displayName}</span>
+                          {liveQuota && liveQuota.weeklyUsedPercent !== null ? (
+                            <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                              {gt("{pct}% weekly", {
+                                pct: liveQuota.weeklyUsedPercent.toFixed(0),
+                              })}
+                            </span>
+                          ) : (
+                            <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
-      <label className="flex items-center justify-between gap-2 border-t border-border/50 pt-2">
+      <label
+        data-slot="label"
+        className="-mx-1.5 flex cursor-pointer select-none items-center justify-between gap-2 rounded-md border-t border-border/50 px-1.5 pt-2 pb-0.5 transition-colors hover:bg-accent/50"
+      >
         <span className="text-2xs text-muted-foreground">{gt("Auto-resume on weekly reset")}</span>
         <Switch
           checked={limits.autoResumeOnReset}
           onCheckedChange={(checked) =>
-            onChange({ ...limits, autoResumeOnReset: Boolean(checked) })
+            onChange(
+              { ...limits, autoResumeOnReset: Boolean(checked) },
+              { providersChanged: false },
+            )
           }
         />
       </label>
@@ -225,11 +344,13 @@ function SwarmLimitsEditor({
 function DraftSwarmOptionsPicker({
   environmentId,
   draftKey,
+  selectedInstanceId,
   providerInstanceEntries,
   size = "sm",
 }: {
   readonly environmentId: EnvironmentId;
   readonly draftKey: string;
+  readonly selectedInstanceId: ProviderInstanceId;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly size?: "sm" | "xs" | undefined;
 }) {
@@ -243,7 +364,7 @@ function DraftSwarmOptionsPicker({
   const setSwarmDraft = useComposerDraftStore((state) => state.setSwarmDraft);
 
   const enabled = swarmDraft?.enabled === true;
-  const activeLimits = swarmDraft?.limits ?? defaultSwarmLimitsFromDefaults(swarmDefaults);
+  const activeLimits = resolveDraftSwarmLimits(swarmDraft, swarmDefaults, selectedInstanceId);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -264,35 +385,54 @@ function DraftSwarmOptionsPicker({
         <span data-composer-control-label="">{gt("Swarm")}</span>
         {enabled ? <span className="size-1.5 rounded-full bg-warning" /> : null}
       </PopoverTrigger>
-      <PopoverPopup side="top" align="start" className="w-80">
+      <PopoverPopup side="top" align="start" className="w-96">
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
-            <div>
-              <div className="text-xs font-medium text-foreground">{gt("Agent Swarm")}</div>
-              <div className="text-2xs text-muted-foreground">
-                {gt("Start this thread as a swarm orchestrator with a native board.")}
+          <div className="border-b border-border/50 pb-2">
+            <label
+              data-slot="label"
+              className="-mx-1.5 -mt-1 flex cursor-pointer select-none items-start justify-between gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-accent/50"
+            >
+              <div>
+                <div className="text-xs font-medium text-foreground">{gt("Agent Swarm")}</div>
+                <div className="text-2xs text-muted-foreground">
+                  {gt("Start this thread as a swarm orchestrator with a native board.")}
+                </div>
               </div>
-            </div>
-            <Switch
-              checked={enabled}
-              onCheckedChange={(checked) =>
-                setSwarmDraft(draftKey, {
-                  enabled: Boolean(checked),
-                  limits: activeLimits,
-                })
-              }
-              aria-label={gt("Enable Agent Swarm")}
-            />
+              <Switch
+                checked={enabled}
+                onCheckedChange={(checked) =>
+                  setSwarmDraft(draftKey, {
+                    enabled: Boolean(checked),
+                    limits: activeLimits,
+                    customizedProviders: swarmDraft?.customizedProviders ?? false,
+                    baseDefaultSoft: swarmDefaults.defaultSoftQuotaPercent,
+                    baseDefaultHard: swarmDefaults.defaultHardQuotaPercent,
+                    baseProviderQuotas: swarmDefaults.providerQuotas,
+                  })
+                }
+                aria-label={gt("Enable Agent Swarm")}
+              />
+            </label>
           </div>
 
           {enabled ? (
             <SwarmLimitsEditor
               limits={activeLimits}
               providerInstanceEntries={providerInstanceEntries}
+              orchestratorInstanceId={selectedInstanceId}
               defaultSoft={swarmDefaults.defaultSoftQuotaPercent}
               defaultHard={swarmDefaults.defaultHardQuotaPercent}
-              onChange={(nextLimits) =>
-                setSwarmDraft(draftKey, { enabled: true, limits: nextLimits })
+              onChange={(nextLimits, { providersChanged }) =>
+                setSwarmDraft(draftKey, {
+                  enabled: true,
+                  limits: nextLimits,
+                  customizedProviders: providersChanged
+                    ? true
+                    : (swarmDraft?.customizedProviders ?? false),
+                  baseDefaultSoft: swarmDefaults.defaultSoftQuotaPercent,
+                  baseDefaultHard: swarmDefaults.defaultHardQuotaPercent,
+                  baseProviderQuotas: swarmDefaults.providerQuotas,
+                })
               }
             />
           ) : (
@@ -309,11 +449,13 @@ function DraftSwarmOptionsPicker({
 function LiveSwarmOptionsPickerSubscribed({
   environmentId,
   routeThreadRef,
+  selectedInstanceId,
   providerInstanceEntries,
   size = "sm",
 }: {
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
+  readonly selectedInstanceId: ProviderInstanceId;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly size?: "sm" | "xs" | undefined;
 }) {
@@ -367,7 +509,7 @@ function LiveSwarmOptionsPickerSubscribed({
           )}
         />
       </PopoverTrigger>
-      <PopoverPopup side="top" align="start" className="w-80">
+      <PopoverPopup side="top" align="start" className="w-96">
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
             <div className="flex items-center gap-2">
@@ -378,18 +520,31 @@ function LiveSwarmOptionsPickerSubscribed({
             </div>
             <div className="flex items-center gap-1">
               {swarm.status === "running" ? (
-                <Button size="xs" variant="outline" onClick={() => runControl("pause")}>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  aria-label={gt("Pause swarm")}
+                  onClick={() => runControl("pause")}
+                >
                   <PauseIcon className="size-3" />
                 </Button>
-              ) : swarm.status === "paused_user" ||
-                swarm.status === "paused_budget" ||
-                swarm.status === "draining" ? (
-                <Button size="xs" variant="outline" onClick={() => runControl("resume")}>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  aria-label={gt("Resume swarm")}
+                  onClick={() => runControl("resume")}
+                >
                   <PlayIcon className="size-3" />
                 </Button>
-              ) : null}
+              )}
               {swarm.status !== "stopped" && swarm.status !== "completed" ? (
-                <Button size="xs" variant="ghost" onClick={() => runControl("stop")}>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={gt("Stop swarm")}
+                  onClick={() => runControl("stop")}
+                >
                   <SquareIcon className="size-3" />
                 </Button>
               ) : null}
@@ -399,6 +554,8 @@ function LiveSwarmOptionsPickerSubscribed({
           <SwarmLimitsEditor
             limits={swarm.limits}
             providerInstanceEntries={providerInstanceEntries}
+            orchestratorInstanceId={selectedInstanceId}
+            liveQuotas={snapshot.quotas}
             defaultSoft={swarmDefaults.defaultSoftQuotaPercent}
             defaultHard={swarmDefaults.defaultHardQuotaPercent}
             onChange={(nextLimits) => {
@@ -417,11 +574,13 @@ function LiveSwarmOptionsPickerSubscribed({
 function LiveSwarmOptionsPicker({
   environmentId,
   routeThreadRef,
+  selectedInstanceId,
   providerInstanceEntries,
   size = "sm",
 }: {
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
+  readonly selectedInstanceId: ProviderInstanceId;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly size?: "sm" | "xs" | undefined;
 }) {
@@ -443,6 +602,7 @@ function LiveSwarmOptionsPicker({
     <LiveSwarmOptionsPickerSubscribed
       environmentId={environmentId}
       routeThreadRef={routeThreadRef}
+      selectedInstanceId={selectedInstanceId}
       providerInstanceEntries={providerInstanceEntries}
       size={size}
     />
@@ -454,6 +614,7 @@ export function SwarmOptionsPicker({
   routeKind,
   routeThreadRef,
   draftId,
+  selectedInstanceId,
   providerInstanceEntries,
   size = "sm",
 }: {
@@ -461,6 +622,7 @@ export function SwarmOptionsPicker({
   readonly routeKind: "draft" | "server";
   readonly routeThreadRef: ScopedThreadRef;
   readonly draftId: string | null;
+  readonly selectedInstanceId: ProviderInstanceId;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly size?: "sm" | "xs" | undefined;
 }) {
@@ -469,6 +631,7 @@ export function SwarmOptionsPicker({
       <DraftSwarmOptionsPicker
         environmentId={environmentId}
         draftKey={draftId}
+        selectedInstanceId={selectedInstanceId}
         providerInstanceEntries={providerInstanceEntries}
         size={size}
       />
@@ -478,6 +641,7 @@ export function SwarmOptionsPicker({
     <LiveSwarmOptionsPicker
       environmentId={environmentId}
       routeThreadRef={routeThreadRef}
+      selectedInstanceId={selectedInstanceId}
       providerInstanceEntries={providerInstanceEntries}
       size={size}
     />

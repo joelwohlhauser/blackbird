@@ -206,10 +206,10 @@ export function SwarmTasksPanel({
                   key={task.id}
                   type="button"
                   onClick={() => setSelectedTaskId(task.id)}
-                  className={`flex w-full flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors ${
+                  className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                     isSelected
                       ? "border-primary/60 bg-accent/50"
-                      : "border-border/60 bg-card/40 hover:bg-accent/30"
+                      : "border-border/60 bg-card/40 hover:border-border hover:bg-accent/40"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">

@@ -44,7 +44,7 @@ const MIN_SAMPLE_INTERVAL_MS = 15_000;
 const BURN_HISTORY_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 const DEFAULT_PROVIDER_POLICY: SwarmProviderQuotaPolicy = {
-  enabled: true,
+  enabled: false,
   softLimitPercent: 65,
   hardLimitPercent: 70,
 };
@@ -214,8 +214,13 @@ const make = Effect.gen(function* () {
   ) {
     const quotas: Array<SwarmProviderLiveQuota> = [];
     const seen = new Set<string>();
+    const disabledRegistryIds = new Set<string>();
 
     for (const provider of providers) {
+      if (!provider.enabled || provider.status === "disabled") {
+        disabledRegistryIds.add(provider.instanceId);
+        continue;
+      }
       seen.add(provider.instanceId);
       const policy = swarm.limits.providerQuotas[provider.instanceId] ?? DEFAULT_PROVIDER_POLICY;
       const { weekly, session } = findUsageWindows(provider, sources);
@@ -256,9 +261,9 @@ const make = Effect.gen(function* () {
       });
     }
 
-    // Preserve explicit custom/blocked provider policies even if currently absent from registry.
+    // Preserve explicit custom enabled provider policies even if currently absent from registry.
     for (const [instanceId, policy] of Object.entries(swarm.limits.providerQuotas)) {
-      if (seen.has(instanceId)) continue;
+      if (seen.has(instanceId) || disabledRegistryIds.has(instanceId) || !policy.enabled) continue;
       quotas.push({
         providerInstanceId: instanceId,
         driver: ProviderDriverKind.make(instanceId),

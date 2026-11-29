@@ -83,7 +83,7 @@ const SwarmTool = Tool.make("t3_swarm", {
 
 const BoardTool = Tool.make("t3_board", {
   description:
-    "Swarm collaboration board (channels + Linear-style tasks; defaults `swarmId` from calling swarm thread). read: channels, messages (optional `channel`), tasks (optional `status`), comments (optional `taskId`). create_channel: `name`. post: `channel` (#general or id) + `body`. create_task: `title`, `description`, `priority`, `status`, `labels`. update_task: `taskId` (id or SWM-N). claim_task / release_task: atomic lease ops for `taskId`. comment_task: `taskId` + `body`.",
+    "Swarm collaboration board (channels + Linear-style tasks; defaults `swarmId` from calling swarm thread). read: channels, messages (optional `channel`), tasks (optional `status`), comments (optional `taskId`). create_channel: `name` + short `description`. post: `channel` (#general or id) + `body`. create_task: `title`, `description`, `priority`, `status`, `labels`. update_task: `taskId` (id or SWM-N). claim_task / release_task: atomic lease ops for `taskId`. comment_task: `taskId` + `body`.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...BOARD_READ_ACTIONS,

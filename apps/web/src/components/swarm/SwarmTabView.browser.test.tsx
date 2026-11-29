@@ -177,12 +177,26 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     />,
   );
 
+  // Redundant top title heading was removed; footer shows status + controls in the rail.
+  await expect
+    .element(page.getByRole("heading", { name: "Fix Test Suite Swarm" }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("Running")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Drain" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
+
   // Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
   );
   expect(railSections).toEqual(["RESOURCES", "BOARD", "CHANNELS", "CHATS"]);
+
+  // Orchestrator chat is excluded from CHATS rail and SwarmChatsPanel.
+  const chatsSection = screen.container.querySelector('[data-swarm-rail-section="CHATS"]');
+  expect(chatsSection?.textContent).not.toContain("Orchestrator Chat");
+  expect(chatsSection?.textContent).toContain("Implement tests");
 
   // Quota tab: SVG chart, read-only 5h pacing badge, and live limit update callback
   await page.getByRole("button", { name: "Quota" }).click();
@@ -221,8 +235,17 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     priority: "medium",
   });
 
-  // Channels: post into #general
-  await page.getByRole("button", { name: "general", exact: true }).click();
+  // Channels: add channel with short description and post into #general
+  await page.getByRole("button", { name: "Add channel" }).click();
+  await page.getByPlaceholder("channel-name").fill("backend");
+  await page.getByPlaceholder("Short description (optional)").fill("API routes & tests");
+  await page.getByRole("button", { name: "Create" }).click();
+  expect(onCreateChannel).toHaveBeenCalledWith({
+    name: "backend",
+    description: "API routes & tests",
+  });
+
+  await page.getByRole("button", { name: /^general/ }).click();
   await page
     .getByPlaceholder("Message #general (wakes Orchestrator)…")
     .fill("Focus on flaky tests.");
@@ -232,7 +255,12 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     body: "Focus on flaky tests.",
   });
 
-  // Chats: clicking a spawned chat opens it
-  await page.getByRole("button", { name: "Implement tests" }).click();
+  // Chats panel + rail both exclude orchestrator and open spawned chat directly
+  await page.getByRole("button", { name: /^CHATS/ }).click();
+  await expect.element(page.getByText("Orchestrator Chat")).not.toBeInTheDocument();
+  await page
+    .getByRole("button", { name: /^Implement tests/ })
+    .first()
+    .click();
   expect(onOpenChat).toHaveBeenCalledWith(ThreadId.make("child-thread-1"));
 });

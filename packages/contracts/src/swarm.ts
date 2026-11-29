@@ -99,13 +99,25 @@ export const DEFAULT_SWARM_DEFAULTS: SwarmDefaults = Schema.decodeSync(SwarmDefa
 
 export function defaultSwarmLimitsFromDefaults(
   defaults: SwarmDefaults = DEFAULT_SWARM_DEFAULTS,
+  orchestratorInstanceId?: string | null,
 ): SwarmLimits {
+  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {
+    ...defaults.providerQuotas,
+  };
+  if (orchestratorInstanceId) {
+    const existing = providerQuotas[orchestratorInstanceId];
+    providerQuotas[orchestratorInstanceId] = {
+      enabled: true,
+      softLimitPercent: existing?.softLimitPercent ?? defaults.defaultSoftQuotaPercent,
+      hardLimitPercent: existing?.hardLimitPercent ?? defaults.defaultHardQuotaPercent,
+    };
+  }
   return {
     compute: {
       maxCpuPercent: defaults.maxCpuPercent,
       maxMemoryPercent: defaults.maxMemoryPercent,
     },
-    providerQuotas: { ...defaults.providerQuotas },
+    providerQuotas,
     autoResumeOnReset: defaults.defaultAutoResumeOnReset,
   };
 }

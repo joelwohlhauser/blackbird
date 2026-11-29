@@ -23,7 +23,10 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  type SwarmDefaults,
   type SwarmLimits,
+  type SwarmProviderQuotaPolicy,
+  defaultSwarmLimitsFromDefaults,
   ThreadContextRecord,
   EnvironmentContextRecord,
   type ServerProvider,
@@ -561,6 +564,48 @@ interface ProjectDraftSession extends DraftSessionState {
 
 export type ComposerThreadTarget = ScopedThreadRef | DraftId;
 
+export interface ComposerSwarmDraft {
+  readonly enabled: boolean;
+  readonly limits: SwarmLimits;
+  readonly customizedProviders?: boolean | undefined;
+  readonly baseDefaultSoft?: number | undefined;
+  readonly baseDefaultHard?: number | undefined;
+  readonly baseProviderQuotas?: Readonly<Record<string, SwarmProviderQuotaPolicy>> | undefined;
+}
+
+export function resolveDraftSwarmLimits(
+  draft: ComposerSwarmDraft | null,
+  fallbackDefaults: SwarmDefaults,
+  selectedInstanceId: ProviderInstanceId | null | undefined,
+): SwarmLimits {
+  if (draft?.customizedProviders) {
+    return draft.limits;
+  }
+  const baseLimits = draft?.limits ?? defaultSwarmLimitsFromDefaults(fallbackDefaults);
+  const baseProviderQuotas = draft?.baseProviderQuotas ?? fallbackDefaults.providerQuotas;
+  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {
+    ...baseProviderQuotas,
+  };
+  if (selectedInstanceId) {
+    const existing = providerQuotas[selectedInstanceId];
+    providerQuotas[selectedInstanceId] = {
+      enabled: true,
+      softLimitPercent:
+        existing?.softLimitPercent ??
+        draft?.baseDefaultSoft ??
+        fallbackDefaults.defaultSoftQuotaPercent,
+      hardLimitPercent:
+        existing?.hardLimitPercent ??
+        draft?.baseDefaultHard ??
+        fallbackDefaults.defaultHardQuotaPercent,
+    };
+  }
+  return {
+    ...baseLimits,
+    providerQuotas,
+  };
+}
+
 interface ComposerDraftStoreState {
   draftsByThreadKey: Record<string, ComposerThreadDraftState>;
   draftThreadsByThreadKey: Record<string, DraftThreadState>;
@@ -572,14 +617,9 @@ interface ComposerDraftStoreState {
    */
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
   rewindingThreadKeys: ReadonlySet<string>;
-  swarmDraftsById: Record<string, { readonly enabled: boolean; readonly limits: SwarmLimits }>;
-  getSwarmDraft: (
-    draftId: string,
-  ) => { readonly enabled: boolean; readonly limits: SwarmLimits } | null;
-  setSwarmDraft: (
-    draftId: string,
-    value: { readonly enabled: boolean; readonly limits: SwarmLimits } | null,
-  ) => void;
+  swarmDraftsById: Record<string, ComposerSwarmDraft>;
+  getSwarmDraft: (draftId: string) => ComposerSwarmDraft | null;
+  setSwarmDraft: (draftId: string, value: ComposerSwarmDraft | null) => void;
   clearSwarmDraft: (draftId: string) => void;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<

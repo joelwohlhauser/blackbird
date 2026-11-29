@@ -42,7 +42,7 @@ export function SwarmsSettingsPanel() {
 
   const patchProviderDefault = (instanceId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
     const existing = swarmDefaults.providerQuotas[instanceId] ?? {
-      enabled: true,
+      enabled: false,
       softLimitPercent: swarmDefaults.defaultSoftQuotaPercent,
       hardLimitPercent: swarmDefaults.defaultHardQuotaPercent,
     };
@@ -242,7 +242,7 @@ export function SwarmsSettingsPanel() {
           .filter((entry) => entry.enabled)
           .map((entry) => {
             const policy = swarmDefaults.providerQuotas[entry.instanceId] ?? {
-              enabled: true,
+              enabled: false,
               softLimitPercent: swarmDefaults.defaultSoftQuotaPercent,
               hardLimitPercent: swarmDefaults.defaultHardQuotaPercent,
             };
@@ -258,7 +258,9 @@ export function SwarmsSettingsPanel() {
                         soft: policy.softLimitPercent,
                         hard: policy.hardLimitPercent,
                       })
-                    : gt("Blocked by default for new swarms")
+                    : gt(
+                        "Disabled by default (selected orchestrator provider is always enabled automatically)",
+                      )
                 }
                 control={
                   <div className="flex items-center gap-2">

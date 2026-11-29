@@ -23,6 +23,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_MODEL,
+  DEFAULT_SWARM_DEFAULTS,
   SWARM_ROOT_TAG,
   swarmTagForId,
   type EnvironmentId,
@@ -85,6 +86,7 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
+  resolveDraftSwarmLimits,
   useComposerDraftStore,
   DraftId,
 } from "../../composerDraftStore";
@@ -1582,13 +1584,18 @@ export function useComposerSend(input: ComposerSendInput) {
           : null;
       let createdSwarmId: SwarmId | null = null;
       if (swarmDraft?.enabled === true) {
+        const resolvedLimits = resolveDraftSwarmLimits(
+          swarmDraft,
+          DEFAULT_SWARM_DEFAULTS,
+          ctxSelectedModelSelection.instanceId,
+        );
         const createdSwarm = await createSwarm({
           environmentId,
           input: {
             rootThreadId: threadIdForSend,
             projectId: activeProject.id,
             title,
-            limits: swarmDraft.limits,
+            limits: resolvedLimits,
           },
         });
         if (createdSwarm._tag === "Failure") {
