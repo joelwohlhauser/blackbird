@@ -19,7 +19,14 @@ import * as ServerConfig from "../config.ts";
 import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
-import { classifyScope, make, ownedAgentSlice, type ScopeState } from "./agentScope.ts";
+import {
+  classifyScope,
+  make,
+  ownedAgentSlice,
+  ownedSwarmSlice,
+  swarmSliceResourceProperties,
+  type ScopeState,
+} from "./agentScope.ts";
 
 const GiB = 1024 ** 3;
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
@@ -159,8 +166,11 @@ const unitOf = (launch: Pick<ChildProcess.StandardCommand, "args">) =>
     .find((arg) => arg.startsWith("--unit="))
     ?.slice("--unit=".length) ?? "";
 
-const sliceOf = (launch: { readonly args: ReadonlyArray<string> }) =>
-  launch.args.find((arg) => arg.startsWith("--slice="))?.slice("--slice=".length) ?? "";
+const sliceOf = (launch: Pick<ChildProcess.StandardCommand, "args">) =>
+  launch.args
+    .map(String)
+    .find((arg) => arg.startsWith("--slice="))
+    ?.slice("--slice=".length) ?? "";
 
 /** An active scope as systemd and the kernel report it, with the agent itself gone. */
 const exitedAgent = (
@@ -526,4 +536,149 @@ describe("AgentScope service", () => {
       }),
     ),
   );
+
+  it("computes per-core CPUQuota and swap-gated MemoryHigh for swarm slices", () => {
+    expect(
+      swarmSliceResourceProperties({ maxCpuPercent: 50, maxMemoryPercent: 60 }, 8, true),
+    ).toEqual(["CPUQuota=400%", "MemoryHigh=55%", "MemoryMax=60%", "TasksMax=50%"]);
+    expect(
+      swarmSliceResourceProperties({ maxCpuPercent: 25, maxMemoryPercent: 40 }, 4, false),
+    ).toEqual(["CPUQuota=100%", "MemoryHigh=infinity", "MemoryMax=40%", "TasksMax=50%"]);
+  });
+
+  it.effect(
+    "routes swarm threads and sliceClass=swarm into the sibling swarm slice and updates limits live",
+    () =>
+      withFakeSystemd(({ scope, calls, stateDir }) =>
+        Effect.gen(function* () {
+          const expectedSwarmSlice = ownedSwarmSlice(stateDir);
+          const normal = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "t",
+            threadId: "n1",
+          });
+          expect(sliceOf(normal)).toBe(ownedAgentSlice(stateDir));
+
+          yield* scope.registerSwarmThread!("s1");
+          const swarmByThread = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "t",
+            threadId: "s1",
+          });
+          expect(sliceOf(swarmByThread)).toBe(expectedSwarmSlice);
+
+          const codexSwarm = yield* makeCodexAppServerSpawnCommand({
+            command: "agent",
+            args: ["app-server"],
+            threadId: "other",
+            sliceClass: "swarm",
+          }).pipe(
+            Effect.provideService(AgentScope, scope),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.map((command) => {
+              assert(ChildProcess.isStandardCommand(command));
+              return command;
+            }),
+          );
+          expect(sliceOf(codexSwarm)).toBe(expectedSwarmSlice);
+
+          yield* scope.updateSwarmLimits!({ maxCpuPercent: 30, maxMemoryPercent: 45 });
+          const setPropCalls = calls.filter(
+            (args) => args[1] === "set-property" && args[3] === expectedSwarmSlice,
+          );
+          expect(setPropCalls.length).toBeGreaterThanOrEqual(2);
+          const lastCall = setPropCalls.at(-1)!;
+          expect(lastCall).toContain("MemoryMax=45%");
+          expect(lastCall).toContain("TasksMax=50%");
+
+          const status = yield* scope.swarmSliceStatus!();
+          expect(status).toEqual({ sliceName: expectedSwarmSlice, linuxCgroupActive: true });
+        }),
+      ),
+  );
+
+  it.effect("stops leftover processes in both agent and swarm slices on boot", () => {
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-swarm-leftovers-"));
+    for (const name of ["systemd-run", "systemctl", "agent"]) {
+      NodeFS.writeFileSync(NodePath.join(bin, name), "", { mode: 0o755 });
+    }
+    const cgroupRoot = NodePath.join(bin, "cgroup");
+    const calls: Array<ReadonlyArray<string>> = [];
+    return Effect.gen(function* () {
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const agentSlice = ownedAgentSlice(stateDir);
+      const swarmSlice = ownedSwarmSlice(stateDir);
+      const units = new Map<string, FakeUnit>();
+      exitedAgent(units, cgroupRoot, agentSlice, { populated: true, oomKills: 0 });
+      exitedAgent(units, cgroupRoot, swarmSlice, { populated: true, oomKills: 0 });
+
+      yield* make.pipe(
+        Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: false }),
+        Effect.provideService(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: ({ args }) =>
+              Effect.sync(() => {
+                calls.push(args);
+                const [, verb, unit = ""] = args;
+                if (verb === "show") {
+                  const state = units.get(unit);
+                  return {
+                    stdout:
+                      state === undefined
+                        ? "LoadState=not-found\nActiveState=inactive\nResult=success\n"
+                        : `LoadState=loaded\nActiveState=${state.activeState}\nResult=${state.result}\nControlGroup=${state.controlGroup ?? ""}\n`,
+                    stderr: "",
+                    code: ChildProcessSpawner.ExitCode(0),
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  };
+                }
+                return {
+                  stdout: "",
+                  stderr: "",
+                  code: ChildProcessSpawner.ExitCode(0),
+                  timedOut: false,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                };
+              }),
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: bin,
+          XDG_RUNTIME_DIR: "/run/user/1",
+        }),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          readFileString: (path, encoding) =>
+            path === "/proc/meminfo"
+              ? Effect.succeed("MemTotal:       16384 kB\nSwapTotal:      0 kB\n")
+              : fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding),
+        }),
+      );
+
+      expect(stopsOf(calls)).toEqual([
+        ["--user", "stop", agentSlice],
+        ["--user", "stop", swarmSlice],
+      ]);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(bin, { recursive: true, force: true }))),
+      Effect.scoped,
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-scope-leftover-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    );
+  });
 });

@@ -1796,6 +1796,7 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly extendEnv?: boolean | undefined;
   readonly threadId?: string | undefined;
+  readonly sliceClass?: "agents" | "swarm" | undefined;
 }) {
   const launch = yield* (yield* AgentScope).wrap({
     command: input.command,
@@ -1804,6 +1805,7 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
     threadId: input.threadId,
     env: input.env,
     shared: true,
+    sliceClass: input.sliceClass,
   });
   const spawnCommand = yield* resolveSpawnCommand(launch.command, launch.args, {
     ...(input.env === undefined ? {} : { env: input.env }),
@@ -1995,6 +1997,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           ),
           env: environment,
           threadId: input.threadId,
+          sliceClass: input.providerSessionId?.endsWith(":swarm") ? "swarm" : "agents",
         }).pipe(Effect.provideService(AgentScope, agentScope));
         const handle = yield* spawner.spawn(command).pipe(
           Effect.provideService(Scope.Scope, scope),

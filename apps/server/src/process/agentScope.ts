@@ -33,6 +33,28 @@ export function ownedAgentSlice(stateDir: string): string {
   return `app-t3code-agents-${hash}.slice`;
 }
 
+export function ownedSwarmSlice(stateDir: string): string {
+  const hash = NodeCrypto.createHash("sha256").update(stateDir).digest("hex").slice(0, 12);
+  return `app-t3code-swarm-${hash}.slice`;
+}
+
+export function swarmSliceResourceProperties(
+  limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
+  cpuCount: number,
+  hasSwap: boolean,
+): ReadonlyArray<string> {
+  const clampedCpu = Math.max(1, Math.min(100, limits.maxCpuPercent));
+  const clampedMem = Math.max(1, Math.min(100, limits.maxMemoryPercent));
+  const cpuQuotaPercent = Math.max(1, Math.round((clampedCpu / 100) * Math.max(1, cpuCount) * 100));
+  const memoryHigh = hasSwap ? `${Math.max(1, clampedMem - 5)}%` : "infinity";
+  return [
+    `CPUQuota=${cpuQuotaPercent}%`,
+    `MemoryHigh=${memoryHigh}`,
+    `MemoryMax=${clampedMem}%`,
+    "TasksMax=50%",
+  ];
+}
+
 const GiB = 1024 ** 3;
 
 /**
@@ -109,6 +131,9 @@ export const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const { hasOtherLiveOwner } = yield* ProviderProcesses.ProviderProcesses;
   const ownedSlice = ownedAgentSlice(stateDir);
+  const swarmSlice = ownedSwarmSlice(stateDir);
+  const swarmThreads = new Set<string>();
+  let swarmLimits = { maxCpuPercent: 50, maxMemoryPercent: 50 };
   const layerScope = yield* Effect.scope;
 
   const resolve = (command: string, env: NodeJS.ProcessEnv) =>
@@ -133,27 +158,29 @@ export const make = Effect.gen(function* () {
     systemctl: string,
   ) {
     if (hasOtherLiveOwner) return;
-    const shown = yield* run(systemctl, [
-      "--user",
-      "show",
-      ownedSlice,
-      "--property=ActiveState,ControlGroup",
-    ]);
-    if (shown._tag === "None") return;
-    const values = parseKeyValues(shown.value.stdout);
-    if (values.get("ActiveState") !== "active") return;
-    const controlGroup = values.get("ControlGroup") ?? "";
-    const events = controlGroup ? yield* readCgroupFile(controlGroup, "cgroup.events") : "";
-    if (parseCgroupCounter(events, "populated") === 0) return;
-    yield* Effect.logWarning("Stopping agents left by a previous server", { slice: ownedSlice });
-    const stopped = yield* runner
-      .run({ command: systemctl, args: ["--user", "stop", ownedSlice], timeout: "30 seconds" })
-      .pipe(Effect.option);
-    if (stopped._tag === "None" || stopped.value.code !== 0) {
-      yield* Effect.logWarning("Could not stop agents left by a previous server", {
-        slice: ownedSlice,
-        stderr: stopped._tag === "Some" ? stopped.value.stderr.trim() : undefined,
-      });
+    for (const slice of [ownedSlice, swarmSlice]) {
+      const shown = yield* run(systemctl, [
+        "--user",
+        "show",
+        slice,
+        "--property=ActiveState,ControlGroup",
+      ]);
+      if (shown._tag === "None") continue;
+      const values = parseKeyValues(shown.value.stdout);
+      if (values.get("ActiveState") !== "active") continue;
+      const controlGroup = values.get("ControlGroup") ?? "";
+      const events = controlGroup ? yield* readCgroupFile(controlGroup, "cgroup.events") : "";
+      if (parseCgroupCounter(events, "populated") === 0) continue;
+      yield* Effect.logWarning("Stopping agents left by a previous server", { slice });
+      const stopped = yield* runner
+        .run({ command: systemctl, args: ["--user", "stop", slice], timeout: "30 seconds" })
+        .pipe(Effect.option);
+      if (stopped._tag === "None" || stopped.value.code !== 0) {
+        yield* Effect.logWarning("Could not stop agents left by a previous server", {
+          slice,
+          stderr: stopped._tag === "Some" ? stopped.value.stderr.trim() : undefined,
+        });
+      }
     }
   });
 
@@ -234,6 +261,27 @@ export const make = Effect.gen(function* () {
           appliedHasSwap = hasSwap;
         }),
       );
+      let appliedSwarmKey: string | undefined;
+      const swarmLimitsLock = yield* Semaphore.make(1);
+      const applySwarmSliceLimits = (
+        limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
+        force = false,
+      ) =>
+        swarmLimitsLock.withPermits(1)(
+          Effect.gen(function* () {
+            const hasSwap = yield* readHasSwap;
+            const cpuCount = Math.max(1, NodeOS.cpus().length);
+            const key = `${limits.maxCpuPercent}:${limits.maxMemoryPercent}:${cpuCount}:${hasSwap}`;
+            if (!force && key === appliedSwarmKey) return;
+            const applied = yield* setProperties(
+              swarmSlice,
+              swarmSliceResourceProperties(limits, cpuCount, hasSwap),
+            );
+            if (applied) {
+              appliedSwarmKey = key;
+            }
+          }),
+        );
       yield* applyMemoryLimits;
       yield* setProperties(AGENTS_PARENT_SLICE, AGENTS_PARENT_PROPERTIES);
       yield* Effect.logInfo("Agent scopes are on", {
@@ -247,6 +295,7 @@ export const make = Effect.gen(function* () {
         runtimeDir,
         supportsOomPolicy,
         applyMemoryLimits,
+        applySwarmSliceLimits,
       };
     }),
   );
@@ -431,12 +480,18 @@ export const make = Effect.gen(function* () {
       env,
       survivesRestart,
       shared,
+      sliceClass,
     }) {
       const resolved = yield* resolve(command, env ?? hostEnvironment);
       if (resolved === null) return { command, args };
       const scope = yield* systemd;
       if (scope === undefined) return agentScopeCommand({ command: resolved, args });
       yield* scope.applyMemoryLimits;
+      const useSwarmSlice =
+        sliceClass === "swarm" || (threadId !== undefined && swarmThreads.has(threadId));
+      if (useSwarmSlice) {
+        yield* scope.applySwarmSliceLimits(swarmLimits);
+      }
       const unit = `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
@@ -447,7 +502,7 @@ export const make = Effect.gen(function* () {
       const systemdScope: AgentSystemdScope = {
         systemdRun: scope.systemdRun,
         runtimeDir: scope.runtimeDir,
-        slice: survivesRestart === true ? AGENT_SLICE : ownedSlice,
+        slice: survivesRestart === true ? AGENT_SLICE : useSwarmSlice ? swarmSlice : ownedSlice,
         unit,
         // Without an owning thread nothing reads the result, so let systemd
         // unload the unit even when it fails.
@@ -473,6 +528,31 @@ export const make = Effect.gen(function* () {
     stop,
     kill,
     clear,
+    registerSwarmThread: (threadId) =>
+      Effect.sync(() => {
+        swarmThreads.add(threadId);
+      }),
+    unregisterSwarmThread: (threadId) =>
+      Effect.sync(() => {
+        swarmThreads.delete(threadId);
+      }),
+    updateSwarmLimits: Effect.fn("AgentScope.updateSwarmLimits")(function* (limits) {
+      swarmLimits = {
+        maxCpuPercent: limits.maxCpuPercent,
+        maxMemoryPercent: limits.maxMemoryPercent,
+      };
+      const scope = yield* systemd;
+      if (scope !== undefined) {
+        yield* scope.applySwarmSliceLimits(swarmLimits, true);
+      }
+    }),
+    swarmSliceStatus: () =>
+      systemd.pipe(
+        Effect.map((scope) => ({
+          sliceName: scope ? swarmSlice : null,
+          linuxCgroupActive: scope !== undefined,
+        })),
+      ),
   } satisfies AgentScopeShape;
 });
 

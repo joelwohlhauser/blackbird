@@ -23,6 +23,7 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  type SwarmLimits,
   ThreadContextRecord,
   EnvironmentContextRecord,
   type ServerProvider,
@@ -571,6 +572,15 @@ interface ComposerDraftStoreState {
    */
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
   rewindingThreadKeys: ReadonlySet<string>;
+  swarmDraftsById: Record<string, { readonly enabled: boolean; readonly limits: SwarmLimits }>;
+  getSwarmDraft: (
+    draftId: string,
+  ) => { readonly enabled: boolean; readonly limits: SwarmLimits } | null;
+  setSwarmDraft: (
+    draftId: string,
+    value: { readonly enabled: boolean; readonly limits: SwarmLimits } | null,
+  ) => void;
+  clearSwarmDraft: (draftId: string) => void;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<
     Record<ProviderInstanceId, Partial<Record<string, ReadonlyArray<ProviderOptionSelection>>>>
@@ -2863,6 +2873,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         backgroundSubmissionThreadKeys: {},
         promotedDraftRedirects: {},
         rewindingThreadKeys: new Set<string>(),
+        swarmDraftsById: {},
         stickyModelSelectionByProvider: {},
         stickyOptionsByModelByProvider: {},
         stickyActiveProvider: null,
@@ -2916,6 +2927,26 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           return null;
         },
         getDraftSession: (draftId) => get().draftThreadsByThreadKey[draftId] ?? null,
+        getSwarmDraft: (draftId) => get().swarmDraftsById[draftId] ?? null,
+        setSwarmDraft: (draftId, value) =>
+          set((state) => {
+            if (value === null) {
+              const { [draftId]: _removed, ...rest } = state.swarmDraftsById;
+              return { swarmDraftsById: rest };
+            }
+            return {
+              swarmDraftsById: {
+                ...state.swarmDraftsById,
+                [draftId]: value,
+              },
+            };
+          }),
+        clearSwarmDraft: (draftId) =>
+          set((state) => {
+            if (!(draftId in state.swarmDraftsById)) return state;
+            const { [draftId]: _removed, ...rest } = state.swarmDraftsById;
+            return { swarmDraftsById: rest };
+          }),
         getDraftSessionByRef: (threadRef) => {
           for (const draftSession of Object.values(get().draftThreadsByThreadKey)) {
             if (

@@ -13,7 +13,7 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { threadIssueKeysEqual } from "@t3tools/contracts";
+import { isSwarmThreadTag, threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -1773,6 +1773,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly adapter: ProviderAdapter.ProviderAdapterV2["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
+    readonly pool?: "shared" | "swarm" | undefined;
   }) =>
     input.adapter.getCapabilities().pipe(
       Effect.flatMap((capabilities) =>
@@ -1780,6 +1781,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? Effect.succeed(
               idAllocator.derive.providerSession({
                 providerInstanceId: input.providerInstanceId,
+                pool: input.pool,
               }),
             )
           : idAllocator.allocate.providerSession({
@@ -3091,6 +3093,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               adapter,
               providerInstanceId: queuedRun.providerInstanceId,
               threadId,
+              pool: projection.thread.tags?.some(isSwarmThreadTag) ? "swarm" : "shared",
             }),
           ),
           Effect.mapError(
@@ -4125,6 +4128,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const branchIssueTags = withBranchLinearIssueTag([], command.branch);
+    const mergedTags = Array.from(new Set([...branchIssueTags, ...(command.tags ?? [])]));
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4140,19 +4144,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       worktreePath: command.worktreePath,
       activeProviderThreadId: null,
       pullRequests: [],
-      ...(branchIssueTags.length === 0 ? {} : { tags: branchIssueTags }),
+      ...(mergedTags.length === 0 ? {} : { tags: mergedTags }),
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
       // Only stamped work names a remote parent, so a client cannot claim one.
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: command.threadId,
-        ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
-      },
+      lineage:
+        command.swarmParentThreadId !== undefined
+          ? {
+              parentThreadId: command.swarmParentThreadId,
+              relationshipToParent: "subagent",
+              rootThreadId: command.swarmParentThreadId,
+              ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+            }
+          : {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: command.threadId,
+              ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+            },
       forkedFrom: null,
       createdAt: now,
       updatedAt: now,
@@ -6909,6 +6921,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter: targetAdapter,
             providerInstanceId: input.modelSelection.instanceId,
             threadId: input.command.threadId,
+            pool: input.projection.thread.tags?.some(isSwarmThreadTag) ? "swarm" : "shared",
           }),
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
@@ -8667,6 +8680,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter,
             providerInstanceId: modelSelection.instanceId,
             threadId: command.threadId,
+            pool: projection.thread.tags?.some(isSwarmThreadTag) ? "swarm" : "shared",
           }),
         ));
       const providerThreadId =
@@ -9115,6 +9129,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           adapter,
           providerInstanceId: modelSelection.instanceId,
           threadId: command.threadId,
+          pool: projection.thread.tags?.some(isSwarmThreadTag) ? "swarm" : "shared",
         }),
       ));
     const existingProviderSession = projection.providerSessions.find(

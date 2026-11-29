@@ -331,6 +331,10 @@
       "types": "./src/state/preview.ts",
       "default": "./src/state/preview.ts"
     },
+    "./state/swarm": {
+      "types": "./src/state/swarm.ts",
+      "default": "./src/state/swarm.ts"
+    },
     "./state/projects": {
       "types": "./src/state/projects.ts",
       "default": "./src/state/projects.ts"

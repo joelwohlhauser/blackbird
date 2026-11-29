@@ -1,0 +1,166 @@
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+
+import * as ServerConfig from "../config.ts";
+
+export class BoardSqlClient extends Context.Service<BoardSqlClient, SqlClient.SqlClient>()(
+  "t3/swarm/BoardSqlite/BoardSqlClient",
+) {}
+
+const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
+  `CREATE TABLE IF NOT EXISTS swarms (
+    swarm_id TEXT PRIMARY KEY,
+    root_thread_id TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    limits_json TEXT NOT NULL,
+    heartbeat_interval_sec INTEGER NOT NULL,
+    next_heartbeat_at TEXT,
+    paused_providers_json TEXT NOT NULL DEFAULT '{}',
+    completion_summary TEXT,
+    next_task_seq INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_swarms_root_thread ON swarms (root_thread_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_swarms_status ON swarms (status)`,
+  `CREATE TABLE IF NOT EXISTS board_channels (
+    channel_id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (swarm_id, name)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_board_channels_swarm ON board_channels (swarm_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS board_messages (
+    message_id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL REFERENCES board_channels(channel_id) ON DELETE CASCADE,
+    parent_message_id TEXT,
+    author_thread_id TEXT,
+    author_label TEXT NOT NULL,
+    body TEXT NOT NULL,
+    notify INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_board_messages_channel ON board_messages (channel_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_messages_swarm ON board_messages (swarm_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS board_tasks (
+    task_id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    task_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    priority TEXT NOT NULL DEFAULT 'medium',
+    labels_json TEXT NOT NULL DEFAULT '[]',
+    assignee_thread_id TEXT,
+    lease_expires_at TEXT,
+    claim_epoch INTEGER NOT NULL DEFAULT 0,
+    branch_name TEXT,
+    worktree_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (swarm_id, task_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_board_tasks_swarm_status ON board_tasks (swarm_id, status, updated_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_tasks_assignee ON board_tasks (swarm_id, assignee_thread_id)`,
+  `CREATE TABLE IF NOT EXISTS board_task_comments (
+    comment_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES board_tasks(task_id) ON DELETE CASCADE,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    author_thread_id TEXT,
+    author_label TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_board_task_comments_task ON board_task_comments (task_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS swarm_metric_samples (
+    sample_id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    sampled_at TEXT NOT NULL,
+    cpu_percent REAL,
+    memory_percent REAL NOT NULL,
+    provider_weekly_percent_json TEXT NOT NULL DEFAULT '{}'
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_swarm_metric_samples_swarm_time ON swarm_metric_samples (swarm_id, sampled_at)`,
+];
+
+const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(function* (
+  sql: SqlClient.SqlClient,
+  isFileDatabase: boolean,
+) {
+  if (isFileDatabase) {
+    yield* sql.unsafe("PRAGMA journal_mode = WAL");
+    yield* sql.unsafe("PRAGMA synchronous = NORMAL");
+  }
+  yield* sql.unsafe("PRAGMA foreign_keys = ON");
+  yield* sql.unsafe("PRAGMA busy_timeout = 5000");
+
+  for (const statement of BOARD_DDL_STATEMENTS) {
+    yield* sql.unsafe(statement);
+  }
+});
+
+const buildBoardSqlClient = Effect.fn("BoardSqlite.buildBoardSqlClient")(function* (
+  dbPath: string,
+) {
+  const isFileDatabase = dbPath !== ":memory:" && dbPath !== "";
+  const built = yield* Layer.build(
+    NodeSqliteClient.layer({
+      filename: dbPath,
+      readerWorker: isFileDatabase,
+      writerWorker: isFileDatabase,
+      spanAttributes: {
+        "db.name": isFileDatabase ? "boards.sqlite" : ":memory:",
+        "service.name": "t3code-server",
+      },
+    }),
+  );
+  const sql = Context.get(built, SqlClient.SqlClient);
+  yield* initializeBoardSchema(sql, isFileDatabase);
+  return BoardSqlClient.of(sql);
+});
+
+export const makeLayer = (
+  dbPath: string,
+): Layer.Layer<BoardSqlClient, SqlError, FileSystem.FileSystem | Path.Path> =>
+  Layer.effect(
+    BoardSqlClient,
+    Effect.gen(function* () {
+      if (dbPath !== ":memory:" && dbPath !== "") {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true }).pipe(Effect.orDie);
+      }
+      return yield* buildBoardSqlClient(dbPath);
+    }),
+  );
+
+export const layerMemory: Layer.Layer<BoardSqlClient, SqlError> = Layer.effect(
+  BoardSqlClient,
+  buildBoardSqlClient(":memory:"),
+);
+
+export const layer: Layer.Layer<
+  BoardSqlClient,
+  SqlError,
+  ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path
+> = Layer.effect(
+  BoardSqlClient,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fs.makeDirectory(config.stateDir, { recursive: true }).pipe(Effect.orDie);
+    return yield* buildBoardSqlClient(path.join(config.stateDir, "boards.sqlite"));
+  }),
+);

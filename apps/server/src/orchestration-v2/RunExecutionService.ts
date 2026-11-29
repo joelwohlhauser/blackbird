@@ -1,8 +1,10 @@
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  extractSwarmIdFromTags,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  SWARM_ROOT_TAG,
   CommandId,
   type EventId,
   type ModelSelection,
@@ -34,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -42,6 +45,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { BoardStore } from "../swarm/BoardStore.ts";
 import * as AgentInstructions from "../skills/AgentInstructions.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2217,7 +2221,49 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
-        const instructions = yield* agentInstructions.read;
+        const baseInstructions = yield* agentInstructions.read;
+        const boardStoreOpt = yield* Effect.serviceOption(BoardStore);
+        const taggedSwarmId = extractSwarmIdFromTags(input.appThread.tags ?? []);
+        const swarmId =
+          taggedSwarmId ??
+          (Option.isSome(boardStoreOpt)
+            ? yield* boardStoreOpt.value.getSwarmByRootThread(input.run.threadId).pipe(
+                Effect.map((swarmOpt) => (Option.isSome(swarmOpt) ? swarmOpt.value.id : null)),
+                Effect.orElseSucceed(() => null),
+              )
+            : null);
+        const swarmContext =
+          swarmId && Option.isSome(boardStoreOpt)
+            ? yield* boardStoreOpt.value.listSwarmData(swarmId).pipe(
+                Effect.map((data) => {
+                  const isRoot =
+                    input.appThread.tags?.includes(SWARM_ROOT_TAG) === true ||
+                    data.swarm.rootThreadId === input.run.threadId;
+                  const channelList = data.channels.map((c) => `#${c.name}`).join(", ");
+                  const openCount = data.tasks.filter(
+                    (t) => t.status === "open" || t.status === "blocked",
+                  ).length;
+                  const activeCount = data.tasks.filter((t) => t.status === "in_progress").length;
+                  return [
+                    "<blackbird_swarm_context>",
+                    `Swarm: "${data.swarm.title}" (swarmId="${data.swarm.id}", status="${data.swarm.status}")`,
+                    `Role: ${isRoot ? "Orchestrator (root thread)" : "Swarm Chat (participant thread)"}`,
+                    `Channels: ${channelList || "#general"}`,
+                    `Board Tasks: ${openCount} open/blocked, ${activeCount} in_progress`,
+                    isRoot
+                      ? "Coordinate work on the swarm board (use MCP tools `board` and `swarm`), spawn specialized participant chats across enabled providers respecting weekly/5h quotas and host limits, adjust heartbeat with `swarm(action='set_heartbeat')` if needed, and call `swarm(action='finish')` once all objectives are satisfied."
+                      : "Claim tasks on the swarm board with `board(action='claim_task')`, post progress updates and findings in the swarm channels (`#general` or domain channels), release or complete tasks via `board(action='update_task')`, and keep scope focused.",
+                    "</blackbird_swarm_context>",
+                  ].join("\n");
+                }),
+                Effect.orElseSucceed(() => ""),
+              )
+            : "";
+        const instructions = swarmContext
+          ? baseInstructions
+            ? `${baseInstructions}\n\n${swarmContext}`
+            : swarmContext
+          : baseInstructions;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,

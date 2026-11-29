@@ -1,0 +1,411 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SWARM_DEFAULTS,
+  type ModelSelection,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  SWARM_ROOT_TAG,
+  type ServerProvider,
+  SwarmRequestError,
+  ThreadId,
+  defaultSwarmLimitsFromDefaults,
+  swarmTagForId,
+} from "@t3tools/contracts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as GitManager from "../git/GitManager.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import * as BoardSqlite from "./BoardSqlite.ts";
+import { layer as boardStoreLayer } from "./BoardStore.ts";
+import { layer as quotaMonitorLayer } from "./SwarmQuotaMonitor.ts";
+import { SwarmRuntimeService, layer as swarmRuntimeLayer } from "./SwarmRuntimeService.ts";
+
+const isSwarmRequestError = Schema.is(SwarmRequestError);
+
+function makeRuntimeHarness() {
+  const rootThreadId = ThreadId.make("thread-orchestrator-1");
+  const projectId = ProjectId.make("project-swarm-1");
+  const childThreadId = ThreadId.make("thread-child-1");
+  const sendsRef = Ref.makeUnsafe<
+    Array<{ readonly threadId: ThreadId; readonly mode: string; readonly text: string }>
+  >([]);
+  const tagsDispatchedRef = Ref.makeUnsafe<Array<string>>([]);
+  const registeredSwarmThreadsRef = Ref.makeUnsafe<Array<string>>([]);
+  const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
+  const shellsRef = Ref.makeUnsafe<Array<OrchestrationV2ThreadShell>>([]);
+
+  const baseModelSelection: ModelSelection = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-5",
+  };
+
+  const rootProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    status: "ready",
+    enabled: true,
+    installed: true,
+    availability: "available",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-03T12:00:00.000Z",
+    version: "1.0.0",
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: "2026-01-03T12:00:00.000Z",
+      windows: [
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 15,
+          resetsAt: "2026-01-10T00:00:00.000Z",
+        },
+      ],
+    },
+  };
+
+  const layer = swarmRuntimeLayer.pipe(
+    Layer.provideMerge(quotaMonitorLayer),
+    Layer.provideMerge(boardStoreLayer),
+    Layer.provideMerge(BoardSqlite.layerMemory),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([rootProvider]),
+        refresh: () => Effect.succeed([rootProvider]),
+        refreshInstance: () => Effect.succeed([rootProvider]),
+        streamChanges: Stream.empty,
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(UsageLimitSources.UsageLimitSources)({
+        current: Effect.succeed([]),
+        streamChanges: Stream.empty,
+        refresh: Effect.void,
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(HostResources.HostResources)({
+        read: Effect.succeed({
+          sampledAt: Date.parse("2026-01-03T12:00:00.000Z"),
+          cpuUtilization: 0.2,
+          cpuCount: 8,
+          totalMemoryBytes: 16_000_000_000,
+          availableMemoryBytes: 12_000_000_000,
+        }),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ProjectService.ProjectService)({
+        getById: () =>
+          Effect.succeedSome({
+            id: projectId,
+            title: "example-app",
+            workspaceRoot: "/repos/example-app",
+          } as never),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(GitManager.GitManager)({
+        localStatus: ({ cwd }) =>
+          Effect.succeed({
+            isRepo: true,
+            hasPrimaryRemote: false,
+            isDefaultRef: false,
+            refName: "swarm/task-1",
+            hasWorkingTreeChanges: cwd === "/repos/.worktrees/dirty-1",
+            workingTree: {
+              rootPath: cwd,
+              files:
+                cwd === "/repos/.worktrees/dirty-1"
+                  ? [{ path: "src/index.ts", insertions: 2, deletions: 0 }]
+                  : [],
+              insertions: 2,
+              deletions: 0,
+            },
+          }),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(GitWorkflowService.GitWorkflowService)({
+        removeWorktree: (input) => Ref.update(removedWorktreesRef, (arr) => [...arr, input.path]),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) =>
+          Effect.gen(function* () {
+            const shell = {
+              id: childThreadId,
+              projectId: input.projectId,
+              title: input.title,
+              providerInstanceId: input.modelSelection.instanceId,
+              modelSelection: input.modelSelection,
+              runtimeMode: input.runtimeMode,
+              interactionMode: input.interactionMode,
+              branch: input.workspaceStrategy.type === "worktree" ? "swarm/task-1" : "main",
+              worktreePath:
+                input.workspaceStrategy.type === "worktree"
+                  ? "/repos/.worktrees/dirty-1"
+                  : "/repos/example-app",
+              status: "running",
+              tags: input.tags ?? [],
+              updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+            } as unknown as OrchestrationV2ThreadShell;
+            yield* Ref.update(shellsRef, (list) => [...list, shell]);
+            return {
+              threadId: childThreadId,
+              resumed: false,
+              projection: {
+                thread: shell as unknown as OrchestrationV2ThreadProjection["thread"],
+              } as OrchestrationV2ThreadProjection,
+            };
+          }),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: (id) =>
+          Ref.get(shellsRef).pipe(
+            Effect.map(
+              (list) =>
+                list.find((t) => t.id === id) ??
+                ({
+                  id: rootThreadId,
+                  projectId,
+                  title: "Orchestrator root",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  modelSelection: baseModelSelection,
+                  runtimeMode: "auto",
+                  interactionMode: "default",
+                  branch: "main",
+                  worktreePath: "/repos/example-app",
+                  status: "idle",
+                  activeRunId: null,
+                  tags: [SWARM_ROOT_TAG],
+                  updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+                } as unknown as OrchestrationV2ThreadShell),
+            ),
+          ),
+        readShellSnapshot: () =>
+          Effect.succeed(
+            Ref.get(shellsRef).pipe(
+              Effect.map((list) => ({
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads: list,
+                archivedThreads: [],
+              })),
+            ),
+          ),
+        getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
+        dispatch: (cmd) =>
+          Effect.gen(function* () {
+            if (cmd.type === "thread.tag.set") {
+              yield* Ref.update(tagsDispatchedRef, (arr) => [...arr, cmd.tag]);
+              yield* Ref.update(shellsRef, (list) => {
+                if (list.some((t) => t.id === cmd.threadId)) {
+                  return list.map((t) =>
+                    t.id === cmd.threadId
+                      ? ({ ...t, tags: [...(t.tags ?? []), cmd.tag] } as OrchestrationV2ThreadShell)
+                      : t,
+                  );
+                }
+                return [
+                  {
+                    id: cmd.threadId,
+                    projectId,
+                    title: "Orchestrator root",
+                    providerInstanceId: ProviderInstanceId.make("codex"),
+                    modelSelection: baseModelSelection,
+                    runtimeMode: "auto",
+                    interactionMode: "default",
+                    branch: "main",
+                    worktreePath: "/repos/example-app",
+                    status: "idle",
+                    activeRunId: null,
+                    tags: [cmd.tag],
+                    updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+                  } as unknown as OrchestrationV2ThreadShell,
+                ];
+              });
+            }
+            return { sequence: 1 } as never;
+          }),
+        interruptThread: () => Effect.succeed({ type: "no_active_run" } as const),
+        sendToThread: (input) =>
+          Ref.update(sendsRef, (arr) => [
+            ...arr,
+            { threadId: input.threadId, mode: input.mode, text: input.text },
+          ]).pipe(Effect.as({} as never)),
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(AgentScope, {
+        wrap: ({ command, args }) => Effect.succeed({ command, args }),
+        oomKilled: () => Effect.succeed(false),
+        stop: () => Effect.void,
+        kill: () => Effect.succeed(false),
+        clear: () => Effect.void,
+        registerSwarmThread: (threadId) =>
+          Ref.update(registeredSwarmThreadsRef, (arr) => [...arr, threadId]),
+        unregisterSwarmThread: () => Effect.void,
+        updateSwarmLimits: () => Effect.void,
+        swarmSliceStatus: () => Effect.succeed({ sliceName: null, linuxCgroupActive: false }),
+      }),
+    ),
+  );
+
+  return {
+    layer,
+    rootThreadId,
+    projectId,
+    childThreadId,
+    sendsRef,
+    tagsDispatchedRef,
+    registeredSwarmThreadsRef,
+    removedWorktreesRef,
+  };
+}
+
+it.effect(
+  "creates swarms, spawns subagent chats, skips quiet heartbeats, and wakes reactively with mode=auto",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+
+      const snapshot = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Runtime test swarm",
+        limits,
+      });
+      const swarmId = snapshot.swarm.id;
+
+      const tags = yield* Ref.get(h.tagsDispatchedRef);
+      assert.deepEqual(tags, [SWARM_ROOT_TAG, swarmTagForId(swarmId)]);
+
+      // Advance past 180s heartbeat interval with zero open tasks and zero messages -> smart no-op skip!
+      yield* TestClock.adjust(Duration.seconds(185));
+      yield* runtime.heartbeatTickNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+      // Add a task, then advance past next 180s heartbeat -> wakes Orchestrator once with mode: "auto"!
+      const task = yield* runtime.createTask({
+        swarmId,
+        title: "Investigate test failure",
+        priority: "high",
+      });
+      yield* TestClock.adjust(Duration.seconds(185));
+      yield* runtime.heartbeatTickNow();
+      const afterHeartbeatSends = yield* Ref.get(h.sendsRef);
+      assert.equal(afterHeartbeatSends.length, 1);
+      assert.equal(afterHeartbeatSends[0]?.threadId, h.rootThreadId);
+      assert.equal(afterHeartbeatSends[0]?.mode, "auto");
+
+      // Human message in #general immediately wakes Orchestrator!
+      const generalId = snapshot.channels.find((c) => c.name === "general")!.id;
+      yield* runtime.postMessage({
+        swarmId,
+        channelId: generalId,
+        body: "Please prioritize backend routes first.",
+      });
+      const afterGeneralPost = yield* Ref.get(h.sendsRef);
+      assert.equal(afterGeneralPost.length, 2);
+
+      // Spawn a swarm chat assigned to SWM-1 with a worktree.
+      const spawned = yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Backend fixer",
+        prompt: "Fix backend routes",
+        taskId: task.key,
+        useWorktree: true,
+      });
+      assert.equal(spawned.threadId, h.childThreadId);
+      assert.equal(spawned.taskKey, "SWM-1");
+      assert.include(yield* Ref.get(h.registeredSwarmThreadsRef), h.childThreadId);
+
+      // Human comment on claimed task wakes the assigned child chat!
+      yield* runtime.addTaskComment({
+        swarmId,
+        taskId: task.key,
+        body: "Remember to add unit tests.",
+      });
+      const afterComment = yield* Ref.get(h.sendsRef);
+      assert.equal(afterComment.at(-1)?.threadId, h.childThreadId);
+      assert.equal(afterComment.at(-1)?.mode, "auto");
+
+      // Dirty worktree listing and security check on removal.
+      const dirty = yield* runtime.listDirtyWorktrees(h.rootThreadId);
+      assert.equal(dirty.dirtyWorktrees.length, 1);
+      assert.equal(dirty.dirtyWorktrees[0]?.worktreePath, "/repos/.worktrees/dirty-1");
+
+      const rogueExit = yield* Effect.exit(
+        runtime.removeWorktrees({
+          rootThreadId: h.rootThreadId,
+          worktreePaths: ["/etc/not-owned"],
+        }),
+      );
+      assert.isTrue(Exit.isFailure(rogueExit));
+      if (Exit.isFailure(rogueExit)) {
+        const err = rogueExit.cause.reasons
+          .map((r) => (r._tag === "Fail" ? r.error : null))
+          .find((e): e is SwarmRequestError => isSwarmRequestError(e));
+        assert.equal(err?.code, "invalid_input");
+      }
+
+      const removed = yield* runtime.removeWorktrees({
+        rootThreadId: h.rootThreadId,
+        worktreePaths: ["/repos/.worktrees/dirty-1"],
+      });
+      assert.equal(removed.removedCount, 1);
+      assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), ["/repos/.worktrees/dirty-1"]);
+
+      // Pause -> Resume -> Finish transitions cleanly.
+      const paused = yield* runtime.control({ swarmId, action: "pause" });
+      assert.equal(paused.swarm.status, "paused_user");
+
+      const resumed = yield* runtime.control({ swarmId, action: "resume" });
+      assert.equal(resumed.swarm.status, "running");
+
+      const finished = yield* runtime.control({
+        swarmId,
+        action: "finish",
+        summary: "All backend routes fixed and verified.",
+      });
+      assert.equal(finished.swarm.status, "completed");
+      assert.equal(finished.swarm.completionSummary, "All backend routes fixed and verified.");
+    }).pipe(Effect.provide(h.layer));
+  },
+);

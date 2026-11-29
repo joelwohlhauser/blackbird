@@ -15,6 +15,7 @@ export interface AgentScopeShape {
      * Falls back to ordinary scope behavior on older systemd.
      */
     readonly shared?: boolean | undefined;
+    readonly sliceClass?: "agents" | "swarm" | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
   readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
   /**
@@ -34,6 +35,16 @@ export interface AgentScopeShape {
    * it, even when the next session runs without one (Cursor, OpenCode).
    */
   readonly clear: (threadId: string) => Effect.Effect<void>;
+  readonly registerSwarmThread?: (threadId: string) => Effect.Effect<void>;
+  readonly unregisterSwarmThread?: (threadId: string) => Effect.Effect<void>;
+  readonly updateSwarmLimits?: (limits: {
+    readonly maxCpuPercent: number;
+    readonly maxMemoryPercent: number;
+  }) => Effect.Effect<void>;
+  readonly swarmSliceStatus?: () => Effect.Effect<{
+    readonly sliceName: string | null;
+    readonly linuxCgroupActive: boolean;
+  }>;
 }
 
 export interface AgentScopeCommand {
@@ -50,6 +61,10 @@ export const AgentScope = Context.Reference<AgentScopeShape>("@t3tools/shared/Ag
     stop: () => Effect.void,
     kill: () => Effect.succeed(false),
     clear: () => Effect.void,
+    registerSwarmThread: () => Effect.void,
+    unregisterSwarmThread: () => Effect.void,
+    updateSwarmLimits: () => Effect.void,
+    swarmSliceStatus: () => Effect.succeed({ sliceName: null, linuxCgroupActive: false }),
   }),
 });
 

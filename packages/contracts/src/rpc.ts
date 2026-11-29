@@ -497,6 +497,31 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  BoardAddTaskCommentInput,
+  BoardChannel,
+  BoardCreateChannelInput,
+  BoardCreateTaskInput,
+  BoardMessage,
+  BoardPostMessageInput,
+  BoardTask,
+  BoardTaskComment,
+  BoardUpdateTaskInput,
+  SwarmControlInput,
+  SwarmCreateInput,
+  SwarmGetByRootThreadInput,
+  SwarmGetInput,
+  SwarmListDirtyWorktreesInput,
+  SwarmListDirtyWorktreesResult,
+  SwarmListInput,
+  SwarmListResult,
+  SwarmRemoveWorktreesInput,
+  SwarmRemoveWorktreesResult,
+  SwarmRequestError,
+  SwarmSnapshot,
+  SwarmSubscribeInput,
+  SwarmUpdateLimitsInput,
+} from "./swarm.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -665,6 +690,21 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+
+  swarmCreate: "swarm.create",
+  swarmGet: "swarm.get",
+  swarmGetByRootThread: "swarm.getByRootThread",
+  swarmList: "swarm.list",
+  swarmUpdateLimits: "swarm.updateLimits",
+  swarmControl: "swarm.control",
+  swarmListDirtyWorktrees: "swarm.listDirtyWorktrees",
+  swarmRemoveWorktrees: "swarm.removeWorktrees",
+  swarmSubscribe: "swarm.subscribe",
+  boardCreateChannel: "board.createChannel",
+  boardPostMessage: "board.postMessage",
+  boardCreateTask: "board.createTask",
+  boardUpdateTask: "board.updateTask",
+  boardAddTaskComment: "board.addTaskComment",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2447,6 +2487,91 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsSwarmCreateRpc = Rpc.make(WS_METHODS.swarmCreate, {
+  payload: SwarmCreateInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmGetRpc = Rpc.make(WS_METHODS.swarmGet, {
+  payload: SwarmGetInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmGetByRootThreadRpc = Rpc.make(WS_METHODS.swarmGetByRootThread, {
+  payload: SwarmGetByRootThreadInput,
+  success: Schema.NullOr(SwarmSnapshot),
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmListRpc = Rpc.make(WS_METHODS.swarmList, {
+  payload: SwarmListInput,
+  success: SwarmListResult,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmUpdateLimitsRpc = Rpc.make(WS_METHODS.swarmUpdateLimits, {
+  payload: SwarmUpdateLimitsInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmControlRpc = Rpc.make(WS_METHODS.swarmControl, {
+  payload: SwarmControlInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmListDirtyWorktreesRpc = Rpc.make(WS_METHODS.swarmListDirtyWorktrees, {
+  payload: SwarmListDirtyWorktreesInput,
+  success: SwarmListDirtyWorktreesResult,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmRemoveWorktreesRpc = Rpc.make(WS_METHODS.swarmRemoveWorktrees, {
+  payload: SwarmRemoveWorktreesInput,
+  success: SwarmRemoveWorktreesResult,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmSubscribeRpc = Rpc.make(WS_METHODS.swarmSubscribe, {
+  payload: SwarmSubscribeInput,
+  success: Schema.NullOr(SwarmSnapshot),
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsBoardCreateChannelRpc = Rpc.make(WS_METHODS.boardCreateChannel, {
+  payload: BoardCreateChannelInput,
+  success: BoardChannel,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardPostMessageRpc = Rpc.make(WS_METHODS.boardPostMessage, {
+  payload: BoardPostMessageInput,
+  success: BoardMessage,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardCreateTaskRpc = Rpc.make(WS_METHODS.boardCreateTask, {
+  payload: BoardCreateTaskInput,
+  success: BoardTask,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardUpdateTaskRpc = Rpc.make(WS_METHODS.boardUpdateTask, {
+  payload: BoardUpdateTaskInput,
+  success: BoardTask,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardAddTaskCommentRpc = Rpc.make(WS_METHODS.boardAddTaskComment, {
+  payload: BoardAddTaskCommentInput,
+  success: BoardTaskComment,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2634,6 +2759,20 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsSwarmCreateRpc,
+  WsSwarmGetRpc,
+  WsSwarmGetByRootThreadRpc,
+  WsSwarmListRpc,
+  WsSwarmUpdateLimitsRpc,
+  WsSwarmControlRpc,
+  WsSwarmListDirtyWorktreesRpc,
+  WsSwarmRemoveWorktreesRpc,
+  WsSwarmSubscribeRpc,
+  WsBoardCreateChannelRpc,
+  WsBoardPostMessageRpc,
+  WsBoardCreateTaskRpc,
+  WsBoardUpdateTaskRpc,
+  WsBoardAddTaskCommentRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,

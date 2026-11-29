@@ -128,6 +128,10 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  /** Initial server tags for newly launched threads (e.g. swarm tags). */
+  readonly tags?: ReadonlyArray<string>;
+  /** Swarm root thread parent for hidden swarm child chats. */
+  readonly swarmParentThreadId?: ThreadId;
 }
 
 type PreparationInput = Pick<
@@ -1547,6 +1551,12 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+                ...(input.tags === undefined || input.tags.length === 0
+                  ? {}
+                  : { tags: input.tags }),
+                ...(input.swarmParentThreadId === undefined
+                  ? {}
+                  : { swarmParentThreadId: input.swarmParentThreadId }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined

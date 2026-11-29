@@ -185,6 +185,10 @@ the environment's own Linear connection.
 
 Images, videos, voice notes, pasted text, and file-only messages keep distinct attachment cards in the conversation. When a provider reaches its usage limit, configured load balancing can choose an available provider. Stop completes even when the provider does not cooperate, with force stop available for a stuck agent.
 
+### Agent swarms and native board
+
+Blackbird can turn a new chat into an orchestrated **Agent Swarm** using the composer **Swarm** picker left of the model selector. Each swarm designates that root chat as its **Orchestrator** (the only chat shown in the left sidebar) and coordinates spawned child threads through a built-in SQLite **Board** (`#general` and custom channels, structured tasks with atomic lease claims and comments, and swarm chat links) rendered in a pinned, non-closable **Swarm** workspace tab with `RESOURCES` (live + historical per-provider weekly Quota and host Compute gauges), `BOARD`, `CHANNELS`, and `CHATS`. Live host CPU/RAM caps, Linux systemd cgroup slice enforcement (alongside an isolated Codex `:swarm` pool), per-provider weekly Soft/Hard limits or provider blocking, hard-limit interruption with optional auto-resume on quota reset, adaptive Orchestrator heartbeats with `#general` wakeups (configurable by default under **Settings → Swarms**), and dirty swarm worktree cleanup on hard delete are managed per environment without separate swarm projects or external services.
+
 ### Quick chats
 
 Quick chats are for questions and small tasks that do not belong to a project,

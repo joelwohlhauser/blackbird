@@ -24,6 +24,7 @@ import { cn } from "~/lib/utils";
 import { resolveComposerTraitsInput } from "./composerProviderState";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { SwarmOptionsPicker } from "../swarm/SwarmOptionsPicker";
 import {
   ComposerEffortColumn,
   ComposerPickerFooter,
@@ -265,6 +266,14 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      <SwarmOptionsPicker
+        environmentId={environmentId}
+        routeKind={routeKind}
+        routeThreadRef={routeThreadRef}
+        draftId={draftId}
+        providerInstanceEntries={providerInstanceEntries}
+        size={controlSize}
+      />
       {composerModelPicker}
 
       <>

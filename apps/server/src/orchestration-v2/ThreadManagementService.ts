@@ -97,6 +97,8 @@ export function withCreationProvenance(
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        tags: _tags,
+        swarmParentThreadId: _swarmParentThreadId,
         ...rest
       } = command;
       return { ...rest, ...provenance };

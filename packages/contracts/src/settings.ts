@@ -40,6 +40,7 @@ import { ModelSelection } from "./modelSelection.ts";
 import { ProjectIconOverride, ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
+import { SwarmDefaults, SwarmDefaultsPatch } from "./swarm.ts";
 import {
   BrowserRecordingFrameRate,
   DEFAULT_BROWSER_RECORDING_FRAME_RATE,
@@ -1729,6 +1730,9 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+  swarmDefaults: SwarmDefaults.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(SwarmDefaults)({}))),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2124,6 +2128,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+  swarmDefaults: Schema.optionalKey(SwarmDefaultsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

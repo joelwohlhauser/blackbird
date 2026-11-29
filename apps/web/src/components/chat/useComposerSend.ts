@@ -23,11 +23,14 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_MODEL,
+  SWARM_ROOT_TAG,
+  swarmTagForId,
   type EnvironmentId,
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
+  type SwarmId,
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
@@ -97,7 +100,9 @@ import {
   responseContextReference,
 } from "../../lib/composerContextRecords";
 import { environmentServerConfigsAtom } from "../../state/server";
+import { swarmEnvironment } from "../../state/swarm";
 import { threadEnvironment } from "../../state/threads";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -126,6 +131,7 @@ import { fileAttachmentCapabilityBlockReason } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { readEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { useAtomCommand } from "../../state/use-atom-command";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   threadContextsOutsideEnvironment,
@@ -387,7 +393,16 @@ export function useComposerSend(input: ComposerSendInput) {
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
+  const setThreadTag = useOrchestrationCommand(threadEnvironment.setTag, {
+    reportFailure: false,
+  });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
+    reportFailure: false,
+  });
+  const createSwarm = useAtomCommand(swarmEnvironment.create, {
+    reportFailure: false,
+  });
+  const controlSwarm = useAtomCommand(swarmEnvironment.control, {
     reportFailure: false,
   });
   const { claimDraftSpace } = useThreadSpaceTags();
@@ -1561,113 +1576,164 @@ export function useComposerSend(input: ComposerSendInput) {
             draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
           )
         : null;
-      if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
-      const startPromise = startInDraftSpace(scopeThreadRef(environmentId, threadIdForSend), () =>
-        startThreadTurn({
+      const swarmDraft =
+        isLocalDraftThread && draftId !== null
+          ? useComposerDraftStore.getState().getSwarmDraft(draftId)
+          : null;
+      let createdSwarmId: SwarmId | null = null;
+      if (swarmDraft?.enabled === true) {
+        const createdSwarm = await createSwarm({
           environmentId,
           input: {
-            threadId: threadIdForSend,
-            message: {
-              messageId: messageIdForSend,
-              role: "user",
-              attachments: turnAttachmentsResult.value,
-              ...withMessageContext({
-                text: outgoingMessageText,
-                context: buildOutgoingMessageContext(
-                  boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
-                ),
-              }),
-            },
-            modelSelection: ctxSelectedModelSelection,
-            titleSeed: title,
-            runtimeMode,
-            interactionMode: DEFAULT_INTERACTION_MODE,
-            dispatchMode: turnDispatchMode,
-            ...(freshArm === undefined ? {} : { freshContext: true }),
-            ...(bootstrap ? { bootstrap } : {}),
-            createdAt: messageCreatedAt,
+            rootThreadId: threadIdForSend,
+            projectId: activeProject.id,
+            title,
+            limits: swarmDraft.limits,
           },
-        }),
-      );
-      if (backgroundThreadRef) {
-        try {
-          backgroundDraftOpened = Boolean(
-            await handleNewThread(
-              scopeProjectRef(activeProject.environmentId, activeProject.id),
-              resolveBackgroundDraftWorkspaceOptions({
-                envMode: sendEnvMode,
-                branch: activeThreadBranch,
-                startFromOrigin,
-              }),
-            ),
-          );
-        } catch (error) {
-          clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
-          toastManager.add(
-            stackedThreadToast({
-              type: "warning",
-              title: m(msg("Could not open a fresh composer")),
-              description: thrownErrorMessage(error, m) ?? undefined,
-            }),
-          );
+        });
+        if (createdSwarm._tag === "Failure") {
+          failure = createdSwarm;
+        } else {
+          createdSwarmId = createdSwarm.value.swarm.id;
+          useRightPanelStore
+            .getState()
+            .ensureSwarmSurface(
+              scopeThreadRef(environmentId, threadIdForSend),
+              createdSwarmId,
+              threadIdForSend,
+            );
         }
       }
-      const startResult = await startPromise;
-      if (startResult._tag === "Failure") {
-        failure = startResult;
-      } else {
-        // Record the visit baseline as soon as the turn is accepted. New draft
-        // threads (notably Quick Chats) can be left before their promoted
-        // server thread reaches this view's visit effect; without a baseline,
-        // their eventual completion is intentionally treated as already read.
-        markThreadVisited(
-          scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
-          messageCreatedAt,
+      if (failure === null) {
+        if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
+        const startPromise = startInDraftSpace(scopeThreadRef(environmentId, threadIdForSend), () =>
+          startThreadTurn({
+            environmentId,
+            input: {
+              threadId: threadIdForSend,
+              message: {
+                messageId: messageIdForSend,
+                role: "user",
+                attachments: turnAttachmentsResult.value,
+                ...withMessageContext({
+                  text: outgoingMessageText,
+                  context: buildOutgoingMessageContext(
+                    boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+                  ),
+                }),
+              },
+              modelSelection: ctxSelectedModelSelection,
+              titleSeed: title,
+              runtimeMode,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+              dispatchMode: turnDispatchMode,
+              ...(freshArm === undefined ? {} : { freshContext: true }),
+              ...(bootstrap ? { bootstrap } : {}),
+              createdAt: messageCreatedAt,
+            },
+          }),
         );
-        turnStartSucceeded = true;
-        if (checkoutPullRequestUrl) {
-          linkCheckoutPullRequest(
-            scopeThreadRef(environmentId, threadIdForSend),
-            checkoutPullRequestUrl,
-          );
-        }
-        setKeepFullHistory(routeThreadKey, false);
-        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
-        clearUsageLimitsFor(routeThreadKey);
-        if (turnUsesAttachmentUploads) {
-          releaseDraftAttachments(composerAttachmentsSnapshot);
-        }
-        acknowledgeActiveThreadWoke();
-        // A draft still on screen finalizes once its thread route takes over.
-        if (sentDraftThreadRef) {
-          if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
-            finalizePromotedDraftThreadByRef(sentDraftThreadRef);
-          } else {
-            clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+        if (backgroundThreadRef) {
+          try {
+            backgroundDraftOpened = Boolean(
+              await handleNewThread(
+                scopeProjectRef(activeProject.environmentId, activeProject.id),
+                resolveBackgroundDraftWorkspaceOptions({
+                  envMode: sendEnvMode,
+                  branch: activeThreadBranch,
+                  startFromOrigin,
+                }),
+              ),
+            );
+          } catch (error) {
+            clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
+            toastManager.add(
+              stackedThreadToast({
+                type: "warning",
+                title: m(msg("Could not open a fresh composer")),
+                description: thrownErrorMessage(error, m) ?? undefined,
+              }),
+            );
           }
         }
-        if (backgroundThreadRef) {
-          if (backgroundDraftOpened) {
-            toastManager.add({
-              type: "success",
-              title: m(msg("Started in background")),
-              timeout: 5_000,
-              actionProps: {
-                children: m(msg("Open", { $context: "verb, opens the background thread" })),
-                onClick: () => {
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(backgroundThreadRef),
-                  });
-                },
+        const startResult = await startPromise;
+        if (startResult._tag === "Failure") {
+          failure = startResult;
+          if (createdSwarmId !== null) {
+            void controlSwarm({
+              environmentId,
+              input: { swarmId: createdSwarmId, action: "stop" },
+            });
+          }
+        } else {
+          // Record the visit baseline as soon as the turn is accepted. New draft
+          // threads (notably Quick Chats) can be left before their promoted
+          // server thread reaches this view's visit effect; without a baseline,
+          // their eventual completion is intentionally treated as already read.
+          markThreadVisited(
+            scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+            messageCreatedAt,
+          );
+          turnStartSucceeded = true;
+          if (createdSwarmId !== null && draftId !== null) {
+            useComposerDraftStore.getState().clearSwarmDraft(draftId);
+            void setThreadTag({
+              environmentId,
+              input: { threadId: threadIdForSend, tag: SWARM_ROOT_TAG, tagged: true },
+            });
+            void setThreadTag({
+              environmentId,
+              input: {
+                threadId: threadIdForSend,
+                tag: swarmTagForId(createdSwarmId),
+                tagged: true,
               },
             });
           }
-        } else if (
-          submissionIntent === "background" &&
-          currentRouteThreadKeyRef.current === routeThreadKey
-        ) {
-          handleNewThreadInActiveProject();
+          if (checkoutPullRequestUrl) {
+            linkCheckoutPullRequest(
+              scopeThreadRef(environmentId, threadIdForSend),
+              checkoutPullRequestUrl,
+            );
+          }
+          setKeepFullHistory(routeThreadKey, false);
+          if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
+          clearUsageLimitsFor(routeThreadKey);
+          if (turnUsesAttachmentUploads) {
+            releaseDraftAttachments(composerAttachmentsSnapshot);
+          }
+          acknowledgeActiveThreadWoke();
+          // A draft still on screen finalizes once its thread route takes over.
+          if (sentDraftThreadRef) {
+            if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+              finalizePromotedDraftThreadByRef(sentDraftThreadRef);
+            } else {
+              clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
+            }
+          }
+          if (backgroundThreadRef) {
+            if (backgroundDraftOpened) {
+              toastManager.add({
+                type: "success",
+                title: m(msg("Started in background")),
+                timeout: 5_000,
+                actionProps: {
+                  children: m(msg("Open", { $context: "verb, opens the background thread" })),
+                  onClick: () => {
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(backgroundThreadRef),
+                    });
+                  },
+                },
+              });
+            }
+          } else if (
+            submissionIntent === "background" &&
+            currentRouteThreadKeyRef.current === routeThreadKey
+          ) {
+            handleNewThreadInActiveProject();
+          }
         }
       }
     }

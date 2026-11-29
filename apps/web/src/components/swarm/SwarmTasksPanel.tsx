@@ -1,0 +1,377 @@
+import type {
+  BoardTask,
+  BoardTaskComment,
+  BoardTaskPriority,
+  BoardTaskStatus,
+  SwarmChatSummary,
+  ThreadId,
+} from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { GitBranchIcon, PlusIcon, SendIcon } from "lucide-react";
+import { useState } from "react";
+
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Textarea } from "../ui/textarea";
+
+const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
+  "backlog",
+  "open",
+  "in_progress",
+  "blocked",
+  "done",
+  "cancelled",
+];
+
+const TASK_PRIORITIES: ReadonlyArray<BoardTaskPriority> = ["low", "medium", "high", "urgent"];
+
+function statusVariant(status: BoardTaskStatus) {
+  switch (status) {
+    case "done":
+      return "success" as const;
+    case "in_progress":
+      return "info" as const;
+    case "blocked":
+      return "error" as const;
+    case "open":
+      return "warning" as const;
+    default:
+      return "outline" as const;
+  }
+}
+
+export function SwarmTasksPanel({
+  tasks,
+  comments,
+  chats,
+  onCreateTask,
+  onUpdateTask,
+  onAddComment,
+  onOpenChat,
+}: {
+  readonly tasks: ReadonlyArray<BoardTask>;
+  readonly comments: ReadonlyArray<BoardTaskComment>;
+  readonly chats: ReadonlyArray<SwarmChatSummary>;
+  readonly onCreateTask: (input: {
+    readonly title: string;
+    readonly description: string;
+    readonly priority: BoardTaskPriority;
+  }) => Promise<void>;
+  readonly onUpdateTask: (input: {
+    readonly taskId: string;
+    readonly status?: BoardTaskStatus | undefined;
+    readonly priority?: BoardTaskPriority | undefined;
+  }) => Promise<void>;
+  readonly onAddComment: (taskId: string, body: string) => Promise<void>;
+  readonly onOpenChat: (threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const [filter, setFilter] = useState<BoardTaskStatus | "all">("all");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id ?? null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [newPriority, setNewPriority] = useState<BoardTaskPriority>("medium");
+  const [commentBody, setCommentBody] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const chatByThreadId = new Map(chats.map((chat) => [chat.threadId, chat]));
+
+  const visibleTasks = filter === "all" ? tasks : tasks.filter((t) => t.status === filter);
+
+  const selectedTask = visibleTasks.find((t) => t.id === selectedTaskId) ?? visibleTasks[0] ?? null;
+  const selectedComments = selectedTask ? comments.filter((c) => c.taskId === selectedTask.id) : [];
+
+  const handleCreate = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = newTitle.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      await onCreateTask({
+        title: trimmed,
+        description: newDescription.trim(),
+        priority: newPriority,
+      });
+      setNewTitle("");
+      setNewDescription("");
+      setComposerOpen(false);
+      setSubmitting(false);
+    } catch (error) {
+      setSubmitting(false);
+      throw error;
+    }
+  };
+
+  const handleComment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = commentBody.trim();
+    if (!selectedTask || !trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      await onAddComment(selectedTask.id, trimmed);
+      setCommentBody("");
+      setSubmitting(false);
+    } catch (error) {
+      setSubmitting(false);
+      throw error;
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {(["all", ...TASK_STATUSES] as const).map((status) => (
+            <Button
+              key={status}
+              size="xs"
+              variant={filter === status ? "secondary" : "ghost"}
+              onClick={() => setFilter(status)}
+            >
+              {status === "all" ? gt("All ({n})", { n: tasks.length }) : status.replace("_", " ")}
+            </Button>
+          ))}
+        </div>
+        <Button size="xs" variant="outline" onClick={() => setComposerOpen((v) => !v)}>
+          <PlusIcon className="size-3.5" />
+          {gt("New task")}
+        </Button>
+      </div>
+
+      {composerOpen ? (
+        <form
+          onSubmit={(e) => void handleCreate(e)}
+          className="space-y-2 rounded-lg border border-border/70 bg-card/50 p-3"
+        >
+          <div className="flex flex-wrap gap-2">
+            <Input
+              size="sm"
+              className="flex-1"
+              placeholder={gt("Task title")}
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+            />
+            <Select
+              value={newPriority}
+              onValueChange={(value) => {
+                if (value) setNewPriority(value as BoardTaskPriority);
+              }}
+            >
+              <SelectTrigger size="sm" className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {TASK_PRIORITIES.map((priority) => (
+                  <SelectItem key={priority} value={priority}>
+                    {priority}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <Textarea
+            rows={2}
+            placeholder={gt("Optional description & acceptance criteria")}
+            value={newDescription}
+            onChange={(e) => setNewDescription(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="xs" variant="ghost" onClick={() => setComposerOpen(false)}>
+              {gt("Cancel")}
+            </Button>
+            <Button type="submit" size="xs" disabled={!newTitle.trim() || submitting}>
+              {gt("Create task")}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+
+      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div className="space-y-1.5 overflow-y-auto pr-1">
+          {visibleTasks.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
+              {gt("No tasks match this filter.")}
+            </div>
+          ) : (
+            visibleTasks.map((task) => {
+              const assignee = task.assigneeThreadId
+                ? chatByThreadId.get(task.assigneeThreadId)
+                : null;
+              const isSelected = selectedTask?.id === task.id;
+              return (
+                <button
+                  key={task.id}
+                  type="button"
+                  onClick={() => setSelectedTaskId(task.id)}
+                  className={`flex w-full flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors ${
+                    isSelected
+                      ? "border-primary/60 bg-accent/50"
+                      : "border-border/60 bg-card/40 hover:bg-accent/30"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="font-mono text-2xs text-muted-foreground">{task.key}</span>
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {task.title}
+                      </span>
+                    </div>
+                    <Badge variant={statusVariant(task.status)} size="sm">
+                      {task.status.replace("_", " ")}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                    <span>{task.priority}</span>
+                    {assignee ? <span>· {assignee.title}</span> : null}
+                    {task.branchName ? (
+                      <span className="inline-flex items-center gap-1">
+                        <GitBranchIcon className="size-3" />
+                        {task.branchName}
+                      </span>
+                    ) : null}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex min-h-0 flex-col rounded-lg border border-border/70 bg-card/40 p-3">
+          {selectedTask ? (
+            <>
+              <div className="space-y-2 border-b border-border/50 pb-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {selectedTask.key}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Select
+                      value={selectedTask.status}
+                      onValueChange={(value) => {
+                        if (value) {
+                          void onUpdateTask({
+                            taskId: selectedTask.id,
+                            status: value as BoardTaskStatus,
+                          });
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-32">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {TASK_STATUSES.map((s) => (
+                          <SelectItem key={s} value={s}>
+                            {s.replace("_", " ")}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                    <Select
+                      value={selectedTask.priority}
+                      onValueChange={(value) => {
+                        if (value) {
+                          void onUpdateTask({
+                            taskId: selectedTask.id,
+                            priority: value as BoardTaskPriority,
+                          });
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-24">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {TASK_PRIORITIES.map((p) => (
+                          <SelectItem key={p} value={p}>
+                            {p}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                </div>
+                <h4 className="text-sm font-medium text-foreground">{selectedTask.title}</h4>
+                {selectedTask.description ? (
+                  <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                    {selectedTask.description}
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                  {selectedTask.assigneeThreadId ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => onOpenChat(selectedTask.assigneeThreadId!)}
+                    >
+                      {chatByThreadId.get(selectedTask.assigneeThreadId)?.title ??
+                        selectedTask.assigneeThreadId}
+                    </Button>
+                  ) : (
+                    <span>{gt("Unassigned")}</span>
+                  )}
+                  {selectedTask.leaseExpiresAt ? (
+                    <span>
+                      {gt("Lease until {time}", {
+                        time: new Date(selectedTask.leaseExpiresAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }),
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="my-2.5 min-h-0 flex-1 space-y-2 overflow-y-auto">
+                {selectedComments.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{gt("No comments yet.")}</p>
+                ) : (
+                  selectedComments.map((comment) => (
+                    <div key={comment.id} className="rounded-md bg-muted/30 p-2 text-xs">
+                      <div className="mb-0.5 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+                        <span className="font-medium text-foreground">{comment.authorLabel}</span>
+                        <span>
+                          {new Date(comment.createdAt).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-foreground/90">{comment.body}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form onSubmit={(e) => void handleComment(e)} className="flex gap-2">
+                <Input
+                  size="sm"
+                  className="flex-1"
+                  placeholder={gt("Comment on task (wakes assignee)…")}
+                  value={commentBody}
+                  onChange={(e) => setCommentBody(e.target.value)}
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  aria-label={gt("Add comment")}
+                  disabled={!commentBody.trim() || submitting}
+                >
+                  <SendIcon className="size-3.5" />
+                </Button>
+              </form>
+            </>
+          ) : (
+            <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+              {gt("Select a task to inspect details and comments.")}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

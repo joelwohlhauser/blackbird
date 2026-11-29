@@ -175,6 +175,7 @@ export async function reopenClosedView(
       break;
     case "linear":
     case "github-pr":
+    case "swarm":
       return false;
   }
   return true;

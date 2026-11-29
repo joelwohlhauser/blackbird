@@ -301,6 +301,8 @@ import {
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as SwarmRuntimeService from "./swarm/SwarmRuntimeService.ts";
+import { SwarmRequestError } from "@t3tools/contracts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -1488,6 +1490,20 @@ export const layerWsRpc = (
         threadManagement.getThreadShell,
       );
       const previewManager = yield* PreviewManager.PreviewManager;
+      const swarmRuntimeOpt = yield* Effect.serviceOption(SwarmRuntimeService.SwarmRuntimeService);
+      const withSwarmRuntime = <A, E>(
+        fn: (runtime: SwarmRuntimeService.SwarmRuntimeService["Service"]) => Effect.Effect<A, E>,
+      ): Effect.Effect<A, E | SwarmRequestError> =>
+        Option.match(swarmRuntimeOpt, {
+          onNone: () =>
+            Effect.fail(
+              new SwarmRequestError({
+                code: "not_found",
+                message: "Swarm runtime is unavailable on this server.",
+              }),
+            ),
+          onSome: fn,
+        });
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -3399,6 +3415,44 @@ export const layerWsRpc = (
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
         [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
         [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+        [WS_METHODS.swarmCreate]: (input) =>
+          withSwarmRuntime((runtime) => runtime.createSwarm(input)),
+        [WS_METHODS.swarmGet]: (input) =>
+          withSwarmRuntime((runtime) => runtime.getSnapshot(input.swarmId)),
+        [WS_METHODS.swarmGetByRootThread]: (input) =>
+          withSwarmRuntime((runtime) =>
+            runtime.getSnapshotByRootThread(input.rootThreadId).pipe(Effect.map(Option.getOrNull)),
+          ),
+        [WS_METHODS.swarmList]: (input) =>
+          withSwarmRuntime((runtime) =>
+            runtime.listSwarms(input).pipe(Effect.map((swarms) => ({ swarms }))),
+          ),
+        [WS_METHODS.swarmUpdateLimits]: (input) =>
+          withSwarmRuntime((runtime) => runtime.updateLimits(input)),
+        [WS_METHODS.swarmControl]: (input) => withSwarmRuntime((runtime) => runtime.control(input)),
+        [WS_METHODS.swarmListDirtyWorktrees]: (input) =>
+          withSwarmRuntime((runtime) => runtime.listDirtyWorktrees(input.rootThreadId)),
+        [WS_METHODS.swarmRemoveWorktrees]: (input) =>
+          withSwarmRuntime((runtime) => runtime.removeWorktrees(input)),
+        [WS_METHODS.swarmSubscribe]: (input) =>
+          Option.match(swarmRuntimeOpt, {
+            onNone: () => Stream.succeed(null),
+            onSome: (runtime) => runtime.subscribeByRootThread(input.rootThreadId),
+          }),
+        [WS_METHODS.boardCreateChannel]: (input) =>
+          withSwarmRuntime((runtime) => runtime.createChannel(input)),
+        [WS_METHODS.boardPostMessage]: (input) =>
+          withSwarmRuntime((runtime) =>
+            runtime.postMessage({ ...input, authorThreadId: null, authorLabel: "User" }),
+          ),
+        [WS_METHODS.boardCreateTask]: (input) =>
+          withSwarmRuntime((runtime) => runtime.createTask(input)),
+        [WS_METHODS.boardUpdateTask]: (input) =>
+          withSwarmRuntime((runtime) => runtime.updateTask(input)),
+        [WS_METHODS.boardAddTaskComment]: (input) =>
+          withSwarmRuntime((runtime) =>
+            runtime.addTaskComment({ ...input, authorThreadId: null, authorLabel: "User" }),
+          ),
         [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),

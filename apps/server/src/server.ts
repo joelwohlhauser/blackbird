@@ -13,6 +13,10 @@ import * as SkillSync from "./skills/SkillSync.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as BoardSqlite from "./swarm/BoardSqlite.ts";
+import * as BoardStore from "./swarm/BoardStore.ts";
+import * as SwarmQuotaMonitor from "./swarm/SwarmQuotaMonitor.ts";
+import * as SwarmRuntimeService from "./swarm/SwarmRuntimeService.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -440,7 +444,12 @@ const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerSpawner)),
 );
 
-const layerPersistence = Layer.empty.pipe(Layer.provideMerge(SqlitePersistence.layerConfig));
+const layerPersistence = Layer.empty.pipe(
+  Layer.provideMerge(SqlitePersistence.layerConfig),
+  Layer.provideMerge(
+    BoardStore.layer.pipe(Layer.provide(BoardSqlite.layer), Layer.provide(NodeCrypto.layer)),
+  ),
+);
 
 const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
 
@@ -899,7 +908,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+const layerRuntimeBaseDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
@@ -915,6 +924,17 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // fetch interval goes in context here, before the first build captures it.
   Layer.provideMerge(VcsAutomaticFetchInterval.layer.pipe(Layer.provide(layerServerSettings))),
   Layer.provide(NetService.layer),
+);
+
+const layerSwarmRuntime = Layer.effectDiscard(
+  Effect.gen(function* () {
+    yield* (yield* SwarmQuotaMonitor.SwarmQuotaMonitor).start();
+    yield* (yield* SwarmRuntimeService.SwarmRuntimeService).start();
+  }),
+).pipe(Layer.provideMerge(SwarmRuntimeService.layer), Layer.provideMerge(SwarmQuotaMonitor.layer));
+
+const layerRuntimeDependencies = layerSwarmRuntime.pipe(
+  Layer.provideMerge(layerRuntimeBaseDependencies),
 );
 
 const layerCommandReadiness = HttpRouter.middleware(

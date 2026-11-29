@@ -29,6 +29,7 @@ import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settin
 import { Route as ChatSettingsWorkspacesRouteImport } from './routes/_chat.settings.workspaces'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
 import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings.threads'
+import { Route as ChatSettingsSwarmsRouteImport } from './routes/_chat.settings.swarms'
 import { Route as ChatSettingsStorageRouteImport } from './routes/_chat.settings.storage'
 import { Route as ChatSettingsSpacesRouteImport } from './routes/_chat.settings.spaces'
 import { Route as ChatSettingsSourceControlRouteImport } from './routes/_chat.settings.source-control'
@@ -159,6 +160,11 @@ const ChatSettingsVoiceRoute = ChatSettingsVoiceRouteImport.update({
 const ChatSettingsThreadsRoute = ChatSettingsThreadsRouteImport.update({
   id: '/threads',
   path: '/threads',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
+const ChatSettingsSwarmsRoute = ChatSettingsSwarmsRouteImport.update({
+  id: '/swarms',
+  path: '/swarms',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
 const ChatSettingsStorageRoute = ChatSettingsStorageRouteImport.update({
@@ -371,6 +377,7 @@ export interface FileRoutesByFullPath {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/spaces': typeof ChatSettingsSpacesRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
+  '/settings/swarms': typeof ChatSettingsSwarmsRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/workspaces': typeof ChatSettingsWorkspacesRoute
@@ -423,6 +430,7 @@ export interface FileRoutesByTo {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/spaces': typeof ChatSettingsSpacesRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
+  '/settings/swarms': typeof ChatSettingsSwarmsRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/workspaces': typeof ChatSettingsWorkspacesRoute
@@ -477,6 +485,7 @@ export interface FileRoutesById {
   '/_chat/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/_chat/settings/spaces': typeof ChatSettingsSpacesRoute
   '/_chat/settings/storage': typeof ChatSettingsStorageRoute
+  '/_chat/settings/swarms': typeof ChatSettingsSwarmsRoute
   '/_chat/settings/threads': typeof ChatSettingsThreadsRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
   '/_chat/settings/workspaces': typeof ChatSettingsWorkspacesRoute
@@ -531,6 +540,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/spaces'
     | '/settings/storage'
+    | '/settings/swarms'
     | '/settings/threads'
     | '/settings/voice'
     | '/settings/workspaces'
@@ -583,6 +593,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/spaces'
     | '/settings/storage'
+    | '/settings/swarms'
     | '/settings/threads'
     | '/settings/voice'
     | '/settings/workspaces'
@@ -636,6 +647,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/source-control'
     | '/_chat/settings/spaces'
     | '/_chat/settings/storage'
+    | '/_chat/settings/swarms'
     | '/_chat/settings/threads'
     | '/_chat/settings/voice'
     | '/_chat/settings/workspaces'
@@ -796,6 +808,13 @@ declare module '@tanstack/react-router' {
       path: '/threads'
       fullPath: '/settings/threads'
       preLoaderRoute: typeof ChatSettingsThreadsRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
+    '/_chat/settings/swarms': {
+      id: '/_chat/settings/swarms'
+      path: '/swarms'
+      fullPath: '/settings/swarms'
+      preLoaderRoute: typeof ChatSettingsSwarmsRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
     '/_chat/settings/storage': {
@@ -1047,6 +1066,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsSourceControlRoute: typeof ChatSettingsSourceControlRoute
   ChatSettingsSpacesRoute: typeof ChatSettingsSpacesRoute
   ChatSettingsStorageRoute: typeof ChatSettingsStorageRoute
+  ChatSettingsSwarmsRoute: typeof ChatSettingsSwarmsRoute
   ChatSettingsThreadsRoute: typeof ChatSettingsThreadsRoute
   ChatSettingsVoiceRoute: typeof ChatSettingsVoiceRoute
   ChatSettingsWorkspacesRoute: typeof ChatSettingsWorkspacesRoute
@@ -1082,6 +1102,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsSourceControlRoute: ChatSettingsSourceControlRoute,
   ChatSettingsSpacesRoute: ChatSettingsSpacesRoute,
   ChatSettingsStorageRoute: ChatSettingsStorageRoute,
+  ChatSettingsSwarmsRoute: ChatSettingsSwarmsRoute,
   ChatSettingsThreadsRoute: ChatSettingsThreadsRoute,
   ChatSettingsVoiceRoute: ChatSettingsVoiceRoute,
   ChatSettingsWorkspacesRoute: ChatSettingsWorkspacesRoute,

@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -35,6 +36,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { BoardStore } from "../swarm/BoardStore.ts";
 
 const DELETE_BATCH_SIZE = 1_000;
 const ANCHOR_EVENT_TYPES = ["thread.created", "thread.deleted"];
@@ -514,6 +516,12 @@ const make = Effect.gen(function* () {
     );
     yield* scrubTraces;
     yield* deleteRows(threadIds);
+    const boardStore = yield* Effect.serviceOption(BoardStore);
+    if (Option.isSome(boardStore)) {
+      yield* boardStore.value
+        .purgeByRootThreadIds(threadIds.map((id) => ThreadId.make(id)))
+        .pipe(Effect.ignore);
+    }
     yield* scrubTraces.pipe(Effect.ignore);
   });
 

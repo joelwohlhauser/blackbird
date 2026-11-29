@@ -208,6 +208,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
+  | "tags"
 >;
 
 export type ProjectionThreadPullRequests = Pick<
@@ -5107,6 +5108,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
+            ...(thread.tags ? { tags: thread.tags } : {}),
           });
         }
         return candidates;

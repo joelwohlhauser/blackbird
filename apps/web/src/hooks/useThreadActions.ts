@@ -13,6 +13,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentAuthorizationError,
   EnvironmentId,
+  SWARM_ROOT_TAG,
   type ScopedThreadRef,
   ThreadId,
   sessionGrantsScope,
@@ -33,6 +34,7 @@ import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
+import { swarmEnvironment } from "../state/swarm";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
@@ -352,6 +354,12 @@ export function useThreadActions() {
   const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, {
     reportFailure: false,
   });
+  const listSwarmDirtyWorktrees = useAtomCommand(swarmEnvironment.listDirtyWorktrees, {
+    reportFailure: false,
+  });
+  const removeSwarmWorktrees = useAtomCommand(swarmEnvironment.removeWorktrees, {
+    reportFailure: false,
+  });
   const sidebarThreadSortOrder = useClientSettings((settings) => settings.sidebarThreadSortOrder);
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
   const confirmThreadUnpin = useClientSettings((settings) => settings.confirmThreadUnpin);
@@ -587,6 +595,71 @@ export function useThreadActions() {
         return confirmationResult;
       }
       shouldDeleteWorktree = confirmationResult.value;
+    }
+
+    if (thread.tags?.includes(SWARM_ROOT_TAG)) {
+      const dirtyResult = await listSwarmDirtyWorktrees({
+        environmentId: threadRef.environmentId,
+        input: { rootThreadId: threadRef.threadId },
+      });
+      if (dirtyResult._tag === "Success" && dirtyResult.value.dirtyWorktrees.length > 0) {
+        const listLines = dirtyResult.value.dirtyWorktrees.map((w) =>
+          m(
+            msg(
+              "{branch}: {path} ({count, plural, one {{count} uncommitted change} other {{count} uncommitted changes}})",
+              {
+                branch: w.branch ?? "(detached)",
+                path: formatWorktreePathForDisplay(w.worktreePath),
+                count: w.changedFileCount,
+              },
+            ),
+          ),
+        );
+        const confirmMessage = [
+          m(msg("This swarm has dirty worktrees with uncommitted changes:")),
+          "",
+          ...listLines,
+          "",
+          m(msg("Delete the swarm and remove these dirty worktrees?")),
+        ].join("\n");
+        const confirmResult = await settlePromise(() =>
+          localApi
+            ? localApi.dialogs.confirm(confirmMessage, { variant: "destructive" })
+            : Promise.resolve(window.confirm(confirmMessage)),
+        );
+        if (confirmResult._tag === "Failure") {
+          return confirmResult;
+        }
+        if (!confirmResult.value) {
+          return AsyncResult.success(undefined);
+        }
+        const removeSwarmResult = await removeSwarmWorktrees({
+          environmentId: threadRef.environmentId,
+          input: {
+            rootThreadId: threadRef.threadId,
+            worktreePaths: dirtyResult.value.dirtyWorktrees.map((w) => w.worktreePath),
+          },
+        });
+        if (removeSwarmResult._tag === "Failure") {
+          const error = squashAtomCommandFailure(removeSwarmResult);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: m(msg("Failed to remove swarm worktrees")),
+              description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+            }),
+          );
+          return removeSwarmResult;
+        }
+        if (removeSwarmResult.value.removedCount < dirtyResult.value.dirtyWorktrees.length) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "warning",
+              title: m(msg("Some swarm worktrees could not be removed")),
+            }),
+          );
+        }
+      }
     }
 
     if (thread.runtime !== null) {

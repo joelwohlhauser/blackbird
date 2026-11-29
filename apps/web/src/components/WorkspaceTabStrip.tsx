@@ -20,6 +20,7 @@ import {
   Globe2,
   MessageSquare,
   MessagesSquare,
+  NetworkIcon,
   Plus,
   Smartphone,
   TerminalSquare,
@@ -39,7 +40,11 @@ import {
 import { m, type MessageResolver } from "~/i18n/messages";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
-import type { RightPanelSurface, WorkspaceTabContainer } from "~/rightPanelStore";
+import {
+  isNonClosableSurface,
+  type RightPanelSurface,
+  type WorkspaceTabContainer,
+} from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -127,6 +132,8 @@ export function surfaceTitle(
         surface,
         resolve(msg("Thread on {label}", { label: surface.label })),
       );
+    case "swarm":
+      return resolve(msg("Swarm", { $context: "workspace tab title" }));
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return browserTitle();
@@ -238,6 +245,8 @@ export function SurfaceIcon({
       );
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
+    case "swarm":
+      return <NetworkIcon className="size-3 shrink-0 text-warning" />;
   }
 }
 
@@ -502,32 +511,55 @@ function WorkspaceSurfaceTab(props: {
         isDragging && "opacity-40",
       )}
     >
-      <button
-        type="button"
-        className="group/close relative flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
-        aria-label={gt("Close {title}", { title })}
-        onClick={() => props.onCloseSurface(props.surface)}
-      >
-        <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
-          <SurfaceIcon
-            surface={props.surface}
-            sessions={props.previewSessions}
-            desktopByTabId={props.desktopByTabId}
-            theme={props.theme}
-            subagent={threadShell !== null && threadShell.lineage.sideChat !== true}
-            {...(props.pullRequestStatuses !== undefined
-              ? { pullRequestStatuses: props.pullRequestStatuses }
-              : {})}
-          />
-          {props.pending ? (
-            <span
-              className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
-              aria-hidden
+      {isNonClosableSurface(props.surface) ? (
+        <span className="relative flex size-4 shrink-0 items-center justify-center">
+          <span className="relative flex size-3 items-center justify-center">
+            <SurfaceIcon
+              surface={props.surface}
+              sessions={props.previewSessions}
+              desktopByTabId={props.desktopByTabId}
+              theme={props.theme}
+              subagent={threadShell !== null && threadShell.lineage.sideChat !== true}
+              {...(props.pullRequestStatuses !== undefined
+                ? { pullRequestStatuses: props.pullRequestStatuses }
+                : {})}
             />
-          ) : null}
+            {props.pending ? (
+              <span
+                className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
+                aria-hidden
+              />
+            ) : null}
+          </span>
         </span>
-        <X className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
-      </button>
+      ) : (
+        <button
+          type="button"
+          className="group/close relative flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
+          aria-label={gt("Close {title}", { title })}
+          onClick={() => props.onCloseSurface(props.surface)}
+        >
+          <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
+            <SurfaceIcon
+              surface={props.surface}
+              sessions={props.previewSessions}
+              desktopByTabId={props.desktopByTabId}
+              theme={props.theme}
+              subagent={threadShell !== null && threadShell.lineage.sideChat !== true}
+              {...(props.pullRequestStatuses !== undefined
+                ? { pullRequestStatuses: props.pullRequestStatuses }
+                : {})}
+            />
+            {props.pending ? (
+              <span
+                className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
+                aria-hidden
+              />
+            ) : null}
+          </span>
+          <X className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
+        </button>
+      )}
       {audio === "none" || !audioRuntimeTabId ? null : (
         <Tooltip>
           <TooltipTrigger
@@ -648,22 +680,31 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
         }),
       });
     }
+    const hasOtherClosable = props.surfaces.some(
+      (entry) => entry.id !== surface.id && !isNonClosableSurface(entry),
+    );
+    const hasClosableToRight = props.surfaces
+      .slice(surfaceIndex + 1)
+      .some((entry) => !isNonClosableSurface(entry));
+    const hasAnyClosable = props.surfaces.some((entry) => !isNonClosableSurface(entry));
+    if (!isNonClosableSurface(surface)) {
+      items.push({ id: "close", label: gt("Close", { $context: "verb, closes a tab" }) });
+    }
     items.push(
-      { id: "close", label: gt("Close", { $context: "verb, closes a tab" }) },
       {
         id: "close-others",
         label: gt("Close others"),
-        disabled: props.surfaces.length <= 1,
+        disabled: !hasOtherClosable,
       },
       {
         id: "close-to-right",
         label: gt("Close to the right"),
-        disabled: surfaceIndex >= props.surfaces.length - 1,
+        disabled: !hasClosableToRight,
       },
       {
         id: "close-all",
         label: gt("Close all"),
-        disabled: props.surfaces.length === 0,
+        disabled: !hasAnyClosable,
       },
     );
 
@@ -713,6 +754,7 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
   };
   const handleTabAuxClick = (event: ReactMouseEvent, surface: RightPanelSurface) => {
     if (event.button !== 1) return;
+    if (isNonClosableSurface(surface)) return;
     event.preventDefault();
     event.stopPropagation();
     props.onCloseSurface(surface);

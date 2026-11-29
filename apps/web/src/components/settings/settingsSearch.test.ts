@@ -107,12 +107,20 @@ describe("searchSettings", () => {
     });
   });
 
+  it("finds the Swarms settings page", () => {
+    expect(searchSettings("swarms")[0]).toMatchObject({
+      id: "swarms-defaults",
+      to: "/settings/swarms",
+    });
+  });
+
   it("matches normalized title substrings", () => {
     expect(searchSettings("  WORD   WRAP  ", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("work").map((item) => item.id)).toEqual([
       "storage-worktrees",
       "storage-worktrees-location",
       "working-shelf",
+      "workflows-beta",
       "worktree-environment-files",
       "workspaces",
       "worktree-branch-naming",
@@ -131,6 +139,7 @@ describe("searchSettings", () => {
       "worktree-submodules",
       "start-from-origin",
       "project-actions",
+      "project-repositories",
       "linked-environments",
       "keybinding-composer.previousWorktree",
       "keybinding-composer.workspace",

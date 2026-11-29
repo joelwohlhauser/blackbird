@@ -9,6 +9,7 @@ import {
   ThreadId,
   type ScopedThreadRef,
   type PreviewSessionSnapshot,
+  type SwarmId,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { create } from "zustand";
@@ -41,6 +42,7 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "thread",
   "linked-thread",
+  "swarm",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -116,7 +118,25 @@ export type RightPanelSurface =
    */
   | ThreadSurface
   /** A linked environment's thread, read through `viaEnvironmentId`; it has no thread here. */
-  | LinkedThreadSurface;
+  | LinkedThreadSurface
+  | SwarmSurface;
+
+export type SwarmSurface = {
+  id: `swarm:${string}`;
+  kind: "swarm";
+  swarmId: SwarmId;
+  rootThreadId: ThreadId;
+};
+
+export const isNonClosableSurface = (surface: RightPanelSurface): boolean =>
+  surface.kind === "swarm";
+
+const swarmSurface = (swarmId: SwarmId, rootThreadId: ThreadId): SwarmSurface => ({
+  id: `swarm:${swarmId}`,
+  kind: "swarm",
+  swarmId,
+  rootThreadId,
+});
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -235,6 +255,7 @@ interface RightPanelStoreState {
       | "issue"
       | "thread"
       | "linked-thread"
+      | "swarm"
     >,
   ) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null, url?: string | null) => void;
@@ -246,6 +267,12 @@ interface RightPanelStoreState {
    */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId, placement?: "panel") => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
+  ensureSwarmSurface: (
+    ref: ScopedThreadRef,
+    swarmId: SwarmId,
+    rootThreadId: ThreadId,
+    options?: { readonly activate?: boolean },
+  ) => void;
   /** Records the title the linked environment gave, so the tab and a reopened one show it. */
   setLinkedThreadTitle: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
@@ -330,6 +357,7 @@ interface RightPanelStoreState {
       | "issue"
       | "thread"
       | "linked-thread"
+      | "swarm"
     >,
   ) => void;
   setThreadPanelOpen: (
@@ -366,6 +394,7 @@ const singletonSurface = (
     | "issue"
     | "thread"
     | "linked-thread"
+    | "swarm"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -692,6 +721,16 @@ function normalizePersistedSurfaces(persistedSurfaces: unknown): RightPanelSurfa
     if (surface.kind === "linked-thread") {
       const decoded = decodeLinkedThreadSurface(surface);
       return decoded === null ? [] : [decoded];
+    }
+    if (surface.kind === "swarm") {
+      if (
+        typeof surface.swarmId !== "string" ||
+        typeof surface.rootThreadId !== "string" ||
+        surface.id !== `swarm:${surface.swarmId}`
+      ) {
+        return [];
+      }
+      return [swarmSurface(surface.swarmId as SwarmId, ThreadId.make(surface.rootThreadId))];
     }
     if (
       (surface.kind === "file" || surface.kind === "files") &&
@@ -1120,6 +1159,29 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      ensureSwarmSurface: (ref, swarmId, rootThreadId, options) =>
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
+            const nextSurface = swarmSurface(swarmId, rootThreadId);
+            const inMain = current.mainSurfaces.some((entry) => entry.id === nextSurface.id);
+            const inPanel = current.surfaces.some((entry) => entry.id === nextSurface.id);
+            if (inMain) {
+              return options?.activate
+                ? { ...current, activeMainSurfaceId: nextSurface.id }
+                : current;
+            }
+            if (inPanel) {
+              return options?.activate
+                ? { ...current, isOpen: true, activeSurfaceId: nextSurface.id }
+                : current;
+            }
+            return {
+              ...current,
+              mainSurfaces: [nextSurface, ...current.mainSurfaces],
+              activeMainSurfaceId: options?.activate ? nextSurface.id : current.activeMainSurfaceId,
+            };
+          }),
+        })),
       setLinkedThreadTitle: (ref, surfaceId, title) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));
@@ -1612,9 +1674,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           ...closeAction(state, scopedThreadKey(ref), (current) => {
             const container = surfaceContainer(current, surfaceId);
             if (container === "main") {
+              const target = current.mainSurfaces.find((surface) => surface.id === surfaceId);
+              if (target && isNonClosableSurface(target)) return current;
               const index = current.mainSurfaces.findIndex((surface) => surface.id === surfaceId);
               const mainSurfaces = current.mainSurfaces.filter(
-                (surface) => surface.id !== surfaceId,
+                (surface) => surface.id !== surfaceId || isNonClosableSurface(surface),
               );
               const fallback = mainSurfaces[Math.min(index, mainSurfaces.length - 1)] ?? null;
               return {
@@ -1628,7 +1692,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             const index = current.surfaces.findIndex((surface) => surface.id === surfaceId);
             if (index < 0) return current;
-            const surfaces = current.surfaces.filter((surface) => surface.id !== surfaceId);
+            if (isNonClosableSurface(current.surfaces[index]!)) return current;
+            const surfaces = current.surfaces.filter(
+              (surface) => surface.id !== surfaceId || isNonClosableSurface(surface),
+            );
             if (current.activeSurfaceId !== surfaceId) {
               return {
                 ...current,
@@ -1650,20 +1717,26 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           ...closeAction(state, scopedThreadKey(ref), (current) => {
             const container = surfaceContainer(current, surfaceId);
             if (container === "main") {
-              const surface = current.mainSurfaces.find((entry) => entry.id === surfaceId)!;
-              if (current.mainSurfaces.length === 1) return current;
+              const mainSurfaces = current.mainSurfaces.filter(
+                (entry) => entry.id === surfaceId || isNonClosableSurface(entry),
+              );
+              if (mainSurfaces.length === current.mainSurfaces.length) return current;
               return {
                 ...current,
-                mainSurfaces: [surface],
-                activeMainSurfaceId: surface.id,
+                mainSurfaces,
+                activeMainSurfaceId: surfaceId,
               };
             }
             const surface = current.surfaces.find((entry) => entry.id === surfaceId);
-            if (!surface || current.surfaces.length === 1) return current;
+            if (!surface) return current;
+            const surfaces = current.surfaces.filter(
+              (entry) => entry.id === surfaceId || isNonClosableSurface(entry),
+            );
+            if (surfaces.length === current.surfaces.length) return current;
             return {
               ...current,
               isOpen: true,
-              surfaces: [surface],
+              surfaces,
               activeSurfaceId: surface.id,
             };
           }),
@@ -1675,7 +1748,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             if (container === "main") {
               const index = current.mainSurfaces.findIndex((surface) => surface.id === surfaceId);
               if (index === current.mainSurfaces.length - 1) return current;
-              const mainSurfaces = current.mainSurfaces.slice(0, index + 1);
+              const mainSurfaces = current.mainSurfaces.filter(
+                (surface, idx) => idx <= index || isNonClosableSurface(surface),
+              );
+              if (mainSurfaces.length === current.mainSurfaces.length) return current;
               const activeStillExists =
                 current.activeMainSurfaceId === null ||
                 mainSurfaces.some((surface) => surface.id === current.activeMainSurfaceId);
@@ -1687,7 +1763,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             const index = current.surfaces.findIndex((surface) => surface.id === surfaceId);
             if (index < 0 || index === current.surfaces.length - 1) return current;
-            const surfaces = current.surfaces.slice(0, index + 1);
+            const surfaces = current.surfaces.filter(
+              (surface, idx) => idx <= index || isNonClosableSurface(surface),
+            );
+            if (surfaces.length === current.surfaces.length) return current;
             const activeStillExists = surfaces.some(
               (surface) => surface.id === current.activeSurfaceId,
             );
@@ -1702,18 +1781,26 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) => ({
           ...closeAction(state, scopedThreadKey(ref), (current) => {
             if (container === "main") {
-              return current.mainSurfaces.length === 0
-                ? current
-                : { ...current, mainSurfaces: [], activeMainSurfaceId: null };
+              const kept = current.mainSurfaces.filter(isNonClosableSurface);
+              if (kept.length === current.mainSurfaces.length) return current;
+              return {
+                ...current,
+                mainSurfaces: kept,
+                activeMainSurfaceId: kept.some((s) => s.id === current.activeMainSurfaceId)
+                  ? current.activeMainSurfaceId
+                  : null,
+              };
             }
-            return current.surfaces.length === 0
-              ? current
-              : {
-                  ...current,
-                  isOpen: false,
-                  surfaces: [],
-                  activeSurfaceId: null,
-                };
+            const kept = current.surfaces.filter(isNonClosableSurface);
+            if (kept.length === current.surfaces.length) return current;
+            return {
+              ...current,
+              isOpen: kept.length > 0 && current.isOpen,
+              surfaces: kept,
+              activeSurfaceId: kept.some((s) => s.id === current.activeSurfaceId)
+                ? current.activeSurfaceId
+                : (kept[0]?.id ?? null),
+            };
           }),
         })),
       reconcileBrowserSurfaces: (ref, tabIds, hiddenTabIds) =>
@@ -2050,6 +2137,7 @@ useRightPanelStore.subscribe((next, previous) => {
         surface.kind === "github-pr" ||
         surface.kind === "new-tab" ||
         surface.kind === "thread" ||
+        surface.kind === "swarm" ||
         (surface.kind === "preview" && surface.resourceId !== null)
       )
         continue;

@@ -94,6 +94,7 @@ import {
   ProviderInteractionMode,
   resolveIdleCompaction,
   RuntimeMode,
+  SWARM_ROOT_TAG,
 } from "@t3tools/contracts";
 import {
   canResumeThread,
@@ -142,6 +143,7 @@ import { getTerminalLabel, resolveTerminalSessionLabel } from "@t3tools/shared/t
 import { useAtomValue } from "@effect/atom-react";
 import {
   lazy,
+  memo,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
   Suspense,
@@ -189,6 +191,7 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import {
+  isNonClosableSurface,
   selectActiveMainSurface,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
@@ -338,6 +341,7 @@ import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { threadEnvironment } from "../state/threads";
+import { swarmEnvironment } from "../state/swarm";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -382,6 +386,7 @@ import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { LinkedThreadPane } from "./chat/LinkedThreadPane";
 import SideThreadPane from "./chat/SideThreadPane";
+import { SwarmTabView } from "./swarm/SwarmTabView";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
@@ -2538,6 +2543,7 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const closeRightPanelSurface = (surface: RightPanelSurface) => {
+    if (isNonClosableSurface(surface)) return;
     closeAfterTerminalConfirmation([surface], () => finishRightPanelSurfaceClose([surface]));
   };
   const closeRightPanelSurfaceStable = useStableCallback(closeRightPanelSurface);
@@ -2622,7 +2628,10 @@ export default function ChatView(props: ChatViewProps) {
       : rightPanelState.surfaces;
   const closeOtherRightPanelSurfaces = (surface: RightPanelSurface) => {
     if (!activeThreadRef) return;
-    const surfaces = surfacesInContainerOf(surface).filter((entry) => entry.id !== surface.id);
+    const surfaces = surfacesInContainerOf(surface).filter(
+      (entry) => entry.id !== surface.id && !isNonClosableSurface(entry),
+    );
+    if (surfaces.length === 0) return;
     closeAfterTerminalConfirmation(surfaces, () => {
       for (const entry of surfaces) {
         useRightPanelStore.getState().closeSurface(activeThreadRef, entry.id);
@@ -2638,7 +2647,10 @@ export default function ChatView(props: ChatViewProps) {
     const containerSurfaces = surfacesInContainerOf(surface);
     const surfaceIndex = containerSurfaces.findIndex((entry) => entry.id === surface.id);
     if (surfaceIndex < 0) return;
-    const surfaces = containerSurfaces.slice(surfaceIndex + 1);
+    const surfaces = containerSurfaces
+      .slice(surfaceIndex + 1)
+      .filter((entry) => !isNonClosableSurface(entry));
+    if (surfaces.length === 0) return;
     closeAfterTerminalConfirmation(surfaces, () => {
       for (const entry of surfaces) {
         useRightPanelStore.getState().closeSurface(activeThreadRef, entry.id);
@@ -2650,7 +2662,8 @@ export default function ChatView(props: ChatViewProps) {
   const closeRightPanelSurfacesToRightStable = useStableCallback(closeRightPanelSurfacesToRight);
   const closeAllRightPanelSurfaces = () => {
     if (!activeThreadRef) return;
-    const surfaces = rightPanelState.surfaces;
+    const surfaces = rightPanelState.surfaces.filter((entry) => !isNonClosableSurface(entry));
+    if (surfaces.length === 0) return;
     closeAfterTerminalConfirmation(surfaces, () => {
       for (const surface of surfaces) {
         useRightPanelStore.getState().closeSurface(activeThreadRef, surface.id);
@@ -4313,6 +4326,15 @@ export default function ChatView(props: ChatViewProps) {
             visible={visible}
           />
         );
+      case "swarm":
+        return (
+          <SwarmTabView
+            key={surface.id}
+            environmentId={activeThreadRef.environmentId}
+            threadRef={activeThreadRef}
+            rootThreadId={surface.rootThreadId}
+          />
+        );
       case "terminal":
         return (
           <PersistentThreadTerminalPanel
@@ -4610,6 +4632,12 @@ export default function ChatView(props: ChatViewProps) {
       !embedded &&
       (activeEnvironmentServerBrowser || isPreviewSupportedInRuntime()) ? (
         <PreviewSessionSync threadRef={activeThreadRef} />
+      ) : null}
+      {activeThreadRef &&
+      isServerThread &&
+      activeThread?.tags?.includes(SWARM_ROOT_TAG) === true &&
+      !embedded ? (
+        <ActiveSwarmTabSync threadRef={activeThreadRef} />
       ) : null}
       {embedded ? null : (
         <DeviceSetupDialogHost
@@ -5430,3 +5458,25 @@ function PreviewSessionSync(props: { readonly threadRef: ScopedThreadRef }) {
   usePreviewSession(props.threadRef);
   return null;
 }
+
+const ActiveSwarmTabSync = memo(function ActiveSwarmTabSync(props: {
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const snapshotResult = useAtomValue(
+    swarmEnvironment.byRootThread({
+      environmentId: props.threadRef.environmentId,
+      input: { rootThreadId: props.threadRef.threadId },
+    }),
+  );
+  const snapshot = snapshotResult._tag === "Success" ? snapshotResult.value : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the Swarm tab when a server thread belongs to an active swarm
+  useEffect(() => {
+    if (!snapshot) return;
+    useRightPanelStore
+      .getState()
+      .ensureSwarmSurface(props.threadRef, snapshot.swarm.id, snapshot.swarm.rootThreadId);
+  }, [props.threadRef, snapshot]);
+
+  return null;
+});

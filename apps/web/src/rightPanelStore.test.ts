@@ -2132,4 +2132,48 @@ describe("workspace tab containers", () => {
       expect.objectContaining({ id: "file:apps", folderTrail: "apps/web/src" }),
     ]);
   });
+
+  it("pins a non-closable swarm surface that resists all close paths yet moves between containers", async () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.openFile(refA, "src/a.ts");
+    const swarmId = "swarm-1" as import("@t3tools/contracts").SwarmId;
+    store.ensureSwarmSurface(refA, swarmId, refA.threadId);
+
+    const swarmSurfaceId = `swarm:${swarmId}`;
+    let state = threadState();
+    const swarmContainer = state.mainSurfaces.some((s) => s.id === swarmSurfaceId)
+      ? "main"
+      : "panel";
+    expect(
+      (swarmContainer === "main" ? state.mainSurfaces : state.surfaces).some(
+        (s) => s.id === swarmSurfaceId,
+      ),
+    ).toBe(true);
+
+    // Move to main if in panel, add file tab after it, verify bulk closes keep swarm intact
+    if (swarmContainer === "panel") {
+      store.moveSurface(refA, swarmSurfaceId, { container: "main", index: 0 });
+    }
+    store.moveSurface(refA, "file:src/a.ts", { container: "main", index: 1 });
+
+    store.closeSurface(refA, swarmSurfaceId);
+    store.closeOtherSurfaces(refA, "file:src/a.ts");
+    store.closeSurfacesToRight(refA, "file:src/a.ts");
+    store.closeAllSurfaces(refA);
+
+    state = threadState();
+    expect(state.mainSurfaces.some((s) => s.id === swarmSurfaceId)).toBe(true);
+    expect(state.surfaces).toEqual([]);
+
+    // Can move between main and panel containers
+    store.moveSurface(refA, swarmSurfaceId, { container: "panel", index: 0 });
+    expect(threadState().mainSurfaces.some((s) => s.id === swarmSurfaceId)).toBe(false);
+    expect(threadState().surfaces.some((s) => s.id === swarmSurfaceId)).toBe(true);
+    expect(threadState().isOpen).toBe(true);
+
+    // Persists across storage reload / migration
+    await reloadRightPanelStore();
+    expect(threadState().surfaces.some((s) => s.id === swarmSurfaceId)).toBe(true);
+  });
 });

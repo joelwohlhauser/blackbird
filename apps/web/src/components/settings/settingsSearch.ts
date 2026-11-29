@@ -32,6 +32,7 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
+  | "/settings/swarms"
   | "/settings/source-control"
   | "/settings/spaces"
   | "/settings/worktrees"
@@ -113,6 +114,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/devices": msg("Devices"),
   "/settings/skills": msg("Skills"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
+  "/settings/swarms": msg("Swarms"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/spaces": msg("Spaces"),
   "/settings/worktrees": msg("Worktrees"),
@@ -168,6 +170,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/devices",
       "/settings/skills",
       "/settings/scheduled-tasks",
+      "/settings/swarms",
     ],
   },
   {
@@ -542,6 +545,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Spaces"),
     to: "/settings/spaces",
     searchTerms: [msg("personal swipe sidebar projects arc")],
+  },
+  {
+    id: "swarms-defaults",
+    title: msg("Swarm defaults"),
+    to: "/settings/swarms",
+    scope: "environment",
+    searchTerms: [msg("swarm orchestrator heartbeat quota compute cpu ram board")],
   },
   {
     id: "boring-sidebar",
@@ -1698,6 +1708,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/connected-services": "environment",
   "/settings/scheduled-tasks": null,
+  "/settings/swarms": "environment",
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
