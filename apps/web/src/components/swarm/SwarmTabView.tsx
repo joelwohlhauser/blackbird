@@ -140,7 +140,7 @@ export function SwarmTabViewContent({
   };
 
   return (
-    <div className="flex h-full min-h-0 bg-background text-foreground">
+    <div className="flex h-full min-h-0 border-t border-border/60 bg-background text-foreground">
       {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS */}
       <aside
         aria-label={gt("Swarm navigation")}
@@ -444,7 +444,7 @@ export function SwarmTabView({
   const snapshot = snapshotResult._tag === "Success" ? snapshotResult.value : null;
   if (!snapshot) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+      <div className="flex h-full items-center justify-center border-t border-border/60 text-xs text-muted-foreground">
         {snapshotResult._tag === "Initial" ? gt("Loading swarm…") : gt("Swarm not found.")}
       </div>
     );
