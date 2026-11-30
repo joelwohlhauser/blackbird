@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   RunId,
   type ServerProvider,
+  SWARM_RUNNING_TAG,
   type SwarmLimits,
   SwarmRequestError,
   ThreadId,
@@ -352,12 +353,21 @@ it.effect(
       assert.isTrue(
         dispatches.some((d) => d.type === "queued-run.cancel" && d.runId === "queued-1"),
       );
+      assert.isTrue(
+        dispatches.some(
+          (d) =>
+            d.type === "thread.tag.set" &&
+            d.threadId === rootThreadId &&
+            d.tag === SWARM_RUNNING_TAG &&
+            d.tagged === false,
+        ),
+      );
 
       const releasedTask = yield* store.getTask(swarm.id, initialTask!.id);
       assert.equal(releasedTask.status, "open");
       assert.equal(releasedTask.assigneeThreadId, null);
 
-      // Weekly quota resets -> auto-resume wakes orchestrator with mode "auto".
+      // Weekly quota resets -> auto-resume wakes orchestrator with mode "auto" and restores running tag.
       yield* Ref.set(h.providersRef, [
         makeProvider({
           id: "codex",
@@ -372,6 +382,16 @@ it.effect(
       const resumedSwarm = yield* store.requireSwarm(swarm.id);
       assert.equal(resumedSwarm.status, "running");
       assert.deepEqual(resumedSwarm.pausedProviders, {});
+      const afterResumeDispatches = yield* Ref.get(h.dispatchesRef);
+      assert.isTrue(
+        afterResumeDispatches.some(
+          (d) =>
+            d.type === "thread.tag.set" &&
+            d.threadId === rootThreadId &&
+            d.tag === SWARM_RUNNING_TAG &&
+            d.tagged === true,
+        ),
+      );
       const sends = yield* Ref.get(h.sendsRef);
       assert.isTrue(sends.some((s) => s.threadId === rootThreadId && s.mode === "auto"));
     }).pipe(Effect.provide(h.layer));

@@ -1,4 +1,11 @@
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  RunId,
+  SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
+  ThreadId,
+} from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -289,5 +296,33 @@ describe("sortWorkingThreadsBySend", () => {
     expect(
       sortWorkingThreadsBySend([launched, sentFirst, sentLast]).map((thread) => thread.id),
     ).toEqual(["sent-last", "sent-first", "launched"]);
+  });
+});
+
+describe("isThreadWorking with running swarm tag", () => {
+  it("treats an idle or completed running-swarm root thread as working until stopped or blocked", () => {
+    const completed = {
+      ...thread("swarm-root", false),
+      runtime: {
+        status: "completed" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-06-01T00:00:00.000Z",
+      },
+      tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG],
+    };
+
+    expect(isThreadWorking(completed)).toBe(true);
+    expect(isThreadWorking({ ...completed, hasPendingApprovals: true })).toBe(false);
+    expect(isThreadWorking({ ...completed, hasPendingUserInput: true })).toBe(false);
+    expect(
+      isThreadWorking({
+        ...completed,
+        runtime: { ...completed.runtime, status: "failed" as const },
+      }),
+    ).toBe(false);
+    expect(isThreadWorking({ ...completed, tags: [SWARM_ROOT_TAG] })).toBe(false);
   });
 });

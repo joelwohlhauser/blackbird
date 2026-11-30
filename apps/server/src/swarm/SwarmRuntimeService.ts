@@ -16,6 +16,7 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
   type SwarmChatSummary,
   type SwarmControlInput,
   type SwarmCreateInput,
@@ -290,6 +291,22 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
   });
 
+  const setSwarmRunningTag = Effect.fn("SwarmRuntimeService.setSwarmRunningTag")(function* (
+    rootThreadId: ThreadId,
+    running: boolean,
+  ) {
+    const commandId = CommandId.make(`swarm:tag-running:${yield* random.uuidV4()}`);
+    yield* threads
+      .dispatch({
+        type: "thread.tag.set",
+        commandId,
+        threadId: rootThreadId,
+        tag: ThreadTag.make(SWARM_RUNNING_TAG),
+        tagged: running,
+      })
+      .pipe(Effect.ignore);
+  });
+
   const haltSwarmThreads = Effect.fn("SwarmRuntimeService.haltSwarmThreads")(function* (
     swarm: SwarmRecord,
     reason: string,
@@ -387,7 +404,7 @@ const make = Effect.gen(function* () {
     });
 
     const swarmTag = swarmTagForId(created.swarm.id);
-    for (const tag of [SWARM_ROOT_TAG, swarmTag]) {
+    for (const tag of [SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTag]) {
       const tagCommandId = CommandId.make(`swarm:tag-root:${yield* random.uuidV4()}`);
       yield* threads
         .dispatch({
@@ -541,6 +558,7 @@ const make = Effect.gen(function* () {
           swarmId: swarm.id,
           status: "draining",
         });
+        yield* setSwarmRunningTag(swarm.rootThreadId, false);
         break;
       }
       case "pause": {
@@ -548,6 +566,7 @@ const make = Effect.gen(function* () {
           swarmId: swarm.id,
           status: "paused_user",
         });
+        yield* setSwarmRunningTag(swarm.rootThreadId, false);
         yield* haltSwarmThreads(swarm, "Swarm paused by user.");
         break;
       }
@@ -561,6 +580,7 @@ const make = Effect.gen(function* () {
           nextHeartbeatAt,
           completionSummary: null,
         });
+        yield* setSwarmRunningTag(swarm.rootThreadId, true);
         yield* Ref.update(heartbeatWatermarkRef, (current) => {
           const existing = current.get(swarm.id);
           if (!existing || !existing.allDoneNotified) {
@@ -586,6 +606,7 @@ const make = Effect.gen(function* () {
           status: "stopped",
           nextHeartbeatAt: null,
         });
+        yield* setSwarmRunningTag(swarm.rootThreadId, false);
         yield* haltSwarmThreads(swarm, "Swarm stopped.");
         break;
       }
@@ -597,6 +618,7 @@ const make = Effect.gen(function* () {
           nextHeartbeatAt: null,
           completionSummary: summary,
         });
+        yield* setSwarmRunningTag(swarm.rootThreadId, false);
         const shells = yield* listSwarmShells(swarm);
         for (const shell of shells) {
           yield* boardStore.releaseLeasesForThread({
@@ -965,11 +987,23 @@ const make = Effect.gen(function* () {
 
   const rehydrateActiveSwarms = Effect.fn("SwarmRuntimeService.rehydrateActiveSwarms")(
     function* () {
-      const activeSwarms = yield* boardStore.listSwarms({ includeEnded: false });
-      for (const swarm of activeSwarms) {
-        const shells = yield* listSwarmShells(swarm);
-        for (const shell of shells) {
-          yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
+      const allSwarms = yield* boardStore.listSwarms({ includeEnded: true });
+      for (const swarm of allSwarms) {
+        const shouldBeRunning = swarm.status === "running";
+        const rootShell = yield* threads
+          .getThreadShell(swarm.rootThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (rootShell !== null) {
+          const hasTag = rootShell.tags?.includes(SWARM_RUNNING_TAG) === true;
+          if (hasTag !== shouldBeRunning) {
+            yield* setSwarmRunningTag(swarm.rootThreadId, shouldBeRunning);
+          }
+        }
+        if (swarm.status !== "completed" && swarm.status !== "stopped") {
+          const shells = yield* listSwarmShells(swarm);
+          for (const shell of shells) {
+            yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
+          }
         }
       }
       yield* syncTightestComputeLimits();

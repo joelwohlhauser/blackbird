@@ -10,6 +10,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
   type ServerProvider,
   SwarmRequestError,
   ThreadId,
@@ -34,10 +35,11 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as BoardSqlite from "./BoardSqlite.ts";
-import { layer as boardStoreLayer } from "./BoardStore.ts";
+import { BoardStore, layer as boardStoreLayer } from "./BoardStore.ts";
 import { layer as quotaMonitorLayer } from "./SwarmQuotaMonitor.ts";
 import { SwarmRuntimeService, layer as swarmRuntimeLayer } from "./SwarmRuntimeService.ts";
 
@@ -51,6 +53,9 @@ function makeRuntimeHarness() {
     Array<{ readonly threadId: ThreadId; readonly mode: string; readonly text: string }>
   >([]);
   const tagsDispatchedRef = Ref.makeUnsafe<Array<string>>([]);
+  const tagEventsRef = Ref.makeUnsafe<
+    Array<{ readonly threadId: ThreadId; readonly tag: string; readonly tagged: boolean }>
+  >([]);
   const registeredSwarmThreadsRef = Ref.makeUnsafe<Array<string>>([]);
   const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
   const launchedInitialMessagesRef = Ref.makeUnsafe<Array<string>>([]);
@@ -237,11 +242,19 @@ function makeRuntimeHarness() {
           Effect.gen(function* () {
             if (cmd.type === "thread.tag.set") {
               yield* Ref.update(tagsDispatchedRef, (arr) => [...arr, cmd.tag]);
+              yield* Ref.update(tagEventsRef, (arr) => [
+                ...arr,
+                { threadId: cmd.threadId, tag: cmd.tag, tagged: cmd.tagged },
+              ]);
               yield* Ref.update(shellsRef, (list) => {
+                const applyTag = (existing: ReadonlyArray<string> | undefined) => {
+                  const base = (existing ?? []).filter((t) => t !== cmd.tag);
+                  return cmd.tagged ? [...base, cmd.tag] : base;
+                };
                 if (list.some((t) => t.id === cmd.threadId)) {
                   return list.map((t) =>
                     t.id === cmd.threadId
-                      ? ({ ...t, tags: [...(t.tags ?? []), cmd.tag] } as OrchestrationV2ThreadShell)
+                      ? ({ ...t, tags: applyTag(t.tags) } as OrchestrationV2ThreadShell)
                       : t,
                   );
                 }
@@ -258,7 +271,7 @@ function makeRuntimeHarness() {
                     worktreePath: "/repos/example-app",
                     status: "idle",
                     activeRunId: null,
-                    tags: [cmd.tag],
+                    tags: applyTag([]),
                     updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
                   } as unknown as OrchestrationV2ThreadShell,
                 ];
@@ -298,6 +311,8 @@ function makeRuntimeHarness() {
     childThreadId,
     sendsRef,
     tagsDispatchedRef,
+    tagEventsRef,
+    shellsRef,
     registeredSwarmThreadsRef,
     removedWorktreesRef,
     launchedInitialMessagesRef,
@@ -323,7 +338,7 @@ it.effect(
       assert.equal(snapshot.swarm.limits.providerQuotas["codex"]?.enabled, true);
 
       const tags = yield* Ref.get(h.tagsDispatchedRef);
-      assert.deepEqual(tags, [SWARM_ROOT_TAG, swarmTagForId(swarmId)]);
+      assert.deepEqual(tags, [SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId(swarmId)]);
 
       // Advance past 180s heartbeat interval with zero open tasks and zero messages -> smart no-op skip!
       yield* TestClock.adjust(Duration.seconds(185));
@@ -595,3 +610,70 @@ it.effect(
     }).pipe(Effect.provide(h.layer));
   },
 );
+
+it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydration", () => {
+  const h = makeRuntimeHarness();
+  return Effect.gen(function* () {
+    const runtime = yield* SwarmRuntimeService;
+    const store = yield* BoardStore;
+    const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+
+    const created = yield* runtime.createSwarm({
+      rootThreadId: h.rootThreadId,
+      projectId: h.projectId,
+      title: "Tag sync swarm",
+      limits,
+    });
+    const swarmId = created.swarm.id;
+
+    const hasRunningOnRoot = Effect.map(Ref.get(h.shellsRef), (list) =>
+      (list.find((t) => t.id === h.rootThreadId)?.tags ?? []).includes(SWARM_RUNNING_TAG),
+    );
+    assert.isTrue(yield* hasRunningOnRoot);
+
+    for (const action of ["pause", "drain", "stop", "finish"] as const) {
+      yield* runtime.control({ swarmId, action });
+      assert.isFalse(yield* hasRunningOnRoot, `expected running tag cleared on ${action}`);
+
+      yield* runtime.control({ swarmId, action: "resume", skipSelfWake: true });
+      assert.isTrue(yield* hasRunningOnRoot, `expected running tag restored after ${action}`);
+    }
+
+    // Seed a stale SWARM_RUNNING_TAG on a stopped swarm and remove it from the running swarm to test startup reconciliation.
+    const stoppedRootId = ThreadId.make("thread-orchestrator-stopped");
+    const { swarm: stoppedSwarm } = yield* store.createSwarm({
+      rootThreadId: stoppedRootId,
+      projectId: h.projectId,
+      title: "Ended swarm",
+      limits,
+      heartbeatIntervalSec: 180,
+    });
+    yield* store.updateSwarmState({ swarmId: stoppedSwarm.id, status: "stopped" });
+    yield* Ref.update(h.shellsRef, (list) => [
+      ...list.map((t) =>
+        t.id === h.rootThreadId
+          ? ({
+              ...t,
+              tags: (t.tags ?? []).filter((tag) => tag !== SWARM_RUNNING_TAG),
+            } as OrchestrationV2ThreadShell)
+          : t,
+      ),
+      {
+        id: stoppedRootId,
+        projectId: h.projectId,
+        title: "Stopped root",
+        tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId(stoppedSwarm.id)],
+      } as unknown as OrchestrationV2ThreadShell,
+    ]);
+
+    yield* Effect.scoped(
+      runtime.start().pipe(Effect.provideService(ServerActivation, Effect.never)),
+    );
+
+    const shellsAfterStart = yield* Ref.get(h.shellsRef);
+    const activeRootTags = shellsAfterStart.find((t) => t.id === h.rootThreadId)?.tags ?? [];
+    const stoppedRootTags = shellsAfterStart.find((t) => t.id === stoppedRootId)?.tags ?? [];
+    assert.isTrue(activeRootTags.includes(SWARM_RUNNING_TAG));
+    assert.isFalse(stoppedRootTags.includes(SWARM_RUNNING_TAG));
+  }).pipe(Effect.provide(h.layer));
+});

@@ -51,7 +51,15 @@ import {
 } from "@t3tools/client-runtime/state/thread-sort";
 import { resolveProjectExpanded } from "../uiStateStore";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import {
   DEFAULT_INTERACTION_MODE,
@@ -1962,5 +1970,80 @@ describe("filterSidebarProjectScopeItems", () => {
 
     expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
     expect(filter("project")).toEqual(["p1"]);
+  });
+});
+
+describe("running swarm sidebar status", () => {
+  const idleRuntime = {
+    status: "completed" as const,
+    activeRunId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "Codex",
+    lastError: null,
+    updatedAt: "2026-03-09T10:05:00.000Z",
+  };
+  const runningSwarmThread = {
+    hasActionableProposedPlan: false,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    pendingGuestMessageCount: 0,
+    interactionMode: "default" as const,
+    runtime: idleRuntime,
+    latestRun: { ...makeLatestRun(), status: "completed" as const },
+    lastVisitedAt: "2026-03-09T10:06:00.000Z",
+    tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG],
+  };
+
+  it("reports working across status, row, folder dot, window title, and pill between turns", () => {
+    expect(resolveSidebarThreadStatus(runningSwarmThread)).toBe("working");
+    expect(resolveSidebarRowStatus(runningSwarmThread)).toBe("working");
+    expect(resolveSidebarFolderDot([runningSwarmThread])).toBe("working");
+    expect(resolveWindowTitleThreadStatus(runningSwarmThread)).toBe("Working");
+    expect(resolveThreadStatusPill({ thread: runningSwarmThread })).toMatchObject({
+      label: "Working",
+      pulse: true,
+    });
+  });
+
+  it("keeps higher-priority requests, offline states, and unseen failures ahead of running swarms", () => {
+    expect(resolveSidebarThreadStatus({ ...runningSwarmThread, hasPendingApprovals: true })).toBe(
+      "approval",
+    );
+    expect(resolveSidebarThreadStatus({ ...runningSwarmThread, hasPendingUserInput: true })).toBe(
+      "input",
+    );
+    expect(resolveSidebarThreadStatus({ ...runningSwarmThread, pendingGuestMessageCount: 1 })).toBe(
+      "request",
+    );
+    expect(
+      resolveSidebarThreadStatus({ ...runningSwarmThread, connectionPhase: "reconnecting" }),
+    ).toBe("reconnecting");
+
+    const unseenFailure = {
+      ...runningSwarmThread,
+      runtime: { ...idleRuntime, status: "failed" as const, lastError: "Turn failed" },
+      latestRun: { ...makeLatestRun(), status: "failed" as const },
+      lastVisitedAt: "2026-03-09T10:04:00.000Z",
+    };
+    expect(resolveSidebarThreadStatus(unseenFailure)).toBe("failed");
+    expect(resolveSidebarRowStatus(unseenFailure)).toBe("failed");
+    expect(resolveThreadStatusPill({ thread: unseenFailure })).toMatchObject({ label: "Failed" });
+
+    // A seen run failure falls back to Working while the swarm stays running.
+    const seenFailure = {
+      ...unseenFailure,
+      lastVisitedAt: "2026-03-09T10:06:00.000Z",
+    };
+    expect(resolveSidebarRowStatus(seenFailure)).toBe("working");
+    expect(resolveThreadStatusPill({ thread: seenFailure })).toMatchObject({ label: "Working" });
+
+    // Removing the running tag restores ready/null.
+    const stoppedSwarmThread = { ...runningSwarmThread, tags: [SWARM_ROOT_TAG] };
+    expect(resolveSidebarThreadStatus(stoppedSwarmThread)).toBe("ready");
+    expect(resolveSidebarRowStatus(stoppedSwarmThread)).toBe("ready");
+    expect(resolveSidebarFolderDot([stoppedSwarmThread])).toBeNull();
+    expect(resolveWindowTitleThreadStatus(stoppedSwarmThread)).toBeNull();
+    expect(resolveThreadStatusPill({ thread: stoppedSwarmThread })).toBeNull();
   });
 });

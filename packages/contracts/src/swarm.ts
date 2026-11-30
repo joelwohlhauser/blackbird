@@ -14,16 +14,20 @@ export const SwarmId = TrimmedNonEmptyString.pipe(Schema.brand("SwarmId"));
 export type SwarmId = typeof SwarmId.Type;
 
 export const SWARM_ROOT_TAG = "swarm:root" as const;
+export const SWARM_RUNNING_TAG = "swarm:running" as const;
 const SWARM_TAG_PREFIX = "swarm:" as const;
 
 export const swarmTagForId = (swarmId: string): string => `${SWARM_TAG_PREFIX}${swarmId}`;
+
+export const hasRunningSwarmTag = (tags: ReadonlyArray<string> | undefined): boolean =>
+  tags?.includes(SWARM_RUNNING_TAG) === true;
 
 export const isSwarmThreadTag = (tag: string): boolean =>
   tag === SWARM_ROOT_TAG || tag.startsWith(SWARM_TAG_PREFIX);
 
 export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | null => {
   for (const tag of tags) {
-    if (tag !== SWARM_ROOT_TAG && tag.startsWith(SWARM_TAG_PREFIX)) {
+    if (tag !== SWARM_ROOT_TAG && tag !== SWARM_RUNNING_TAG && tag.startsWith(SWARM_TAG_PREFIX)) {
       const candidate = tag.slice(SWARM_TAG_PREFIX.length).trim();
       if (candidate.length > 0) return SwarmId.make(candidate);
     }

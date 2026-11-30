@@ -22,6 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import {
+  hasRunningSwarmTag,
   type ContextMenuItem,
   type EnvironmentId,
   type ScopedThreadRef,
@@ -662,6 +663,7 @@ type ThreadStatusInput = Pick<
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   blockedOnThreadWait?: boolean | undefined;
+  tags?: SidebarThreadSummary["tags"] | undefined;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -883,6 +885,7 @@ type SidebarThreadStatusInput = Pick<
   | "connectionPhase"
 > & {
   readonly pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"];
+  readonly tags?: SidebarThreadSummary["tags"] | undefined;
 };
 
 export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarThreadStatus {
@@ -910,11 +913,14 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   ) {
     return "working";
   }
-  if (thread.runtime?.status === "idle") {
-    return "waiting";
-  }
   if (thread.runtime?.status === "failed") {
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
+  }
+  if (hasRunningSwarmTag(thread.tags)) {
+    return "working";
+  }
+  if (thread.runtime?.status === "idle") {
+    return "waiting";
   }
   return "ready";
 }
@@ -926,7 +932,11 @@ export function resolveSidebarRowStatus(
   const status = resolveSidebarThreadStatus(thread);
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
-  return hasUnseenRunFailure(thread) ? status : "ready";
+  return hasUnseenRunFailure(thread)
+    ? status
+    : hasRunningSwarmTag(thread.tags)
+      ? "working"
+      : "ready";
 }
 
 /** What the window title says the open thread is doing, in the words its announcer uses. */
@@ -1203,16 +1213,18 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
+  const working: ThreadStatusPill = {
+    label: msg("Working"),
+    colorClass: "text-sky-600 dark:text-sky-300/80",
+    dotClass: "bg-sky-500 dark:bg-sky-300/80",
+    pulse: true,
+  };
+
   if (
     (thread.runtime?.status === "running" && thread.blockedOnThreadWait !== true) ||
     thread.runtime?.status === "waiting"
   ) {
-    return {
-      label: msg("Working"),
-      colorClass: "text-sky-600 dark:text-sky-300/80",
-      dotClass: "bg-sky-500 dark:bg-sky-300/80",
-      pulse: true,
-    };
+    return working;
   }
 
   if (
@@ -1245,6 +1257,8 @@ export function resolveThreadStatusPill(input: {
       pulse: false,
     };
   }
+
+  if (hasRunningSwarmTag(thread.tags)) return working;
 
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return waiting;
 

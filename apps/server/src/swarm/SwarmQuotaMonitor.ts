@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
+  SWARM_RUNNING_TAG,
   type SwarmComputeLiveState,
   type SwarmId,
   type SwarmProviderLiveQuota,
@@ -15,6 +16,7 @@ import {
   type SwarmProviderQuotaState,
   type SwarmRecord,
   SwarmRequestError,
+  ThreadTag,
   type UsageLimitSourceSnapshot,
   swarmTagForId,
 } from "@t3tools/contracts";
@@ -496,6 +498,18 @@ const make = Effect.gen(function* () {
           nextHeartbeatAt,
         })
         .pipe(Effect.ignore);
+      if ((nextStatus === "running") !== (swarm.status === "running")) {
+        const tagCommandId = CommandId.make(`swarm:tag-running:${yield* random.uuidV4()}`);
+        yield* threads
+          .dispatch({
+            type: "thread.tag.set",
+            commandId: tagCommandId,
+            threadId: swarm.rootThreadId,
+            tag: ThreadTag.make(SWARM_RUNNING_TAG),
+            tagged: nextStatus === "running",
+          })
+          .pipe(Effect.ignore);
+      }
     }
 
     if (resumedProviders.length > 0 && swarm.status !== "paused_user") {

@@ -24,6 +24,8 @@ import {
   ProviderInstanceId,
   RunId,
   RuntimeRequestId,
+  SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
   ThreadId,
 } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -1984,5 +1986,49 @@ describe("queued messages keep a settled thread active", () => {
       ["settled", "slim"],
     ]);
     expect(layout.settledCount).toBe(1);
+  });
+});
+
+describe("running swarm mobile thread list status", () => {
+  it("reports working between turns while preserving requests, offline states, and unseen failures", () => {
+    const runningSwarm = presentThreadShell(
+      environmentId,
+      makeRawThreadShell({
+        status: "completed",
+        latestRunId: RunId.make("run-swarm"),
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-06-01T23:59:00.000Z"),
+        lastVisitedAt: DateTime.makeUnsafe(NOW),
+        tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG],
+      }),
+    );
+
+    expect(resolveThreadListV2Status(runningSwarm)).toBe("working");
+    expect(resolveThreadListV2RowStatus(runningSwarm)).toBe("working");
+    expect(resolveThreadListV2Status({ ...runningSwarm, hasPendingApprovals: true })).toBe(
+      "approval",
+    );
+    expect(resolveThreadListV2Status({ ...runningSwarm, hasPendingUserInput: true })).toBe("input");
+    expect(resolveThreadListV2Status({ ...runningSwarm, connectionPhase: "reconnecting" })).toBe(
+      "reconnecting",
+    );
+
+    const unseenFailure = {
+      ...runningSwarm,
+      runtime: { ...runningSwarm.runtime!, status: "failed" as const },
+      latestRun: { ...runningSwarm.latestRun!, status: "failed" as const },
+      lastVisitedAt: "2026-06-01T23:58:00.000Z",
+    };
+    expect(resolveThreadListV2Status(unseenFailure)).toBe("failed");
+    expect(resolveThreadListV2RowStatus(unseenFailure)).toBe("failed");
+
+    const seenFailure = {
+      ...unseenFailure,
+      lastVisitedAt: NOW,
+    };
+    expect(resolveThreadListV2RowStatus(seenFailure)).toBe("working");
+
+    const stoppedSwarm = { ...runningSwarm, tags: [SWARM_ROOT_TAG] };
+    expect(resolveThreadListV2Status(stoppedSwarm)).toBe("ready");
+    expect(resolveThreadListV2RowStatus(stoppedSwarm)).toBe("ready");
   });
 });

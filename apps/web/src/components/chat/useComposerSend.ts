@@ -27,6 +27,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_SWARM_DEFAULTS,
   SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
   swarmTagForId,
   truncateSwarmBrief,
   type EnvironmentId,
@@ -1670,6 +1671,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? useComposerDraftStore.getState().getSwarmDraft(draftId)
           : null;
       let createdSwarmId: SwarmId | null = null;
+      let createdSwarmRunning = false;
       if (swarmDraft?.enabled === true) {
         const resolvedLimits = resolveDraftSwarmLimits(
           swarmDraft,
@@ -1690,6 +1692,7 @@ export function useComposerSend(input: ComposerSendInput) {
           failure = createdSwarm;
         } else {
           createdSwarmId = createdSwarm.value.swarm.id;
+          createdSwarmRunning = createdSwarm.value.swarm.status === "running";
           useRightPanelStore
             .getState()
             .ensureSwarmSurface(
@@ -1786,6 +1789,12 @@ export function useComposerSend(input: ComposerSendInput) {
               environmentId,
               input: { threadId: threadIdForSend, tag: SWARM_ROOT_TAG, tagged: true },
             });
+            if (createdSwarmRunning) {
+              void setThreadTag({
+                environmentId,
+                input: { threadId: threadIdForSend, tag: SWARM_RUNNING_TAG, tagged: true },
+              });
+            }
             void setThreadTag({
               environmentId,
               input: {

@@ -1,7 +1,8 @@
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestsOf } from "../threadPullRequests.ts";
-import type {
-  ThreadLinkedPullRequest,
+import {
+  hasRunningSwarmTag,
+  type ThreadLinkedPullRequest,
   EnvironmentId,
   MessageId,
   OrchestrationProjectShell,
@@ -137,6 +138,7 @@ export function threadRuntimeIsActive(runtime: ThreadStructureRuntime | null | u
 export function resolveThreadConnectionStatus(
   thread: Pick<EnvironmentThreadShell, "connectionPhase" | "runtime"> & {
     readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+    readonly tags?: EnvironmentThreadShell["tags"] | undefined;
   },
 ): "connecting" | "reconnecting" | "offline" | null {
   if (
@@ -144,7 +146,8 @@ export function resolveThreadConnectionStatus(
     !(
       thread.runtime?.status === "idle" &&
       backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
-    )
+    ) &&
+    !(hasRunningSwarmTag(thread.tags) && thread.runtime?.status !== "failed")
   )
     return null;
   switch (thread.connectionPhase) {
