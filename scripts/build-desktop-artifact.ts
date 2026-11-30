@@ -159,6 +159,35 @@ export function resourceMonitorExecutableName(platform: typeof BuildPlatform.Typ
   return platform === "win" ? "t3-resource-monitor.exe" : "t3-resource-monitor";
 }
 
+const REMOTE_RESOURCE_MONITOR_PLATFORMS = {
+  "darwin-arm64": "t3-resource-monitor",
+  "darwin-x64": "t3-resource-monitor",
+  "linux-x64": "t3-resource-monitor",
+  "linux-arm64": "t3-resource-monitor",
+  "win32-x64": "t3-resource-monitor.exe",
+  "win32-arm64": "t3-resource-monitor.exe",
+} as const satisfies Record<string, string>;
+
+type RemoteResourceMonitorPlatformKey = keyof typeof REMOTE_RESOURCE_MONITOR_PLATFORMS;
+
+const RESOURCE_MONITOR_RUST_TARGET_TO_PLATFORM_KEY: Record<
+  string,
+  RemoteResourceMonitorPlatformKey
+> = {
+  "aarch64-apple-darwin": "darwin-arm64",
+  "x86_64-apple-darwin": "darwin-x64",
+  "x86_64-unknown-linux-gnu": "linux-x64",
+  "aarch64-unknown-linux-gnu": "linux-arm64",
+  "x86_64-pc-windows-msvc": "win32-x64",
+  "aarch64-pc-windows-msvc": "win32-arm64",
+};
+
+function isRemoteResourceMonitorPlatformKey(
+  value: string,
+): value is RemoteResourceMonitorPlatformKey {
+  return Object.hasOwn(REMOTE_RESOURCE_MONITOR_PLATFORMS, value);
+}
+
 const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
   mac: {
     cliFlag: "--mac",
@@ -190,6 +219,7 @@ interface BuildCliInput {
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
+  readonly remoteResourceMonitorDir: Option.Option<string>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -474,6 +504,18 @@ export class ResourceMonitorBuildOutputMissingError extends Schema.TaggedError<R
 ) {
   override get message(): string {
     return `Resource monitor build for ${this.rustTarget} did not produce ${this.binaryPath}.`;
+  }
+}
+
+export class RemoteResourceMonitorDirectoryError extends Schema.TaggedError<RemoteResourceMonitorDirectoryError>()(
+  "RemoteResourceMonitorDirectoryError",
+  {
+    directory: Schema.String,
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid remote resource monitor directory '${this.directory}': ${this.detail}`;
   }
 }
 
@@ -961,6 +1003,7 @@ interface ResolvedBuildOptions {
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
+  readonly remoteResourceMonitorDir: string | undefined;
 }
 
 interface StagePackageJson {
@@ -1676,6 +1719,9 @@ const BuildEnvConfig = Config.all({
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
   wslRuntime: Config.String("T3CODE_DESKTOP_WSL_RUNTIME").pipe(Config.option),
+  remoteResourceMonitorDir: Config.String("T3CODE_DESKTOP_REMOTE_RESOURCE_MONITOR_DIR").pipe(
+    Config.option,
+  ),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -1768,6 +1814,13 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
 
   const wslRuntime =
     Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
+  const configuredRemoteResourceMonitorDir = (
+    Option.getOrUndefined(input.remoteResourceMonitorDir) ??
+    Option.getOrUndefined(env.remoteResourceMonitorDir)
+  )?.trim();
+  const remoteResourceMonitorDir = configuredRemoteResourceMonitorDir
+    ? path.resolve(repoRoot, configuredRemoteResourceMonitorDir)
+    : undefined;
 
   return {
     platform,
@@ -1782,6 +1835,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdates,
     mockUpdateServerPort,
     wslRuntime,
+    remoteResourceMonitorDir,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -2459,6 +2513,102 @@ export const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* 
     yield* fs.chmod(destinationPath, 0o755);
   }
 });
+
+export const stageRemoteServerResourceMonitors = Effect.fn("stageRemoteServerResourceMonitors")(
+  function* (input: {
+    readonly repoRoot: string;
+    readonly remoteServerDistDir: string;
+    readonly platform: typeof BuildPlatform.Type;
+    readonly arch: typeof BuildArch.Type;
+    readonly remoteResourceMonitorDir: string | undefined;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const destinationRoot = path.join(input.remoteServerDistDir, "resource-monitor");
+    yield* fs.remove(destinationRoot, { recursive: true, force: true }).pipe(Effect.ignore);
+
+    const stagedPlatforms = new Set<RemoteResourceMonitorPlatformKey>();
+    const stageBinary = Effect.fn("stageRemoteServerResourceMonitorBinary")(function* (
+      platformKey: RemoteResourceMonitorPlatformKey,
+      sourcePath: string,
+    ) {
+      const executableName = REMOTE_RESOURCE_MONITOR_PLATFORMS[platformKey];
+      const targetDirectory = path.join(destinationRoot, platformKey);
+      const targetPath = path.join(targetDirectory, executableName);
+      yield* fs.makeDirectory(targetDirectory, { recursive: true });
+      yield* fs.copyFile(sourcePath, targetPath);
+      if (!platformKey.startsWith("win32-")) {
+        yield* fs.chmod(targetPath, 0o755);
+      }
+      stagedPlatforms.add(platformKey);
+    });
+
+    // Include the resource monitor binary already built for this desktop build's target(s).
+    for (const rustTarget of resolveResourceMonitorRustTargets(input.platform, input.arch)) {
+      const platformKey = RESOURCE_MONITOR_RUST_TARGET_TO_PLATFORM_KEY[rustTarget];
+      if (!platformKey) continue;
+      const executableName = REMOTE_RESOURCE_MONITOR_PLATFORMS[platformKey];
+      const builtPath = path.join(
+        input.repoRoot,
+        "native/resource-monitor/target",
+        rustTarget,
+        "release",
+        executableName,
+      );
+      const stat = yield* fs.stat(builtPath).pipe(Effect.option);
+      if (Option.isSome(stat) && stat.value.type === "File") {
+        yield* stageBinary(platformKey, builtPath);
+      }
+    }
+
+    if (input.remoteResourceMonitorDir !== undefined) {
+      const rootStat = yield* fs.stat(input.remoteResourceMonitorDir).pipe(Effect.option);
+      if (Option.isNone(rootStat) || rootStat.value.type !== "Directory") {
+        return yield* new RemoteResourceMonitorDirectoryError({
+          directory: input.remoteResourceMonitorDir,
+          detail: "directory does not exist.",
+        });
+      }
+
+      const entries = (yield* fs.readDirectory(input.remoteResourceMonitorDir))
+        .filter((entry) => !entry.startsWith("."))
+        .toSorted();
+      let stagedFromDir = 0;
+
+      for (const entry of entries) {
+        const entryPath = path.join(input.remoteResourceMonitorDir, entry);
+        const entryStat = yield* fs.stat(entryPath);
+        if (entryStat.type !== "Directory") continue;
+        if (!isRemoteResourceMonitorPlatformKey(entry)) {
+          return yield* new RemoteResourceMonitorDirectoryError({
+            directory: input.remoteResourceMonitorDir,
+            detail: `unsupported platform directory '${entry}'.`,
+          });
+        }
+        const executableName = REMOTE_RESOURCE_MONITOR_PLATFORMS[entry];
+        const binaryPath = path.join(entryPath, executableName);
+        const binaryStat = yield* fs.stat(binaryPath).pipe(Effect.option);
+        if (Option.isNone(binaryStat) || binaryStat.value.type !== "File") {
+          return yield* new RemoteResourceMonitorDirectoryError({
+            directory: input.remoteResourceMonitorDir,
+            detail: `missing '${entry}/${executableName}'.`,
+          });
+        }
+        yield* stageBinary(entry, binaryPath);
+        stagedFromDir += 1;
+      }
+
+      if (stagedFromDir === 0) {
+        return yield* new RemoteResourceMonitorDirectoryError({
+          directory: input.remoteResourceMonitorDir,
+          detail: "no platform resource monitor binaries were found.",
+        });
+      }
+    }
+
+    return Array.from(stagedPlatforms).toSorted();
+  },
+);
 
 export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (input: {
   readonly repoRoot: string;
@@ -4107,10 +4257,18 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   // desktop app. The public `t3` npm package does not include Blackbird's
   // worktree lifecycle, settings, or post-create preparation.
   const remoteServerPackageDir = path.join(stageRoot, "blackbird-remote-server-package");
+  const remoteServerDistDir = path.join(remoteServerPackageDir, "dist");
   const remoteServerArchiveName = "blackbird-remote-server.tgz";
   const packedRemoteServerArchiveName = "t3-0.0.0.tgz";
   yield* fs.makeDirectory(remoteServerPackageDir, { recursive: true });
-  yield* fs.copy(distDirs.serverDist, path.join(remoteServerPackageDir, "dist"));
+  yield* fs.copy(distDirs.serverDist, remoteServerDistDir);
+  const stagedRemoteResourceMonitors = yield* stageRemoteServerResourceMonitors({
+    repoRoot,
+    remoteServerDistDir,
+    platform: options.platform,
+    arch: options.arch,
+    remoteResourceMonitorDir: options.remoteResourceMonitorDir,
+  });
   const remoteServerPackageJson = {
     name: "t3",
     version: "0.0.0",
@@ -4151,7 +4309,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     remoteServerArchive,
     path.join(stageAppDir, "apps/desktop/prod-resources", remoteServerArchiveName),
   );
-  yield* Effect.log("[desktop-artifact] Packed the matching Blackbird SSH server.");
+  yield* Effect.log(
+    stagedRemoteResourceMonitors.length > 0
+      ? `[desktop-artifact] Packed the matching Blackbird SSH server (resource monitors: ${stagedRemoteResourceMonitors.join(", ")}).`
+      : "[desktop-artifact] Packed the matching Blackbird SSH server.",
+  );
 
   const stageWorkspaceConfig = createStageWorkspaceConfig({
     platform: options.platform,
@@ -4448,6 +4610,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   wslRuntime: Flag.String("wsl-runtime").pipe(
     Flag.withDescription(
       "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed as the WSL runtime of a Windows build (env: T3CODE_DESKTOP_WSL_RUNTIME).",
+    ),
+    Flag.optional,
+  ),
+  remoteResourceMonitorDir: Flag.String("remote-resource-monitor-dir").pipe(
+    Flag.withDescription(
+      "Directory laid out as <platform>-<arch>/t3-resource-monitor to bundle inside blackbird-remote-server.tgz (env: T3CODE_DESKTOP_REMOTE_RESOURCE_MONITOR_DIR).",
     ),
     Flag.optional,
   ),

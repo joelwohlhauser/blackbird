@@ -48,6 +48,8 @@ import {
   resolveMergedStageDependencies,
   resolveBuildOptions,
   resolveDesktopProductName,
+  RemoteResourceMonitorDirectoryError,
+  stageRemoteServerResourceMonitors,
   stageWslRuntimeArchive,
   ancestorNodeModulesPaths,
   copyDirectoryPreservingSymlinks,
@@ -1956,6 +1958,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             mockUpdates: Option.none(),
             mockUpdateServerPort: Option.none(),
             wslRuntime: Option.none(),
+            remoteResourceMonitorDir: Option.none(),
           }),
         );
 
@@ -1980,6 +1983,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         mockUpdates: Option.some(false),
         mockUpdateServerPort: Option.none(),
         wslRuntime: Option.none(),
+        remoteResourceMonitorDir: Option.none(),
       }).pipe(
         Effect.provide(
           ConfigProvider.layer(
@@ -2001,7 +2005,149 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.signed, false);
       assert.equal(resolved.verbose, false);
       assert.equal(resolved.mockUpdates, false);
+      assert.equal(resolved.remoteResourceMonitorDir, undefined);
     }),
+  );
+
+  it.effect("stages host and remote resource monitor binaries for the SSH server archive", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-remote-resource-monitor-test-",
+        });
+        const repoRoot = path.join(tempRoot, "repo");
+        const remoteServerDistDir = path.join(tempRoot, "remote-server/dist");
+        const remoteMonitorsDir = path.join(tempRoot, "prebuilt-monitors");
+
+        const hostBinary = path.join(
+          repoRoot,
+          "native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor",
+        );
+        yield* fs.makeDirectory(path.dirname(hostBinary), { recursive: true });
+        yield* fs.writeFileString(hostBinary, "darwin-arm64-bin");
+
+        const linuxX64Binary = path.join(remoteMonitorsDir, "linux-x64/t3-resource-monitor");
+        const linuxArm64Binary = path.join(remoteMonitorsDir, "linux-arm64/t3-resource-monitor");
+        yield* fs.makeDirectory(path.dirname(linuxX64Binary), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(linuxArm64Binary), { recursive: true });
+        yield* fs.writeFileString(linuxX64Binary, "linux-x64-bin");
+        yield* fs.writeFileString(linuxArm64Binary, "linux-arm64-bin");
+        // Simulate artifact download stripping execute bits.
+        yield* fs.chmod(linuxX64Binary, 0o644);
+        yield* fs.chmod(linuxArm64Binary, 0o644);
+
+        const staleBinary = path.join(remoteServerDistDir, "resource-monitor/stale/old");
+        yield* fs.makeDirectory(path.dirname(staleBinary), { recursive: true });
+        yield* fs.writeFileString(staleBinary, "stale");
+
+        const staged = yield* stageRemoteServerResourceMonitors({
+          repoRoot,
+          remoteServerDistDir,
+          platform: "mac",
+          arch: "arm64",
+          remoteResourceMonitorDir: remoteMonitorsDir,
+        });
+
+        assert.deepStrictEqual(staged, ["darwin-arm64", "linux-arm64", "linux-x64"]);
+        assert.isFalse(yield* fs.exists(staleBinary));
+        assert.equal(
+          yield* fs.readFileString(
+            path.join(remoteServerDistDir, "resource-monitor/darwin-arm64/t3-resource-monitor"),
+          ),
+          "darwin-arm64-bin",
+        );
+        assert.equal(
+          yield* fs.readFileString(
+            path.join(remoteServerDistDir, "resource-monitor/linux-x64/t3-resource-monitor"),
+          ),
+          "linux-x64-bin",
+        );
+        assert.equal(
+          yield* fs.readFileString(
+            path.join(remoteServerDistDir, "resource-monitor/linux-arm64/t3-resource-monitor"),
+          ),
+          "linux-arm64-bin",
+        );
+
+        const hostPlatform = yield* HostProcess.Platform;
+        if (hostPlatform !== "win32") {
+          for (const key of ["darwin-arm64", "linux-x64", "linux-arm64"] as const) {
+            const stat = yield* fs.stat(
+              path.join(remoteServerDistDir, "resource-monitor", key, "t3-resource-monitor"),
+            );
+            assert.notEqual(stat.mode & 0o111, 0, `${key} resource monitor should be executable`);
+          }
+        }
+      }),
+    ),
+  );
+
+  it.effect("rejects invalid or incomplete remote resource monitor directories", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-remote-resource-monitor-invalid-",
+        });
+        const repoRoot = path.join(tempRoot, "repo");
+        const remoteServerDistDir = path.join(tempRoot, "remote-server/dist");
+
+        const missingError = yield* Effect.flip(
+          stageRemoteServerResourceMonitors({
+            repoRoot,
+            remoteServerDistDir,
+            platform: "mac",
+            arch: "arm64",
+            remoteResourceMonitorDir: path.join(tempRoot, "missing"),
+          }),
+        );
+        assert.instanceOf(missingError, RemoteResourceMonitorDirectoryError);
+
+        const emptyDir = path.join(tempRoot, "empty");
+        yield* fs.makeDirectory(emptyDir, { recursive: true });
+        const emptyError = yield* Effect.flip(
+          stageRemoteServerResourceMonitors({
+            repoRoot,
+            remoteServerDistDir,
+            platform: "mac",
+            arch: "arm64",
+            remoteResourceMonitorDir: emptyDir,
+          }),
+        );
+        assert.instanceOf(emptyError, RemoteResourceMonitorDirectoryError);
+
+        const unsupportedDir = path.join(tempRoot, "unsupported");
+        yield* fs.makeDirectory(path.join(unsupportedDir, "linux-amd64"), { recursive: true });
+        const unsupportedError = yield* Effect.flip(
+          stageRemoteServerResourceMonitors({
+            repoRoot,
+            remoteServerDistDir,
+            platform: "mac",
+            arch: "arm64",
+            remoteResourceMonitorDir: unsupportedDir,
+          }),
+        );
+        assert.instanceOf(unsupportedError, RemoteResourceMonitorDirectoryError);
+        assert.include(unsupportedError.detail, "linux-amd64");
+
+        const incompleteDir = path.join(tempRoot, "incomplete");
+        yield* fs.makeDirectory(path.join(incompleteDir, "linux-x64"), { recursive: true });
+        const incompleteError = yield* Effect.flip(
+          stageRemoteServerResourceMonitors({
+            repoRoot,
+            remoteServerDistDir,
+            platform: "mac",
+            arch: "arm64",
+            remoteResourceMonitorDir: incompleteDir,
+          }),
+        );
+        assert.instanceOf(incompleteError, RemoteResourceMonitorDirectoryError);
+        assert.include(incompleteError.detail, "linux-x64/t3-resource-monitor");
+      }),
+    ),
   );
 });
 
