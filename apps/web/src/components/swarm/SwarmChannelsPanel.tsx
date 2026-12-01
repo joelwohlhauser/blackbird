@@ -49,18 +49,20 @@ export function SwarmChannelsPanel({
   };
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      <div className="border-b border-border/50 pb-2">
-        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-          <HashIcon className="size-4 text-muted-foreground" />
-          <span>{channel.name}</span>
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+      <div className="min-w-0 border-b border-border/50 pb-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
+          <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate">{channel.name}</span>
         </div>
         {channel.description ? (
-          <p className="mt-0.5 text-xs text-muted-foreground">{channel.description}</p>
+          <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">
+            {channel.description}
+          </p>
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1">
+      <div className="min-h-0 min-w-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden pr-1">
         {channelMessages.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
             {channel.name === "general"
@@ -74,9 +76,11 @@ export function SwarmChannelsPanel({
               return (
                 <div
                   key={msgItem.id}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border/40 bg-muted/25 px-3 py-1.5 text-2xs text-muted-foreground"
+                  className="flex min-w-0 items-start justify-between gap-2 rounded-md border border-border/40 bg-muted/25 px-3 py-1.5 text-2xs text-muted-foreground"
                 >
-                  <span className="whitespace-pre-wrap">{msgItem.body}</span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">
+                    {msgItem.body}
+                  </span>
                   <span className="shrink-0">
                     {new Date(msgItem.createdAt).toLocaleTimeString([], {
                       hour: "2-digit",
@@ -90,25 +94,27 @@ export function SwarmChannelsPanel({
             return (
               <div
                 key={msgItem.id}
-                className="rounded-lg border border-border/50 bg-card/40 px-3 py-2 text-xs"
+                className="min-w-0 rounded-lg border border-border/50 bg-card/40 px-3 py-2 text-xs"
               >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-medium text-foreground">{msgItem.authorLabel}</span>
+                <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate font-medium text-foreground">
+                      {msgItem.authorLabel}
+                    </span>
                     {isUser ? (
-                      <Badge variant="outline" size="sm">
+                      <Badge variant="outline" size="sm" className="shrink-0">
                         {gt("You")}
                       </Badge>
                     ) : null}
                   </div>
-                  <span className="text-2xs text-muted-foreground">
+                  <span className="shrink-0 text-2xs text-muted-foreground">
                     {new Date(msgItem.createdAt).toLocaleTimeString([], {
                       hour: "2-digit",
                       minute: "2-digit",
                     })}
                   </span>
                 </div>
-                <p className="whitespace-pre-wrap leading-relaxed text-foreground/90">
+                <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed text-foreground/90">
                   {msgItem.body}
                 </p>
               </div>

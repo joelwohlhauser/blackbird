@@ -1,3 +1,4 @@
+import "~/index.css";
 import {
   IsoDateTime,
   ProjectId,
@@ -298,4 +299,152 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     .first()
     .click();
   expect(onOpenChat).toHaveBeenCalledWith(ThreadId.make("child-thread-1"));
+});
+
+it("wraps long unbroken text without horizontal overflow across swarm tab panels", async () => {
+  const base = makeFixtureSnapshot();
+  const titleToken = `LongTaskTitle_${"a".repeat(90)}`;
+  const descriptionToken = `https://example.invalid/api/auth/google?mode=connect&connect_token=${"tok".repeat(24)}&code_challenge=${"chal".repeat(22)}&desktop_state=${"state".repeat(20)}`;
+  const branchToken = `swarm/very-long-unbroken-branch-name-${"x".repeat(70)}`;
+  const assigneeTitle = `LongUnbrokenWorkerThreadTitle_${"w".repeat(80)}`;
+  const commentToken = `CommentPayload_${"c".repeat(120)}_https://example.invalid/callback?code=${"z".repeat(60)}`;
+  const briefToken = `BriefUrl_${"b".repeat(40)}_https://example.invalid/spec?artifact=${"spec".repeat(30)}`;
+  const sysToken = `SystemNotice_${"s".repeat(120)}`;
+  const msgToken = `ChannelMessage_${"m".repeat(120)}_https://example.invalid/route/${"seg".repeat(25)}`;
+
+  const existingTask = base.tasks[0]!;
+  const existingChildChat = base.chats[1]!;
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: {
+      ...base.swarm,
+      brief: `Align all services around ${briefToken}`,
+    },
+    tasks: [
+      {
+        ...existingTask,
+        title: titleToken,
+        description: `Endpoint: ${descriptionToken}\nRepeated long description lines to verify vertical containment inside the detail card.`,
+        branchName: branchToken,
+      },
+    ],
+    comments: [
+      {
+        id: "comment-long-1",
+        swarmId: base.swarm.id,
+        taskId: existingTask.id,
+        authorThreadId: existingChildChat.threadId,
+        authorLabel: `Author_${"u".repeat(50)}`,
+        body: `Verified failure against ${commentToken}`,
+        createdAt: base.swarm.updatedAt,
+      },
+    ],
+    messages: [
+      {
+        ...base.messages[0]!,
+        body: sysToken,
+      },
+      {
+        id: "msg-user-long-1",
+        swarmId: base.swarm.id,
+        channelId: "ch-general",
+        parentMessageId: null,
+        authorThreadId: null,
+        authorLabel: `Coordinator_${"k".repeat(40)}`,
+        body: msgToken,
+        notify: false,
+        createdAt: base.swarm.updatedAt,
+      },
+    ],
+    chats: [
+      base.chats[0]!,
+      {
+        ...existingChildChat,
+        title: assigneeTitle,
+        branch: branchToken,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <div style={{ width: 760, height: 520 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>,
+  );
+
+  const main = screen.container.querySelector("main");
+  if (!main) throw new Error("Expected SwarmTabView <main> container");
+
+  // 1. Tasks panel (list, detail description, assignee button, comment)
+  await expect.element(page.getByText(/connect_token=toktok/)).toBeVisible();
+  const descriptionEl = page.getByText(/connect_token=toktok/).element() as HTMLElement;
+  const commentEl = page.getByText(/CommentPayload_/).element() as HTMLElement;
+  const detailCard = descriptionEl.closest("div.rounded-lg") as HTMLElement | null;
+  const detailScrollBody = descriptionEl.closest("div.overflow-y-auto") as HTMLElement | null;
+  const assigneeButton = detailScrollBody?.querySelector("button") as HTMLElement | null;
+  if (!detailCard || !detailScrollBody || !assigneeButton) {
+    throw new Error("Expected task detail card elements");
+  }
+  expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  expect(detailCard.scrollWidth).toBeLessThanOrEqual(detailCard.clientWidth);
+  expect(detailScrollBody.scrollWidth).toBeLessThanOrEqual(detailScrollBody.clientWidth);
+  expect(descriptionEl.getBoundingClientRect().right).toBeLessThanOrEqual(
+    detailCard.getBoundingClientRect().right + 1,
+  );
+  expect(commentEl.getBoundingClientRect().right).toBeLessThanOrEqual(
+    detailCard.getBoundingClientRect().right + 1,
+  );
+  expect(assigneeButton.getBoundingClientRect().right).toBeLessThanOrEqual(
+    detailCard.getBoundingClientRect().right + 1,
+  );
+
+  // 2. Brief panel
+  await page.getByRole("button", { name: "Brief" }).click();
+  await expect.element(page.getByText(/BriefUrl_/)).toBeVisible();
+  const briefEl = page.getByText(/BriefUrl_/).element() as HTMLElement;
+  expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  expect(briefEl.scrollWidth).toBeLessThanOrEqual(briefEl.clientWidth);
+  expect(briefEl.getBoundingClientRect().right).toBeLessThanOrEqual(
+    main.getBoundingClientRect().right + 1,
+  );
+
+  // 3. #general channel panel (system message + normal message)
+  await page.getByRole("button", { name: /^general/ }).click();
+  await expect.element(page.getByText(sysToken)).toBeVisible();
+  await expect.element(page.getByText(msgToken)).toBeVisible();
+  const sysEl = page.getByText(sysToken).element() as HTMLElement;
+  const msgEl = page.getByText(msgToken).element() as HTMLElement;
+  const msgCard = msgEl.closest("div.rounded-lg") as HTMLElement | null;
+  if (!msgCard) throw new Error("Expected channel message card");
+  expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  expect(msgCard.scrollWidth).toBeLessThanOrEqual(msgCard.clientWidth);
+  expect(sysEl.getBoundingClientRect().right).toBeLessThanOrEqual(
+    main.getBoundingClientRect().right + 1,
+  );
+  expect(msgEl.getBoundingClientRect().right).toBeLessThanOrEqual(
+    main.getBoundingClientRect().right + 1,
+  );
+
+  // 4. Chats panel
+  await page.getByRole("button", { name: /^CHATS/ }).click();
+  await expect.element(page.getByRole("heading", { name: "Swarm Chats" })).toBeVisible();
+  const chatButton = Array.from(main.querySelectorAll("button")).find((btn) =>
+    btn.textContent?.includes(assigneeTitle),
+  ) as HTMLElement | undefined;
+  if (!chatButton) throw new Error("Expected chat button");
+  expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  expect(chatButton.getBoundingClientRect().right).toBeLessThanOrEqual(
+    main.getBoundingClientRect().right + 1,
+  );
 });

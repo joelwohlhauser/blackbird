@@ -112,9 +112,9 @@ export function SwarmQuotaPanel({
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+        <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-foreground">{gt("Provider Weekly Quotas")}</h3>
           <p className="text-xs text-muted-foreground">
             {gt(
@@ -124,7 +124,7 @@ export function SwarmQuotaPanel({
         </div>
         <label
           data-slot="label"
-          className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground hover:text-foreground"
+          className="flex shrink-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground hover:text-foreground"
         >
           <Switch
             checked={limits.autoResumeOnReset}
@@ -151,21 +151,23 @@ export function SwarmQuotaPanel({
           {gt("No enabled providers configured on this environment.")}
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
           {sortedQuotas.map((quota) => {
             const badge = stateBadge(quota.state, gt);
             const weekly = quota.weeklyUsedPercent;
             return (
               <div
                 key={quota.providerInstanceId}
-                className="flex flex-col justify-between gap-3 rounded-lg border border-border/70 bg-card/50 p-3.5"
+                className="flex min-w-0 flex-col justify-between gap-3 rounded-lg border border-border/70 bg-card/50 p-3.5"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-foreground">{quota.label}</span>
-                        <Badge variant={badge.variant} size="sm">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium wrap-anywhere text-foreground">
+                          {quota.label}
+                        </span>
+                        <Badge variant={badge.variant} size="sm" className="shrink-0">
                           {badge.label}
                         </Badge>
                       </div>

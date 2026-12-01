@@ -145,13 +145,13 @@ export function SwarmTabViewContent({
   };
 
   return (
-    <div className="flex h-full min-h-0 border-t border-border/60 bg-background text-foreground">
+    <div className="flex h-full min-h-0 min-w-0 overflow-hidden border-t border-border/60 bg-background text-foreground">
       {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS */}
       <aside
         aria-label={gt("Swarm navigation")}
         className="flex w-56 shrink-0 flex-col border-r border-border/60 bg-card/20 text-xs"
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden p-3">
           <section data-swarm-rail-section="RESOURCES" className="space-y-1">
             <div className="px-2 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
               {gt("RESOURCES")}
@@ -301,7 +301,7 @@ export function SwarmTabViewContent({
                       : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   }`}
                 >
-                  <span className="flex w-full items-center gap-1.5">
+                  <span className="flex w-full min-w-0 items-center gap-1.5">
                     <HashIcon className="size-3.5 shrink-0" />
                     <span className="truncate font-medium">{channel.name}</span>
                   </span>
@@ -400,7 +400,7 @@ export function SwarmTabViewContent({
         </div>
       </aside>
 
-      <main className="min-h-0 flex-1 overflow-y-auto p-4">
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
         {section.kind === "quota" ? (
           <SwarmQuotaPanel
             quotas={quotas}

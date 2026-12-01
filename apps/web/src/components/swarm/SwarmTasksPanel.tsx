@@ -121,7 +121,7 @@ export function SwarmTasksPanel({
   };
 
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
           {(["all", ...TASK_STATUSES] as const).map((status) => (
@@ -189,8 +189,8 @@ export function SwarmTasksPanel({
         </form>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <div className="space-y-1.5 overflow-y-auto pr-1">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
           {visibleTasks.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
               {gt("No tasks match this filter.")}
@@ -206,30 +206,34 @@ export function SwarmTasksPanel({
                   key={task.id}
                   type="button"
                   onClick={() => setSelectedTaskId(task.id)}
-                  className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                  className={`flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                     isSelected
                       ? "border-primary/60 bg-accent/50"
                       : "border-border/60 bg-card/40 hover:border-border hover:bg-accent/40"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="font-mono text-2xs text-muted-foreground">{task.key}</span>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                        {task.key}
+                      </span>
                       <span className="truncate text-xs font-medium text-foreground">
                         {task.title}
                       </span>
                     </div>
-                    <Badge variant={statusVariant(task.status)} size="sm">
+                    <Badge variant={statusVariant(task.status)} size="sm" className="shrink-0">
                       {task.status.replace("_", " ")}
                     </Badge>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
                     <span>{task.priority}</span>
-                    {assignee ? <span>· {assignee.title}</span> : null}
+                    {assignee ? (
+                      <span className="min-w-0 max-w-full truncate">· {assignee.title}</span>
+                    ) : null}
                     {task.branchName ? (
-                      <span className="inline-flex items-center gap-1">
-                        <GitBranchIcon className="size-3" />
-                        {task.branchName}
+                      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                        <GitBranchIcon className="size-3 shrink-0" />
+                        <span className="truncate">{task.branchName}</span>
                       </span>
                     ) : null}
                   </div>
@@ -239,115 +243,128 @@ export function SwarmTasksPanel({
           )}
         </div>
 
-        <div className="flex min-h-0 flex-col rounded-lg border border-border/70 bg-card/40 p-3">
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-card/40 p-3">
           {selectedTask ? (
             <>
-              <div className="space-y-2 border-b border-border/50 pb-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {selectedTask.key}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Select
-                      value={selectedTask.status}
-                      onValueChange={(value) => {
-                        if (value) {
-                          void onUpdateTask({
-                            taskId: selectedTask.id,
-                            status: value as BoardTaskStatus,
-                          });
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="sm" className="w-32">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {TASK_STATUSES.map((s) => (
-                          <SelectItem key={s} value={s}>
-                            {s.replace("_", " ")}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                    <Select
-                      value={selectedTask.priority}
-                      onValueChange={(value) => {
-                        if (value) {
-                          void onUpdateTask({
-                            taskId: selectedTask.id,
-                            priority: value as BoardTaskPriority,
-                          });
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="sm" className="w-24">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {TASK_PRIORITIES.map((p) => (
-                          <SelectItem key={p} value={p}>
-                            {p}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                </div>
-                <h4 className="text-sm font-medium text-foreground">{selectedTask.title}</h4>
-                {selectedTask.description ? (
-                  <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                    {selectedTask.description}
-                  </p>
-                ) : null}
-                <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-                  {selectedTask.assigneeThreadId ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => onOpenChat(selectedTask.assigneeThreadId!)}
-                    >
-                      {chatByThreadId.get(selectedTask.assigneeThreadId)?.title ??
-                        selectedTask.assigneeThreadId}
-                    </Button>
-                  ) : (
-                    <span>{gt("Unassigned")}</span>
-                  )}
-                  {selectedTask.leaseExpiresAt ? (
-                    <span>
-                      {gt("Lease until {time}", {
-                        time: new Date(selectedTask.leaseExpiresAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        }),
-                      })}
-                    </span>
-                  ) : null}
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2.5">
+                <span className="font-mono text-xs text-muted-foreground">{selectedTask.key}</span>
+                <div className="flex items-center gap-1.5">
+                  <Select
+                    value={selectedTask.status}
+                    onValueChange={(value) => {
+                      if (value) {
+                        void onUpdateTask({
+                          taskId: selectedTask.id,
+                          status: value as BoardTaskStatus,
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="w-32">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {TASK_STATUSES.map((s) => (
+                        <SelectItem key={s} value={s}>
+                          {s.replace("_", " ")}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  <Select
+                    value={selectedTask.priority}
+                    onValueChange={(value) => {
+                      if (value) {
+                        void onUpdateTask({
+                          taskId: selectedTask.id,
+                          priority: value as BoardTaskPriority,
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="w-24">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {TASK_PRIORITIES.map((p) => (
+                        <SelectItem key={p} value={p}>
+                          {p}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 </div>
               </div>
 
-              <div className="my-2.5 min-h-0 flex-1 space-y-2 overflow-y-auto">
-                {selectedComments.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{gt("No comments yet.")}</p>
-                ) : (
-                  selectedComments.map((comment) => (
-                    <div key={comment.id} className="rounded-md bg-muted/30 p-2 text-xs">
-                      <div className="mb-0.5 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
-                        <span className="font-medium text-foreground">{comment.authorLabel}</span>
-                        <span>
-                          {new Date(comment.createdAt).toLocaleTimeString([], {
+              <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5">
+                <div className="space-y-2 border-b border-border/50 pb-3">
+                  <h4 className="text-sm font-medium wrap-anywhere text-foreground">
+                    {selectedTask.title}
+                  </h4>
+                  {selectedTask.description ? (
+                    <p className="whitespace-pre-wrap wrap-anywhere text-xs text-muted-foreground">
+                      {selectedTask.description}
+                    </p>
+                  ) : null}
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                    {selectedTask.assigneeThreadId ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        className="min-w-0 max-w-full"
+                        onClick={() => onOpenChat(selectedTask.assigneeThreadId!)}
+                      >
+                        <span className="truncate">
+                          {chatByThreadId.get(selectedTask.assigneeThreadId)?.title ??
+                            selectedTask.assigneeThreadId}
+                        </span>
+                      </Button>
+                    ) : (
+                      <span>{gt("Unassigned")}</span>
+                    )}
+                    {selectedTask.leaseExpiresAt ? (
+                      <span>
+                        {gt("Lease until {time}", {
+                          time: new Date(selectedTask.leaseExpiresAt).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
-                          })}
-                        </span>
+                          }),
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {selectedComments.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{gt("No comments yet.")}</p>
+                  ) : (
+                    selectedComments.map((comment) => (
+                      <div key={comment.id} className="min-w-0 rounded-md bg-muted/30 p-2 text-xs">
+                        <div className="mb-0.5 flex min-w-0 items-center justify-between gap-2 text-2xs text-muted-foreground">
+                          <span className="truncate font-medium text-foreground">
+                            {comment.authorLabel}
+                          </span>
+                          <span className="shrink-0">
+                            {new Date(comment.createdAt).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap wrap-anywhere text-foreground/90">
+                          {comment.body}
+                        </p>
                       </div>
-                      <p className="whitespace-pre-wrap text-foreground/90">{comment.body}</p>
-                    </div>
-                  ))
-                )}
+                    ))
+                  )}
+                </div>
               </div>
 
-              <form onSubmit={(e) => void handleComment(e)} className="flex gap-2">
+              <form
+                onSubmit={(e) => void handleComment(e)}
+                className="flex shrink-0 gap-2 border-t border-border/50 pt-2"
+              >
                 <Input
                   size="sm"
                   className="flex-1"

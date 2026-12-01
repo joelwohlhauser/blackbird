@@ -42,9 +42,9 @@ export function SwarmBriefPanel({
   };
 
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
       <div className="flex items-start justify-between gap-3 border-b border-border/50 pb-2">
-        <div className="space-y-0.5">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
             <FileTextIcon className="size-4 text-muted-foreground" />
             <span>{gt("Brief")}</span>
@@ -56,7 +56,13 @@ export function SwarmBriefPanel({
           </p>
         </div>
         {!editing ? (
-          <Button type="button" size="xs" variant="outline" onClick={openEditor}>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="shrink-0"
+            onClick={openEditor}
+          >
             <PencilIcon className="size-3" />
             {brief.trim() ? gt("Edit") : gt("Add brief")}
           </Button>
@@ -103,7 +109,7 @@ export function SwarmBriefPanel({
           </div>
         </form>
       ) : brief.trim() ? (
-        <div className="rounded-lg border border-border/50 bg-card/40 p-3 text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">
+        <div className="min-w-0 overflow-y-auto rounded-lg border border-border/50 bg-card/40 p-3 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground/90">
           {brief}
         </div>
       ) : (

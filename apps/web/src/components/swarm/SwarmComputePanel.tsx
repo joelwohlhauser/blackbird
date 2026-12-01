@@ -32,11 +32,11 @@ export function SwarmComputePanel({
   const usedMemBytes = Math.max(0, compute.totalMemoryBytes - compute.availableMemoryBytes);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+        <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-foreground">{gt("Host Compute Resources")}</h3>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs wrap-anywhere text-muted-foreground">
             {compute.linuxCgroupActive && compute.sliceName
               ? gt("Enforced by Linux systemd user slice ({slice}) and spawn admission gates.", {
                   slice: compute.sliceName,
@@ -44,14 +44,18 @@ export function SwarmComputePanel({
               : gt("Enforced via host resource spawn admission gates on this environment.")}
           </p>
         </div>
-        <Badge variant={compute.linuxCgroupActive ? "success" : "outline"} size="sm">
+        <Badge
+          variant={compute.linuxCgroupActive ? "success" : "outline"}
+          size="sm"
+          className="shrink-0"
+        >
           <ServerIcon className="mr-1 size-3" />
           {compute.linuxCgroupActive ? gt("cgroup slice active") : gt("Admission gated")}
         </Badge>
       </div>
 
-      <div className="grid gap-3 md:grid-cols-2">
-        <div className="space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
+        <div className="min-w-0 space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
               <CpuIcon className="size-4 text-info" />
@@ -103,7 +107,7 @@ export function SwarmComputePanel({
           </label>
         </div>
 
-        <div className="space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
+        <div className="min-w-0 space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
               <MemoryStickIcon className="size-4 text-success" />

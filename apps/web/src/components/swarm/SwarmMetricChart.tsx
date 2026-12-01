@@ -77,7 +77,7 @@ export function SwarmMetricChart({
       : "";
 
   return (
-    <div className="rounded-lg border border-border/70 bg-card/50 p-3.5">
+    <div className="min-w-0 overflow-hidden rounded-lg border border-border/70 bg-card/50 p-3.5">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 className="text-xs font-medium text-foreground">{title}</h4>
