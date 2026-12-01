@@ -20,7 +20,6 @@ import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
-import { swarmEnvironment } from "./swarm";
 import { environmentPresentations } from "./presentation";
 
 export const threadFamilies = createThreadFamilyAtoms(
@@ -46,7 +45,6 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
-  runningSwarmThreadIdsAtom: swarmEnvironment.runningRootThreadIds,
 });
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,

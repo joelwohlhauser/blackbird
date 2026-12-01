@@ -3,10 +3,7 @@ import {
   ProjectId,
   RunId,
   RuntimeRequestId,
-  SWARM_ROOT_TAG,
-  SWARM_RUNNING_TAG,
   ThreadId,
-  hasRunningSwarmTag,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -30,14 +27,7 @@ const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
-function makeHarness(
-  environmentIds: ReadonlyArray<EnvironmentId> = [environmentId],
-  options: {
-    readonly runningSwarmThreadIdsAtom?: (
-      environmentId: EnvironmentId,
-    ) => Atom.Atom<ReadonlySet<ThreadId>>;
-  } = {},
-) {
+function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentConnectionPhase>("connected"),
   );
@@ -72,9 +62,6 @@ function makeHarness(
       snapshotAtom,
       connectionPhaseAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
-      ...(options.runningSwarmThreadIdsAtom === undefined
-        ? {}
-        : { runningSwarmThreadIdsAtom: options.runningSwarmThreadIdsAtom }),
     }),
   };
 }
@@ -847,101 +834,5 @@ describe("resolveListedAncestorThreadRef", () => {
     expect(rowOf(task.id, environmentId, [parent, task])).toEqual(
       ref(remoteEnvironmentId, parent.id),
     );
-  });
-});
-
-describe("running swarm fallback tag overlay", () => {
-  it("overlays swarm:running for untagged non-archived swarm roots, skips unneeded reads, and keeps identity", () => {
-    const runningIdsInput = Atom.make<ReadonlySet<ThreadId>>(new Set<ThreadId>());
-    let fallbackReads = 0;
-    const runningIdsAtom = Atom.family((_id: EnvironmentId) =>
-      Atom.make((get) => {
-        fallbackReads += 1;
-        return get(runningIdsInput);
-      }),
-    );
-
-    const { registry, threads, snapshotAtom } = makeHarness([environmentId], {
-      runningSwarmThreadIdsAtom: runningIdsAtom,
-    });
-
-    const normalThread = {
-      ...v2ThreadShell,
-      id: ThreadId.make("normal-thread"),
-      status: "completed" as const,
-      tags: [] as ReadonlyArray<string>,
-    };
-    const serverTaggedRoot = {
-      ...v2ThreadShell,
-      id: ThreadId.make("server-tagged-root"),
-      status: "completed" as const,
-      tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG],
-    };
-    const archivedUntaggedRoot = {
-      ...v2ThreadShell,
-      id: ThreadId.make("archived-untagged-root"),
-      status: "completed" as const,
-      archivedAt: v2Now,
-      tags: [SWARM_ROOT_TAG],
-    };
-    const untaggedRoot = {
-      ...v2ThreadShell,
-      id: ThreadId.make("untagged-root"),
-      status: "completed" as const,
-      tags: [SWARM_ROOT_TAG],
-    };
-
-    const disposeList = registry.mount(threads.threadShellsAtom);
-
-    // Zero fallback reads when only non-swarm or already-tagged or archived swarm threads exist.
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [normalThread, serverTaggedRoot, archivedUntaggedRoot],
-    });
-    registry.get(threads.threadShellsAtom);
-    expect(fallbackReads).toBe(0);
-
-    // An untagged non-archived swarm root triggers the fallback lookup.
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [normalThread, serverTaggedRoot, archivedUntaggedRoot, untaggedRoot],
-    });
-    expect(
-      registry.get(threads.threadShellsAtom).find((t) => t.id === untaggedRoot.id)?.tags,
-    ).toEqual([SWARM_ROOT_TAG]);
-    expect(fallbackReads).toBe(1);
-
-    // Updating runningIds marks only the untagged non-archived swarm root as running.
-    registry.set(
-      runningIdsInput,
-      new Set([normalThread.id, archivedUntaggedRoot.id, untaggedRoot.id]),
-    );
-    const shellsAfterStart = registry.get(threads.threadShellsAtom);
-    const runningRootShell = shellsAfterStart.find((t) => t.id === untaggedRoot.id)!;
-    const archivedShell = shellsAfterStart.find((t) => t.id === archivedUntaggedRoot.id)!;
-    const normalShell = shellsAfterStart.find((t) => t.id === normalThread.id)!;
-    expect(hasRunningSwarmTag(runningRootShell.tags)).toBe(true);
-    expect(isThreadWorking(runningRootShell)).toBe(true);
-    expect(hasRunningSwarmTag(archivedShell.tags)).toBe(false);
-    expect(hasRunningSwarmTag(normalShell.tags)).toBe(false);
-
-    // Re-emitting a new Set with the same running ID preserves shell object identity.
-    registry.set(
-      runningIdsInput,
-      new Set([normalThread.id, archivedUntaggedRoot.id, untaggedRoot.id]),
-    );
-    const shellsSameIds = registry.get(threads.threadShellsAtom);
-    expect(shellsSameIds.find((t) => t.id === untaggedRoot.id)).toBe(runningRootShell);
-
-    // Removing the id clears the overlaid tag cleanly.
-    registry.set(runningIdsInput, new Set<ThreadId>());
-    const stoppedShell = registry
-      .get(threads.threadShellsAtom)
-      .find((t) => t.id === untaggedRoot.id)!;
-    expect(hasRunningSwarmTag(stoppedShell.tags)).toBe(false);
-    expect(isThreadWorking(stoppedShell)).toBe(false);
-
-    disposeList();
-    registry.dispose();
   });
 });
