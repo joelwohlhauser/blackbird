@@ -301,13 +301,13 @@ pnpm dev
 
 The web client is suitable for everyday UI development and browser testing. See [Development](docs/operations/00_development.md) for setup, isolated data, and desktop builds. Use focused tests and typechecks for the code being changed; `AGENTS.md` contains the repository's detailed safety and verification rules.
 
-Every push to `main` runs the **Blackbird release** GitHub Actions workflow. It builds macOS Apple Silicon installers, signs them with the same persistent certificate, checks that the packaged app opens an existing conversation, and publishes the DMG, update ZIP, checksums, and update metadata as one GitHub release. Versions are `0.3.<workflow run number>`. The workflow can also be started manually from GitHub's Actions tab. Failed builds never replace the latest release.
+Every push to `main` runs the **Blackbird release** GitHub Actions workflow. It builds macOS Apple Silicon installers and self-contained server archives (`linux-x64`, `linux-arm64`, and `darwin-arm64`), signs the macOS app with the same persistent certificate, verifies the extracted app and server archives, and publishes the DMG, update ZIP, server archives, unified checksums, and update metadata as one GitHub release. Versions are `0.3.<workflow run number>`. The workflow can also be started manually from GitHub's Actions tab. Failed builds never replace the latest release.
 
 Install the DMG from [GitHub Releases](https://github.com/joelwohlhauser/blackbird/releases) once. Subsequent versions appear in the left sidebar. Download the update there, then choose **Restart to update** when ready. Blackbird does not restart automatically. Existing locally deployed installations need this one-time installation to gain the release feed and persistent signing identity.
 
 These builds use a self-signed certificate and are not notarized by Apple. macOS may require approval in **System Settings > Privacy & Security** on first installation. It may also ask for Keychain access after an update. Release downloads are public, and Blackbird checks GitHub for updates automatically.
 
-Signing setup and recovery are documented in [Desktop releases](docs/operations/blackbird-releases.md). The personal deployment script has been removed. Desktop releases do not deploy remote services; migration of existing remote services to GitHub releases is separate work. Keep remote versions in mind when testing new desktop features against an older server.
+Signing setup and recovery are documented in [Desktop releases](docs/operations/blackbird-releases.md). The personal deployment script has been removed. Remote hosts supervised by `blackbird-managed.service` self-update from the attached GitHub Release server archives via the sidebar Update action or `t3 update`; legacy manual `blackbird.service` setups require a one-time migration preserving `T3CODE_HOME` and `service.env` (see [Updating Blackbird](docs/user/updating.md#remote-environments)). Keep remote versions in mind when testing new desktop features against an older server.
 
 ## Git workflow
 

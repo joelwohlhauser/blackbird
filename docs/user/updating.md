@@ -1,6 +1,6 @@
 # Updating Blackbird
 
-Blackbird desktop releases come from [Blackbird's GitHub Releases](https://github.com/joelwohlhauser/blackbird/releases). The release workflow currently publishes one stable channel for macOS on Apple Silicon.
+Blackbird desktop and remote server releases come from [Blackbird's GitHub Releases](https://github.com/joelwohlhauser/blackbird/releases). The release workflow publishes one stable channel with macOS Apple Silicon desktop installers and self-contained server archives for `linux-x64`, `linux-arm64`, and `darwin-arm64`.
 
 ## Desktop updates
 
@@ -20,9 +20,11 @@ A restart interrupts running agent turns and terminal commands. Saved conversati
 
 ## Remote environments
 
-Desktop releases do not deploy or update existing remote services. Migration of those services to GitHub releases is still separate work. Keep their versions in mind when a feature works locally but not remotely. A client and server with incompatible orchestration protocols cannot connect until their versions are aligned.
+Remote hosts supervised by `blackbird-managed.service` (installed via `scripts/install.sh` and `t3 service install`) update from Blackbird's GitHub Releases directly from the sidebar Update action alongside the desktop app, or locally on the host with `t3 update`.
 
-Do not use an upstream `npx t3` or `t3 update` command to replace an existing Blackbird service. Keep its database, environment identity, configuration, and remote connection when upgrading it on its host. Do not start a second server against the same data directory.
+Legacy manual `blackbird.service` installations cannot self-update and require a one-time migration to `blackbird-managed.service`: copy any custom service environment variables (such as `T3CODE_PORT` or `T3CODE_HOST`) into `<T3CODE_HOME>/service.env`, stop and disable the legacy unit, run `scripts/install.sh` with `T3CODE_HOME` pointing at the existing Blackbird directory to preserve the database, identity, and Remote link, and run `t3 service install`.
+
+Do not use an upstream `npx t3` command against a Blackbird home, and do not start a second server against the same data directory. Keep client and remote versions aligned when a feature changes both surfaces.
 
 ## Providers
 

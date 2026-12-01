@@ -45,7 +45,7 @@ These customizations are intentional and must survive upstream merges:
 
 Local and remote settings are environment-scoped. Preserve user-chosen environment labels instead of replacing them with internal hostnames. New remote worktrees default to `~/repositories/.worktrees`; expand `~`, link `.env` files to the owning main checkout, and run setup scripts on the owning environment.
 
-Desktop releases do not update existing remote services. Remote service migration to GitHub releases is deferred. Desktop and mobile share each existing service through its Remote link. Do not use the generic `npx t3@…` update command or start a second SSH-managed backend against an existing database. When a feature works locally but not remotely, check environment version drift first.
+Blackbird releases publish self-contained server archives (`linux-x64`, `linux-arm64`, `darwin-arm64`) alongside the macOS desktop app on GitHub Releases, so remote hosts supervised by `blackbird-managed.service` self-update from the sidebar Update button or `t3 update`. Desktop and mobile share each existing service through its Remote link. Do not use an upstream `npx t3@…` command or start a second SSH-managed backend against an existing database. Legacy manual `blackbird.service` units require a one-time switch to `blackbird-managed.service` (keeping `T3CODE_HOME` and `service.env`) before they receive automated updates. When a feature works locally but not remotely, check environment version drift first.
 
 ## Keeping the fork current
 

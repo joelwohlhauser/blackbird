@@ -190,11 +190,29 @@ jobs:
           printf '%s\n' "$remote_monitors" | grep -Eq '^-rwx.+package/dist/resource-monitor/linux-arm64/t3-resource-monitor$'
           node scripts/smoke-desktop-app.ts --executable "$app/Contents/MacOS/Blackbird" --artifacts-dir "$RUNNER_TEMP/launch-check"
 
+      - name: Build and verify macOS arm64 server archive
+        run: |
+          set -euo pipefail
+          node scripts/update-release-package-versions.ts "$VERSION"
+          APP_VERSION="$VERSION" node apps/server/scripts/cli.ts build-exe --verbose
+          mkdir -p "$RUNNER_TEMP/cli-resource-monitor/darwin-arm64"
+          cp native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor \
+            "$RUNNER_TEMP/cli-resource-monitor/darwin-arm64/t3-resource-monitor"
+          chmod 0755 "$RUNNER_TEMP/cli-resource-monitor/darwin-arm64/t3-resource-monitor"
+          node scripts/build-cli-archive.ts \
+            --platform mac \
+            --arch arm64 \
+            --version "$VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts \
+            --archive "release-cli/t3-$VERSION-darwin-arm64.tar.gz" \
+            --expect-version "$VERSION"
+
       - name: Collect release assets
         run: |
           mkdir release-publish
-          cp release/*.dmg release/*.zip release/*.blockmap release/latest-mac.yml release-publish/
-          (cd release-publish && shasum -a 256 * > SHA256SUMS)
+          cp release/*.dmg release/*.zip release/*.blockmap release/latest-mac.yml "release-cli/t3-$VERSION-darwin-arm64.tar.gz" release-publish/
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -218,8 +236,88 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/blackbird-signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/signing.p12"
 
+  cli-linux:
+    needs: remote-resource-monitor
+    if: github.repository == 'joelwohlhauser/blackbird' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            resource_key: linux-x64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            resource_key: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      VERSION: 0.3.${{ github.run_number }}
+    steps:
+      - name: Checkout source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          authorization=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$authorization"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $authorization" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout --detach FETCH_HEAD
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: blackbird-remote-resource-monitor
+          path: ${{ runner.temp }}/remote-resource-monitor
+
+      - name: Install patchelf and libatomic1
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf libatomic1
+
+      - name: Check install script
+        if: matrix.arch == 'x64'
+        working-directory: scripts
+        run: vp test run --config ../vite.config.ts install.test.ts
+
+      - name: Build and verify Linux server archive
+        run: |
+          set -euo pipefail
+          node scripts/update-release-package-versions.ts "$VERSION"
+          APP_VERSION="$VERSION" vp run --filter t3 build
+          node scripts/apply-web-brand-assets.ts production apps/server/dist/client
+          APP_VERSION="$VERSION" node apps/server/scripts/cli.ts build-exe --verbose
+          mkdir -p "$RUNNER_TEMP/cli-resource-monitor/${{ matrix.resource_key }}"
+          cp "$RUNNER_TEMP/remote-resource-monitor/${{ matrix.resource_key }}/t3-resource-monitor" \
+            "$RUNNER_TEMP/cli-resource-monitor/${{ matrix.resource_key }}/t3-resource-monitor"
+          chmod 0755 "$RUNNER_TEMP/cli-resource-monitor/${{ matrix.resource_key }}/t3-resource-monitor"
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch "${{ matrix.arch }}" \
+            --version "$VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts \
+            --archive "release-cli/t3-$VERSION-linux-${{ matrix.arch }}.tar.gz" \
+            --expect-version "$VERSION"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: blackbird-cli-linux-${{ matrix.arch }}
+          path: release-cli/t3-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   publish:
-    needs: build
+    needs: [build, cli-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -235,10 +333,29 @@ jobs:
           name: blackbird-mac-arm64
           path: release
 
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: blackbird-cli-linux-x64
+          path: release
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: blackbird-cli-linux-arm64
+          path: release
+
       - name: Publish complete release
         run: |
           set -euo pipefail
           cd release
+          test -s "Blackbird-$VERSION-arm64.dmg"
+          test -s "Blackbird-$VERSION-arm64.zip"
+          test -s latest-mac.yml
+          test -s "t3-$VERSION-darwin-arm64.tar.gz"
+          test -s "t3-$VERSION-linux-x64.tar.gz"
+          test -s "t3-$VERSION-linux-arm64.tar.gz"
+          rm -f SHA256SUMS
+          LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
           sha256sum --check SHA256SUMS
           latest=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.draft == false) | .tag_name | select(test("^v0\\.3\\.[0-9]+$")) | split(".")[-1] | tonumber] | max // 0')
           if (( latest >= GITHUB_RUN_NUMBER )); then
@@ -295,7 +412,7 @@ jobs:
             printf "%s\n\n" "## What's changed"
             cat "$RUNNER_TEMP/changes"
             printf '\n## Full changelog\n\n[View changes](%s)\n\nBuilt from commit `%s`.\n' "$changelog" "$SOURCE_SHA"
-            printf '\n## Installation\n\nDownload the DMG for the first installation on macOS Apple Silicon. Existing release installations can download updates from the sidebar and restart when ready.\n\nThis build is self-signed and is not notarized by Apple. macOS may require approval in Privacy & Security on first installation and may ask for Keychain access after an update.\n'
+            printf '\n## Installation\n\nDownload the DMG for the first installation on macOS Apple Silicon. Existing release installations can download updates from the sidebar and restart when ready. Self-contained server archives (`linux-x64`, `linux-arm64`, `darwin-arm64`) are also attached for remote hosts managed by `blackbird-managed.service` (or installed with `scripts/install.sh`).\n\nThis build is self-signed and is not notarized by Apple. macOS may require approval in Privacy & Security on first installation and may ask for Keychain access after an update.\n'
           } > "$RUNNER_TEMP/release-notes"
           if gh release view "$tag" --json isDraft --jq .isDraft > "$RUNNER_TEMP/release-draft" 2>/dev/null; then
             test "$(cat "$RUNNER_TEMP/release-draft")" = true
