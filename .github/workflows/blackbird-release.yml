@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
@@ -249,10 +249,43 @@ jobs:
           if (( latest > 0 )); then
             previous="v0.3.$latest"
             gh api --paginate "repos/$GH_REPO/compare/$previous...$SOURCE_SHA?per_page=100" \
-              --jq '.commits[].commit.message | split("\n")[0] | "- " + .' > "$RUNNER_TEMP/changes"
-            if [[ ! -s "$RUNNER_TEMP/changes" ]]; then
-              printf '%s\n' '- Rebuilt the previous release with no source changes.' > "$RUNNER_TEMP/changes"
-            fi
+              --jq '.commits[].commit.message | split("\n")[0] | "- " + .' > "$RUNNER_TEMP/all-changes"
+            python3 - "$RUNNER_TEMP/all-changes" "$RUNNER_TEMP/changes" <<'PYTHON'
+          import pathlib, sys
+
+          MAX_COMMITS = 60
+          MAX_LINE_CHARS = 200
+          MAX_TOTAL_CHARS = 60_000
+
+          src = pathlib.Path(sys.argv[1])
+          dst = pathlib.Path(sys.argv[2])
+          raw_lines = [line.strip() for line in src.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+          if not raw_lines:
+              dst.write_text("- Rebuilt the previous release with no source changes.\n", encoding="utf-8")
+              sys.exit(0)
+
+          kept = []
+          total_chars = 0
+          for line in reversed(raw_lines):
+              if len(kept) >= MAX_COMMITS:
+                  break
+              if len(line) > MAX_LINE_CHARS:
+                  line = line[: MAX_LINE_CHARS - 3] + "..."
+              projected = total_chars + len(line) + 1
+              if kept and projected > MAX_TOTAL_CHARS:
+                  break
+              kept.append(line)
+              total_chars = projected
+
+          kept.reverse()
+          omitted = len(raw_lines) - len(kept)
+          output_lines = []
+          if omitted > 0:
+              noun = "commit" if omitted == 1 else "commits"
+              output_lines.append(f"- ...and {omitted} earlier {noun} (see the full changelog below).")
+          output_lines.extend(kept)
+          dst.write_text("\n".join(output_lines) + "\n", encoding="utf-8")
+          PYTHON
             changelog="https://github.com/$GH_REPO/compare/$previous...$tag"
           else
             printf '%s\n' '- Initial Blackbird release.' > "$RUNNER_TEMP/changes"

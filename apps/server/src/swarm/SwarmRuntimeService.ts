@@ -307,6 +307,20 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
   });
 
+  const ensureSwarmRunningTag = Effect.fn("SwarmRuntimeService.ensureSwarmRunningTag")(function* (
+    rootThreadId: ThreadId,
+    shouldBeRunning: boolean,
+  ) {
+    const rootShell = yield* threads
+      .getThreadShell(rootThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (rootShell === null) return;
+    const hasTag = rootShell.tags?.includes(SWARM_RUNNING_TAG) === true;
+    if (hasTag !== shouldBeRunning) {
+      yield* setSwarmRunningTag(rootThreadId, shouldBeRunning);
+    }
+  });
+
   const haltSwarmThreads = Effect.fn("SwarmRuntimeService.haltSwarmThreads")(function* (
     swarm: SwarmRecord,
     reason: string,
@@ -957,6 +971,7 @@ const make = Effect.gen(function* () {
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
 
     for (const swarm of runningSwarms) {
+      yield* ensureSwarmRunningTag(swarm.rootThreadId, true).pipe(Effect.ignore);
       if (swarm.nextHeartbeatAt && swarm.nextHeartbeatAt > nowIso) {
         continue;
       }
@@ -989,16 +1004,7 @@ const make = Effect.gen(function* () {
     function* () {
       const allSwarms = yield* boardStore.listSwarms({ includeEnded: true });
       for (const swarm of allSwarms) {
-        const shouldBeRunning = swarm.status === "running";
-        const rootShell = yield* threads
-          .getThreadShell(swarm.rootThreadId)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (rootShell !== null) {
-          const hasTag = rootShell.tags?.includes(SWARM_RUNNING_TAG) === true;
-          if (hasTag !== shouldBeRunning) {
-            yield* setSwarmRunningTag(swarm.rootThreadId, shouldBeRunning);
-          }
-        }
+        yield* ensureSwarmRunningTag(swarm.rootThreadId, swarm.status === "running");
         if (swarm.status !== "completed" && swarm.status !== "stopped") {
           const shells = yield* listSwarmShells(swarm);
           for (const shell of shells) {
@@ -1141,7 +1147,13 @@ const make = Effect.gen(function* () {
     removeWorktrees,
     heartbeatTickNow: runHeartbeatTick,
     start: Effect.fn("SwarmRuntimeService.start")(function* () {
-      yield* rehydrateActiveSwarms().pipe(Effect.ignore);
+      yield* forkParked(
+        rehydrateActiveSwarms().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to rehydrate active swarms", { cause }),
+          ),
+        ),
+      );
       yield* forkParked(
         Effect.schedule(
           runHeartbeatTick().pipe(Effect.ignore),

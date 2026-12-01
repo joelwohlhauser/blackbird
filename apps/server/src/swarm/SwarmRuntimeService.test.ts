@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -55,6 +56,9 @@ function makeRuntimeHarness() {
   const tagsDispatchedRef = Ref.makeUnsafe<Array<string>>([]);
   const tagEventsRef = Ref.makeUnsafe<
     Array<{ readonly threadId: ThreadId; readonly tag: string; readonly tagged: boolean }>
+  >([]);
+  const tagWaitersRef = Ref.makeUnsafe<
+    Array<{ readonly targetCount: number; readonly ready: Deferred.Deferred<void> }>
   >([]);
   const registeredSwarmThreadsRef = Ref.makeUnsafe<Array<string>>([]);
   const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
@@ -276,6 +280,13 @@ function makeRuntimeHarness() {
                   } as unknown as OrchestrationV2ThreadShell,
                 ];
               });
+              const events = yield* Ref.get(tagEventsRef);
+              const waiters = yield* Ref.get(tagWaitersRef);
+              for (const waiter of waiters) {
+                if (events.length >= waiter.targetCount) {
+                  yield* Deferred.succeed(waiter.ready, undefined);
+                }
+              }
             }
             return { sequence: 1 } as never;
           }),
@@ -304,6 +315,17 @@ function makeRuntimeHarness() {
     ),
   );
 
+  const waitForTagEvents = (targetCount: number) =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      yield* Ref.update(tagWaitersRef, (arr) => [...arr, { targetCount, ready }]);
+      const current = yield* Ref.get(tagEventsRef);
+      if (current.length >= targetCount) {
+        yield* Deferred.succeed(ready, undefined);
+      }
+      yield* Deferred.await(ready);
+    });
+
   return {
     layer,
     rootThreadId,
@@ -312,6 +334,7 @@ function makeRuntimeHarness() {
     sendsRef,
     tagsDispatchedRef,
     tagEventsRef,
+    waitForTagEvents,
     shellsRef,
     registeredSwarmThreadsRef,
     removedWorktreesRef,
@@ -666,8 +689,32 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
       } as unknown as OrchestrationV2ThreadShell,
     ]);
 
+    const tagCountBeforeStart = (yield* Ref.get(h.tagEventsRef)).length;
+    const activation = yield* Deferred.make<void>();
     yield* Effect.scoped(
-      runtime.start().pipe(Effect.provideService(ServerActivation, Effect.never)),
+      Effect.gen(function* () {
+        yield* runtime
+          .start()
+          .pipe(Effect.provideService(ServerActivation, Deferred.await(activation)));
+
+        // Rehydration stays parked until ServerActivation resolves.
+        yield* Effect.yieldNow;
+        assert.equal((yield* Ref.get(h.tagEventsRef)).length, tagCountBeforeStart);
+        const shellsWhileParked = yield* Ref.get(h.shellsRef);
+        assert.isFalse(
+          (shellsWhileParked.find((t) => t.id === h.rootThreadId)?.tags ?? []).includes(
+            SWARM_RUNNING_TAG,
+          ),
+        );
+        assert.isTrue(
+          (shellsWhileParked.find((t) => t.id === stoppedRootId)?.tags ?? []).includes(
+            SWARM_RUNNING_TAG,
+          ),
+        );
+
+        yield* Deferred.succeed(activation, undefined);
+        yield* h.waitForTagEvents(tagCountBeforeStart + 2);
+      }),
     );
 
     const shellsAfterStart = yield* Ref.get(h.shellsRef);
@@ -675,5 +722,22 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
     const stoppedRootTags = shellsAfterStart.find((t) => t.id === stoppedRootId)?.tags ?? [];
     assert.isTrue(activeRootTags.includes(SWARM_RUNNING_TAG));
     assert.isFalse(stoppedRootTags.includes(SWARM_RUNNING_TAG));
+
+    // Heartbeat ticks self-heal a missing SWARM_RUNNING_TAG even before nextHeartbeatAt is due.
+    const sendsBeforeTick = (yield* Ref.get(h.sendsRef)).length;
+    yield* Ref.update(h.shellsRef, (list) =>
+      list.map((t) =>
+        t.id === h.rootThreadId
+          ? ({
+              ...t,
+              tags: (t.tags ?? []).filter((tag) => tag !== SWARM_RUNNING_TAG),
+            } as OrchestrationV2ThreadShell)
+          : t,
+      ),
+    );
+    assert.isFalse(yield* hasRunningOnRoot);
+    yield* runtime.heartbeatTickNow();
+    assert.isTrue(yield* hasRunningOnRoot);
+    assert.equal((yield* Ref.get(h.sendsRef)).length, sendsBeforeTick);
   }).pipe(Effect.provide(h.layer));
 });
