@@ -9,9 +9,12 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  hasRunningSwarmTag,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
   OrchestrationV2ThreadShell,
+  SWARM_ROOT_TAG,
+  SWARM_RUNNING_TAG,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
@@ -276,7 +279,26 @@ export function createEnvironmentThreadShellAtoms(input: {
   readonly hiddenThreadTagsAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<string> | null>;
+  /** Running swarm root thread IDs per environment, fallback for older servers without `swarm:running`. */
+  readonly runningSwarmThreadIdsAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<ReadonlySet<ThreadId>>;
 }) {
+  const runningSwarmTaggedShells = new WeakMap<
+    OrchestrationV2ThreadShell,
+    OrchestrationV2ThreadShell
+  >();
+  const withRunningSwarmTag = (thread: OrchestrationV2ThreadShell): OrchestrationV2ThreadShell => {
+    let tagged = runningSwarmTaggedShells.get(thread);
+    if (tagged === undefined) {
+      tagged = {
+        ...thread,
+        tags: [...(thread.tags ?? []), SWARM_RUNNING_TAG],
+      };
+      runningSwarmTaggedShells.set(thread, tagged);
+    }
+    return tagged;
+  };
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
   const scopedThreads = new WeakMap<
@@ -304,12 +326,44 @@ export function createEnvironmentThreadShellAtoms(input: {
     return value;
   };
 
-  const environmentThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make(
-      (get): ReadonlyArray<OrchestrationV2ThreadShell> =>
-        get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS,
-    ).pipe(Atom.withLabel(`environment-threads:${environmentId}`)),
-  );
+  const environmentThreadsAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous: ReadonlyArray<OrchestrationV2ThreadShell> = EMPTY_THREADS;
+    return Atom.make((get): ReadonlyArray<OrchestrationV2ThreadShell> => {
+      const threads = get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS;
+      if (input.runningSwarmThreadIdsAtom === undefined || threads.length === 0) {
+        previous = threads;
+        return threads;
+      }
+      const needsFallback = threads.some(
+        (thread) =>
+          thread.archivedAt === null &&
+          thread.tags?.includes(SWARM_ROOT_TAG) === true &&
+          !hasRunningSwarmTag(thread.tags),
+      );
+      if (!needsFallback) {
+        previous = threads;
+        return threads;
+      }
+      const runningIds = get(input.runningSwarmThreadIdsAtom(environmentId));
+      if (runningIds.size === 0) {
+        previous = threads;
+        return threads;
+      }
+      const next = threads.map((thread) =>
+        thread.archivedAt === null &&
+        thread.tags?.includes(SWARM_ROOT_TAG) === true &&
+        !hasRunningSwarmTag(thread.tags) &&
+        runningIds.has(thread.id)
+          ? withRunningSwarmTag(thread)
+          : thread,
+      );
+      if (arrayElementsEqual(previous, next)) {
+        return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`environment-threads:${environmentId}`));
+  });
 
   const environmentThreadIndexAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> => {
