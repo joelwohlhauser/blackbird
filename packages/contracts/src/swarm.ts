@@ -147,7 +147,7 @@ export const SwarmRecord = Schema.Struct({
   rootThreadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
-  brief: Schema.String,
+  brief: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   status: SwarmStatus,
   limits: SwarmLimits,
   heartbeatIntervalSec: SwarmHeartbeatIntervalSec,

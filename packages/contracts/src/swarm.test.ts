@@ -1,14 +1,20 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { IsoDateTime, ProjectId, ThreadId } from "./baseSchemas.ts";
 import {
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
   SwarmId,
+  SwarmRecord,
+  defaultSwarmLimitsFromDefaults,
   extractSwarmIdFromTags,
   hasRunningSwarmTag,
   isSwarmThreadTag,
   swarmTagForId,
 } from "./swarm.ts";
+
+const decodeSwarmRecord = Schema.decodeUnknownSync(SwarmRecord);
 
 describe("swarm thread tags", () => {
   it("extracts swarm ids while ignoring swarm:root and swarm:running", () => {
@@ -31,5 +37,31 @@ describe("swarm thread tags", () => {
     expect(
       hasRunningSwarmTag([SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId("swarm-123")]),
     ).toBe(true);
+  });
+
+  it("defaults omitted SwarmRecord.brief for older remote servers and preserves present brief", () => {
+    const baseRecord = {
+      id: SwarmId.make("swarm-123"),
+      rootThreadId: ThreadId.make("thread-123"),
+      projectId: ProjectId.make("project-123"),
+      title: "Remote swarm",
+      status: "running" as const,
+      limits: defaultSwarmLimitsFromDefaults(),
+      heartbeatIntervalSec: 180,
+      nextHeartbeatAt: null,
+      pausedProviders: {},
+      completionSummary: null,
+      createdAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+    };
+
+    const decodedLegacy = decodeSwarmRecord(baseRecord);
+    expect(decodedLegacy.brief).toBe("");
+
+    const decodedModern = decodeSwarmRecord({
+      ...baseRecord,
+      brief: "Keep the ship floating.",
+    });
+    expect(decodedModern.brief).toBe("Keep the ship floating.");
   });
 });
