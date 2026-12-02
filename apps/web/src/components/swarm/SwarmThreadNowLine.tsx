@@ -1,8 +1,8 @@
 import type { ScopedThreadRef, SwarmControlAction, SwarmSnapshot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
-import { CirclePauseIcon, TimerIcon } from "lucide-react";
-import { memo, useState } from "react";
+import { CheckCircle2Icon, CirclePauseIcon, CircleStopIcon, TimerIcon } from "lucide-react";
+import { memo, type ReactNode, useState } from "react";
 
 import { tickTextContent } from "~/lib/tickTextContent";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -58,10 +58,6 @@ export function SwarmThreadNowContent({
   const [pendingAction, setPendingAction] = useState<SwarmControlAction | null>(null);
   const { swarm, chats, tasks } = snapshot;
 
-  if (swarm.status === "completed" || swarm.status === "stopped") {
-    return null;
-  }
-
   const runningChats = chats.filter(
     (c) => !c.isOrchestrator && (c.status === "running" || c.status === "waiting"),
   ).length;
@@ -105,10 +101,25 @@ export function SwarmThreadNowContent({
       openTasks > 0
         ? gt("{count, plural, one {# task open} other {# tasks open}}", { count: openTasks })
         : null;
-    const description =
+    const baseDescription =
       chatsSummary && tasksSummary
         ? `${chatsSummary} · ${tasksSummary}`
         : (chatsSummary ?? tasksSummary ?? gt("Board quiet"));
+    const directEdits = snapshot.orchestratorDirectEditCount ?? 0;
+    const description: ReactNode =
+      directEdits >= 3 ? (
+        <>
+          {baseDescription}
+          {" · "}
+          <span className="text-warning-foreground">
+            {gt("{count, plural, one {# direct edit} other {# direct edits}}", {
+              count: directEdits,
+            })}
+          </span>
+        </>
+      ) : (
+        baseDescription
+      );
 
     item = {
       id: `swarm-now:${swarm.id}`,
@@ -246,6 +257,31 @@ export function SwarmThreadNowContent({
             onClick={() => void runAction("resume")}
           >
             {gt("Resume")}
+          </InlineButton>
+        </>
+      ),
+    };
+  } else if (swarm.status === "completed" || swarm.status === "stopped") {
+    item = {
+      id: `swarm-now:${swarm.id}`,
+      icon:
+        swarm.status === "completed" ? (
+          <CheckCircle2Icon className="text-muted-foreground" />
+        ) : (
+          <CircleStopIcon className="text-muted-foreground" />
+        ),
+      title: (
+        <span>{swarm.status === "completed" ? gt("Swarm completed") : gt("Swarm stopped")}</span>
+      ),
+      description: gt("Solo mode · heartbeats off"),
+      actions: (
+        <>
+          <InlineButton disabled={pendingAction !== null} onClick={() => void runAction("resume")}>
+            {gt("Resume")}
+          </InlineButton>
+          <span aria-hidden="true">·</span>
+          <InlineButton tone="muted" onClick={onOpenSwarmTab}>
+            {gt("Open Swarm")}
           </InlineButton>
         </>
       ),

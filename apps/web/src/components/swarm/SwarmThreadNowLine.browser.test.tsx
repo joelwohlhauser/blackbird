@@ -19,6 +19,7 @@ function makeSnapshot(overrides?: {
   readonly nextHeartbeatAt?: string | null;
   readonly autoResumeOnReset?: boolean;
   readonly pausedProviders?: SwarmSnapshot["swarm"]["pausedProviders"];
+  readonly orchestratorDirectEditCount?: number;
 }): SwarmSnapshot {
   const swarmId = SwarmId.make("swarm-now-1");
   const rootThreadId = ThreadId.make("root-now-1");
@@ -119,6 +120,9 @@ function makeSnapshot(overrides?: {
       linuxCgroupActive: false,
     },
     samples: [],
+    ...(overrides?.orchestratorDirectEditCount !== undefined
+      ? { orchestratorDirectEditCount: overrides.orchestratorDirectEditCount }
+      : {}),
   };
 }
 
@@ -156,7 +160,7 @@ it("counts down running heartbeat, supports Check now & Pause actions, and trans
   expect(screen.container.querySelector('[data-thread-now-line="true"]')).not.toBeNull();
 });
 
-it("renders paused_budget quota countdown, draining, paused_user, and hides ended swarms", async () => {
+it("renders paused_budget quota countdown, draining, paused_user, ended solo mode, and direct-edit warning", async () => {
   using _timers = fakeTimers({ now: BASE_NOW_MS });
   const onControl = vi.fn(async () => {});
   const onOpenSwarmTab = vi.fn();
@@ -209,7 +213,11 @@ it("renders paused_budget quota countdown, draining, paused_user, and hides ende
       onOpenSwarmTab={onOpenSwarmTab}
     />,
   );
-  expect(screen.container.querySelector('[data-thread-now-line="true"]')).toBeNull();
+  expect(screen.container.querySelector('[data-thread-now-line="true"]')).not.toBeNull();
+  await expect.element(page.getByText("Swarm completed")).toBeVisible();
+  await expect.element(page.getByText("Solo mode · heartbeats off")).toBeVisible();
+  await page.getByRole("button", { name: "Resume" }).click();
+  expect(onControl).toHaveBeenCalledWith("resume");
 
   await screen.rerender(
     <SwarmThreadNowContent
@@ -218,5 +226,24 @@ it("renders paused_budget quota countdown, draining, paused_user, and hides ende
       onOpenSwarmTab={onOpenSwarmTab}
     />,
   );
-  expect(screen.container.querySelector('[data-thread-now-line="true"]')).toBeNull();
+  expect(screen.container.querySelector('[data-thread-now-line="true"]')).not.toBeNull();
+  await expect.element(page.getByText("Swarm stopped")).toBeVisible();
+
+  await screen.rerender(
+    <SwarmThreadNowContent
+      snapshot={makeSnapshot({ status: "running", orchestratorDirectEditCount: 2 })}
+      onControl={onControl}
+      onOpenSwarmTab={onOpenSwarmTab}
+    />,
+  );
+  await expect.element(page.getByText(/direct edit/)).not.toBeInTheDocument();
+
+  await screen.rerender(
+    <SwarmThreadNowContent
+      snapshot={makeSnapshot({ status: "running", orchestratorDirectEditCount: 3 })}
+      onControl={onControl}
+      onOpenSwarmTab={onOpenSwarmTab}
+    />,
+  );
+  await expect.element(page.getByText("3 direct edits")).toBeVisible();
 });

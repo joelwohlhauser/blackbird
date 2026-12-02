@@ -170,6 +170,7 @@ const make = Effect.gen(function* () {
     new Map<string, ReadonlyArray<{ readonly atMs: number; readonly usedPercent: number }>>(),
   );
   const lastSampleMsRef = yield* Ref.make(new Map<string, number>());
+  const softLimitedNotifiedRef = yield* Ref.make(new Map<SwarmId, Set<string>>());
 
   const updateBurnRate = Effect.fn("SwarmQuotaMonitor.updateBurnRate")(function* (
     providerInstanceId: ProviderInstanceId,
@@ -305,8 +306,9 @@ const make = Effect.gen(function* () {
     for (const thread of swarmThreads) {
       if (thread.id === swarm.rootThreadId) continue;
       if (thread.providerInstanceId !== providerInstanceId) continue;
+      const targetProjectId = thread.projectId ?? swarm.projectId;
       const runsResult = yield* threads
-        .getProjectThreadRecords({ projectId: swarm.projectId, threadId: thread.id }, ["runs"])
+        .getProjectThreadRecords({ projectId: targetProjectId, threadId: thread.id }, ["runs"])
         .pipe(Effect.option);
       if (runsResult._tag === "Some") {
         for (const run of runsResult.value.runs) {
@@ -330,7 +332,7 @@ const make = Effect.gen(function* () {
       );
       yield* threads
         .interruptThread({
-          projectId: swarm.projectId,
+          projectId: targetProjectId,
           threadId: thread.id,
           commandId: interruptCommandId,
           reason,
@@ -390,6 +392,14 @@ const make = Effect.gen(function* () {
     compute: SwarmComputeLiveState,
     nowMs: number,
   ) {
+    if (
+      swarm.status === "paused_user" ||
+      swarm.status === "completed" ||
+      swarm.status === "stopped"
+    ) {
+      return;
+    }
+
     const quotas = yield* buildQuotasForSwarm(swarm, providers, sources, true, nowMs);
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
 
@@ -414,8 +424,39 @@ const make = Effect.gen(function* () {
       });
     }
 
-    if (swarm.status === "completed" || swarm.status === "stopped") {
-      return;
+    const newlySoftLimited = yield* Ref.modify(softLimitedNotifiedRef, (current) => {
+      const prevSet = current.get(swarm.id) ?? new Set<string>();
+      const nextSet = new Set(prevSet);
+      const entered: Array<SwarmProviderLiveQuota> = [];
+      for (const quota of quotas) {
+        if (quota.enabled && quota.state === "soft_limited") {
+          if (!nextSet.has(quota.providerInstanceId)) {
+            nextSet.add(quota.providerInstanceId);
+            entered.push(quota);
+          }
+        } else if (!quota.enabled || quota.state === "ok") {
+          nextSet.delete(quota.providerInstanceId);
+        }
+      }
+      const nextMap = new Map(current);
+      if (nextSet.size === 0) {
+        nextMap.delete(swarm.id);
+      } else {
+        nextMap.set(swarm.id, nextSet);
+      }
+      return [entered, nextMap];
+    });
+
+    if (swarm.status === "running" && newlySoftLimited.length > 0) {
+      const details = newlySoftLimited
+        .map(
+          (q) => `${q.label} (${q.weeklyUsedPercent?.toFixed(0) ?? "?"}%/${q.softLimitPercent}%)`,
+        )
+        .join(", ");
+      yield* wakeOrchestrator(
+        swarm,
+        `[Swarm Quota] Soft quota threshold reached for ${details}. Avoid spawning extra work on soft-limited providers or switch to another enabled provider.`,
+      );
     }
 
     const nextPaused: Record<string, SwarmProviderPauseState> = { ...swarm.pausedProviders };
@@ -512,7 +553,7 @@ const make = Effect.gen(function* () {
       }
     }
 
-    if (resumedProviders.length > 0 && swarm.status !== "paused_user") {
+    if (resumedProviders.length > 0) {
       const labels = resumedProviders.map((q) => q.label).join(", ");
       yield* postGeneralSystemNotice(
         swarm.id,

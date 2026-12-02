@@ -15,19 +15,47 @@ export type SwarmId = typeof SwarmId.Type;
 
 export const SWARM_ROOT_TAG = "swarm:root" as const;
 export const SWARM_RUNNING_TAG = "swarm:running" as const;
+export const SWARM_COORDINATOR_TAG = "swarm:coordinator" as const;
+const SWARM_DEPTH_TAG_PREFIX = "swarm:depth:" as const;
+export const SWARM_MAX_SPAWN_DEPTH = 2 as const;
 const SWARM_TAG_PREFIX = "swarm:" as const;
 
 export const swarmTagForId = (swarmId: string): string => `${SWARM_TAG_PREFIX}${swarmId}`;
 
+export const swarmDepthTag = (depth: number): string =>
+  `${SWARM_DEPTH_TAG_PREFIX}${Math.max(0, Math.floor(depth))}`;
+
 export const hasRunningSwarmTag = (tags: ReadonlyArray<string> | undefined): boolean =>
   tags?.includes(SWARM_RUNNING_TAG) === true;
+
+export const hasSwarmCoordinatorTag = (tags: ReadonlyArray<string> | undefined): boolean =>
+  tags?.includes(SWARM_COORDINATOR_TAG) === true;
+
+export const extractSwarmDepthFromTags = (tags: ReadonlyArray<string> | undefined): number => {
+  if (tags?.includes(SWARM_ROOT_TAG)) return 0;
+  for (const tag of tags ?? []) {
+    if (tag.startsWith(SWARM_DEPTH_TAG_PREFIX)) {
+      const parsed = Number.parseInt(tag.slice(SWARM_DEPTH_TAG_PREFIX.length), 10);
+      if (Number.isInteger(parsed) && parsed >= 0) {
+        return parsed;
+      }
+    }
+  }
+  return 1;
+};
 
 export const isSwarmThreadTag = (tag: string): boolean =>
   tag === SWARM_ROOT_TAG || tag.startsWith(SWARM_TAG_PREFIX);
 
 export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | null => {
   for (const tag of tags) {
-    if (tag !== SWARM_ROOT_TAG && tag !== SWARM_RUNNING_TAG && tag.startsWith(SWARM_TAG_PREFIX)) {
+    if (
+      tag !== SWARM_ROOT_TAG &&
+      tag !== SWARM_RUNNING_TAG &&
+      tag !== SWARM_COORDINATOR_TAG &&
+      !tag.startsWith(SWARM_DEPTH_TAG_PREFIX) &&
+      tag.startsWith(SWARM_TAG_PREFIX)
+    ) {
       const candidate = tag.slice(SWARM_TAG_PREFIX.length).trim();
       if (candidate.length > 0) return SwarmId.make(candidate);
     }
@@ -203,6 +231,7 @@ export const BoardTask = Schema.Struct({
   status: BoardTaskStatus,
   priority: BoardTaskPriority,
   labels: Schema.Array(Schema.String),
+  blockedBy: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   assigneeThreadId: Schema.NullOr(ThreadId),
   leaseExpiresAt: Schema.NullOr(IsoDateTime),
   claimEpoch: NonNegativeInt,
@@ -223,6 +252,45 @@ export const BoardTaskComment = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type BoardTaskComment = typeof BoardTaskComment.Type;
+
+export const BoardSubscriptionKind = Schema.Literals(["channel", "task", "thread"]);
+export type BoardSubscriptionKind = typeof BoardSubscriptionKind.Type;
+
+export const BoardSubscriptionMode = Schema.Literals(["all", "mentions"]);
+export type BoardSubscriptionMode = typeof BoardSubscriptionMode.Type;
+
+export const BoardSubscription = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  swarmId: SwarmId,
+  threadId: ThreadId,
+  kind: BoardSubscriptionKind,
+  target: TrimmedNonEmptyString,
+  mode: BoardSubscriptionMode,
+  oneShot: Schema.Boolean,
+  createdAt: IsoDateTime,
+});
+export type BoardSubscription = typeof BoardSubscription.Type;
+
+export const BoardLockWaiter = Schema.Struct({
+  threadId: ThreadId,
+  label: Schema.String,
+  reason: Schema.String,
+  queuedAt: IsoDateTime,
+});
+export type BoardLockWaiter = typeof BoardLockWaiter.Type;
+
+export const BoardResourceLock = Schema.Struct({
+  swarmId: SwarmId,
+  resource: TrimmedNonEmptyString,
+  holderThreadId: ThreadId,
+  holderLabel: Schema.String,
+  reason: Schema.String,
+  leaseExpiresAt: IsoDateTime,
+  waiters: Schema.Array(BoardLockWaiter),
+  acquiredAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type BoardResourceLock = typeof BoardResourceLock.Type;
 
 export const SwarmProviderQuotaState = Schema.Literals([
   "ok",
@@ -270,6 +338,9 @@ export const SwarmMetricSample = Schema.Struct({
 });
 export type SwarmMetricSample = typeof SwarmMetricSample.Type;
 
+export const SwarmChatRole = Schema.Literals(["orchestrator", "coordinator", "worker"]);
+export type SwarmChatRole = typeof SwarmChatRole.Type;
+
 export const SwarmChatSummary = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
@@ -279,6 +350,8 @@ export const SwarmChatSummary = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
   isOrchestrator: Schema.Boolean,
+  role: Schema.optionalKey(SwarmChatRole),
+  depth: Schema.optionalKey(NonNegativeInt),
   updatedAt: IsoDateTime,
 });
 export type SwarmChatSummary = typeof SwarmChatSummary.Type;
@@ -293,6 +366,9 @@ export const SwarmSnapshot = Schema.Struct({
   quotas: Schema.Array(SwarmProviderLiveQuota),
   compute: SwarmComputeLiveState,
   samples: Schema.Array(SwarmMetricSample),
+  locks: Schema.optionalKey(Schema.Array(BoardResourceLock)),
+  subscriptions: Schema.optionalKey(Schema.Array(BoardSubscription)),
+  orchestratorDirectEditCount: Schema.optionalKey(NonNegativeInt),
 });
 export type SwarmSnapshot = typeof SwarmSnapshot.Type;
 
@@ -359,6 +435,7 @@ export const SwarmControlAction = Schema.Literals([
   "stop",
   "finish",
   "check_now",
+  "reset_session",
 ]);
 export type SwarmControlAction = typeof SwarmControlAction.Type;
 
@@ -413,6 +490,7 @@ export const BoardCreateTaskInput = Schema.Struct({
   status: Schema.optionalKey(BoardTaskStatus),
   priority: Schema.optionalKey(BoardTaskPriority),
   labels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  blockedBy: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
 });
 export type BoardCreateTaskInput = typeof BoardCreateTaskInput.Type;
 
@@ -424,6 +502,7 @@ export const BoardUpdateTaskInput = Schema.Struct({
   status: Schema.optionalKey(BoardTaskStatus),
   priority: Schema.optionalKey(BoardTaskPriority),
   labels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  blockedBy: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   assigneeThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   branchName: Schema.optionalKey(Schema.NullOr(Schema.String)),
   worktreePath: Schema.optionalKey(Schema.NullOr(Schema.String)),

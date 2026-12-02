@@ -2,6 +2,7 @@ import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   extractSwarmIdFromTags,
+  hasSwarmCoordinatorTag,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   SWARM_ROOT_TAG,
@@ -2247,14 +2248,16 @@ export const layer: Layer.Layer<
             : null);
         const swarmContext =
           swarmId && Option.isSome(boardStoreOpt)
-            ? yield* boardStoreOpt.value.listSwarmData(swarmId).pipe(
+            ? yield* boardStoreOpt.value.getSwarmPromptContext(swarmId).pipe(
                 Effect.map((data) => {
                   const isRoot =
                     input.appThread.tags?.includes(SWARM_ROOT_TAG) === true ||
                     data.swarm.rootThreadId === input.run.threadId;
+                  const isCoordinator = !isRoot && hasSwarmCoordinatorTag(input.appThread.tags);
                   return buildSwarmAgentContext(data, {
                     threadId: input.run.threadId,
                     isRoot,
+                    isCoordinator,
                   });
                 }),
                 Effect.orElseSucceed(() => ""),

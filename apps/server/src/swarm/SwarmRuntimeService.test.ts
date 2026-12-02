@@ -4,17 +4,23 @@ import {
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_SWARM_DEFAULTS,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
+  SWARM_COORDINATOR_TAG,
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
   type ServerProvider,
   SwarmRequestError,
   ThreadId,
+  TurnItemId,
+  type VcsStatusRemoteResult,
   defaultSwarmLimitsFromDefaults,
+  swarmDepthTag,
   swarmTagForId,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -23,7 +29,9 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -46,12 +54,22 @@ import { SwarmRuntimeService, layer as swarmRuntimeLayer } from "./SwarmRuntimeS
 
 const isSwarmRequestError = Schema.is(SwarmRequestError);
 
-function makeRuntimeHarness() {
+function makeRuntimeHarness(options?: {
+  readonly domainEventsQueue?: Queue.Queue<OrchestrationV2DomainEvent>;
+}) {
   const rootThreadId = ThreadId.make("thread-orchestrator-1");
   const projectId = ProjectId.make("project-swarm-1");
   const childThreadId = ThreadId.make("thread-child-1");
   const sendsRef = Ref.makeUnsafe<
-    Array<{ readonly threadId: ThreadId; readonly mode: string; readonly text: string }>
+    Array<{
+      readonly threadId: ThreadId;
+      readonly mode: string;
+      readonly text: string;
+      readonly freshContext?: boolean | undefined;
+    }>
+  >([]);
+  const sendWaitersRef = Ref.makeUnsafe<
+    Array<{ readonly targetCount: number; readonly ready: Deferred.Deferred<void> }>
   >([]);
   const tagsDispatchedRef = Ref.makeUnsafe<Array<string>>([]);
   const tagEventsRef = Ref.makeUnsafe<
@@ -62,8 +80,11 @@ function makeRuntimeHarness() {
   >([]);
   const registeredSwarmThreadsRef = Ref.makeUnsafe<Array<string>>([]);
   const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
+  const remoteStatusByPathRef = Ref.makeUnsafe<Record<string, VcsStatusRemoteResult | null>>({});
   const launchedInitialMessagesRef = Ref.makeUnsafe<Array<string>>([]);
   const shellsRef = Ref.makeUnsafe<Array<OrchestrationV2ThreadShell>>([]);
+  const spawnCountRef = Ref.makeUnsafe(0);
+  const domainEventsQueue = options?.domainEventsQueue;
 
   const baseModelSelection: ModelSelection = {
     instanceId: ProviderInstanceId.make("codex"),
@@ -167,6 +188,8 @@ function makeRuntimeHarness() {
     ),
     Layer.provide(
       Layer.mock(GitWorkflowService.GitWorkflowService)({
+        remoteStatus: ({ cwd }) =>
+          Ref.get(remoteStatusByPathRef).pipe(Effect.map((map) => map[cwd] ?? null)),
         removeWorktree: (input) => Ref.update(removedWorktreesRef, (arr) => [...arr, input.path]),
       }),
     ),
@@ -178,26 +201,36 @@ function makeRuntimeHarness() {
               ...arr,
               input.initialMessage?.text ?? "",
             ]);
+            const idx = yield* Ref.updateAndGet(spawnCountRef, (n) => n + 1);
+            const spawnedId = idx === 1 ? childThreadId : ThreadId.make(`thread-child-${idx}`);
+            const worktreePath =
+              input.workspaceStrategy.type === "worktree"
+                ? idx === 1
+                  ? "/repos/.worktrees/dirty-1"
+                  : `/repos/.worktrees/wt-${idx}`
+                : "/repos/example-app";
             const shell = {
-              id: childThreadId,
+              id: spawnedId,
               projectId: input.projectId,
               title: input.title,
               providerInstanceId: input.modelSelection.instanceId,
               modelSelection: input.modelSelection,
               runtimeMode: input.runtimeMode,
               interactionMode: input.interactionMode,
-              branch: input.workspaceStrategy.type === "worktree" ? "swarm/task-1" : "main",
-              worktreePath:
+              branch:
                 input.workspaceStrategy.type === "worktree"
-                  ? "/repos/.worktrees/dirty-1"
-                  : "/repos/example-app",
+                  ? (input.workspaceStrategy.branch ?? `swarm/task-${idx}`)
+                  : "main",
+              worktreePath,
               status: "running",
+              activeRunId: null,
+              deletedAt: null,
               tags: input.tags ?? [],
               updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             } as unknown as OrchestrationV2ThreadShell;
             yield* Ref.update(shellsRef, (list) => [...list, shell]);
             return {
-              threadId: childThreadId,
+              threadId: spawnedId,
               resumed: false,
               projection: {
                 thread: shell as unknown as OrchestrationV2ThreadProjection["thread"],
@@ -292,10 +325,25 @@ function makeRuntimeHarness() {
           }),
         interruptThread: () => Effect.succeed({ type: "no_active_run" } as const),
         sendToThread: (input) =>
-          Ref.update(sendsRef, (arr) => [
-            ...arr,
-            { threadId: input.threadId, mode: input.mode, text: input.text },
-          ]).pipe(Effect.as({} as never)),
+          Effect.gen(function* () {
+            const next = yield* Ref.updateAndGet(sendsRef, (arr) => [
+              ...arr,
+              {
+                threadId: input.threadId,
+                mode: input.mode,
+                text: input.text,
+                ...(input.freshContext ? { freshContext: input.freshContext } : {}),
+              },
+            ]);
+            const waiters = yield* Ref.get(sendWaitersRef);
+            for (const waiter of waiters) {
+              if (next.length >= waiter.targetCount) {
+                yield* Deferred.succeed(waiter.ready, undefined);
+              }
+            }
+            return {} as never;
+          }),
+        streamDomainEvents: domainEventsQueue ? Stream.fromQueue(domainEventsQueue) : Stream.empty,
       }),
     ),
     Layer.provide(
@@ -326,18 +374,31 @@ function makeRuntimeHarness() {
       yield* Deferred.await(ready);
     });
 
+  const waitForSends = (targetCount: number) =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      yield* Ref.update(sendWaitersRef, (arr) => [...arr, { targetCount, ready }]);
+      const current = yield* Ref.get(sendsRef);
+      if (current.length >= targetCount) {
+        yield* Deferred.succeed(ready, undefined);
+      }
+      yield* Deferred.await(ready);
+    });
+
   return {
     layer,
     rootThreadId,
     projectId,
     childThreadId,
     sendsRef,
+    waitForSends,
     tagsDispatchedRef,
     tagEventsRef,
     waitForTagEvents,
     shellsRef,
     registeredSwarmThreadsRef,
     removedWorktreesRef,
+    remoteStatusByPathRef,
     launchedInitialMessagesRef,
   };
 }
@@ -741,3 +802,661 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
     assert.equal((yield* Ref.get(h.sendsRef)).length, sendsBeforeTick);
   }).pipe(Effect.provide(h.layer));
 });
+
+it.effect(
+  "paginates and truncates readBoard while keeping full task and channel views accessible",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const snapshot = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "ReadBoard swarm",
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      });
+      const swarmId = snapshot.swarm.id;
+      const generalId = snapshot.channels.find((c) => c.name === "general")!.id;
+
+      const t1 = yield* runtime.createTask({
+        swarmId,
+        title: "Task One",
+        description: "B".repeat(500),
+      });
+      yield* runtime.createTask({
+        swarmId,
+        title: "Task One-B",
+        description: "Another open task",
+      });
+      const t2 = yield* runtime.createTask({
+        swarmId,
+        title: "Task Two",
+        description: "Second task description",
+      });
+      yield* runtime.updateTask({ swarmId, taskId: t2.key, status: "done" });
+
+      const m1 = yield* runtime.postMessage({
+        swarmId,
+        channelId: generalId,
+        authorThreadId: h.rootThreadId,
+        authorLabel: "Orchestrator",
+        body: "First message",
+        notify: false,
+      });
+      yield* TestClock.adjust(Duration.seconds(1));
+      yield* runtime.postMessage({
+        swarmId,
+        channelId: generalId,
+        authorThreadId: h.rootThreadId,
+        authorLabel: "Orchestrator",
+        body: "X".repeat(2500),
+        notify: false,
+      });
+
+      const filteredOverview = yield* runtime.readBoard({
+        swarmId,
+        status: "open",
+        limit: 1,
+      });
+      assert.equal(filteredOverview.tasks?.length, 1);
+      assert.equal(filteredOverview.tasks?.[0]?.description, "");
+      assert.equal(filteredOverview.totalTaskCount, 2);
+      assert.equal(filteredOverview.hasMore, true);
+      assert.include(filteredOverview.messages?.at(-1)?.body ?? "", "full=true");
+
+      const withDesc = yield* runtime.readBoard({
+        swarmId,
+        includeDescriptions: true,
+        limit: 5,
+      });
+      assert.equal(withDesc.tasks?.find((t) => t.key === t1.key)?.description.length, 500);
+
+      const channelSince = yield* runtime.readBoard({
+        swarmId,
+        channel: "general",
+        since: m1.createdAt,
+        full: true,
+      });
+      assert.equal(channelSince.messages?.length, 1);
+      assert.equal(channelSince.messages?.[0]?.body.length, 2500);
+
+      yield* runtime.addTaskComment({
+        swarmId,
+        taskId: t1.key,
+        authorThreadId: h.childThreadId,
+        authorLabel: "Worker",
+        body: "Detailed finding on T1",
+      });
+      const byTask = yield* runtime.readBoard({ swarmId, taskId: t1.key });
+      assert.equal(byTask.task?.key, t1.key);
+      assert.equal(byTask.comments?.length, 1);
+      assert.equal(byTask.comments?.[0]?.body, "Detailed finding on T1");
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "suppresses noisy heartbeats while workers run normally and wakes on settled or stranded tasks",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const snapshot = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Heartbeat signal swarm",
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      });
+      const swarmId = snapshot.swarm.id;
+
+      const t1 = yield* runtime.createTask({ swarmId, title: "Active worker task" });
+      yield* runtime.setHeartbeat({ swarmId, intervalSec: 60 });
+      yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Healthy worker",
+        prompt: "Work on task",
+        taskId: t1.key,
+      });
+      yield* Ref.update(h.shellsRef, (list) =>
+        list.map((s) =>
+          s.id === h.childThreadId
+            ? ({ ...s, activeRunId: RunId.make("run-healthy"), status: "running" } as never)
+            : s,
+        ),
+      );
+      // Worker is actively running and open task is not yet stale -> heartbeat stays quiet!
+      yield* TestClock.adjust(Duration.seconds(65));
+      yield* runtime.createTask({ swarmId, title: "Fresh ready task" });
+      yield* runtime.heartbeatTickNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+      // Worker settles with error while holding SWM-1 in_progress (before lease expiry) -> heartbeat wakes once!
+      yield* Ref.update(h.shellsRef, (list) =>
+        list.map((s) =>
+          s.id === h.childThreadId ? ({ ...s, activeRunId: null, status: "error" } as never) : s,
+        ),
+      );
+      yield* TestClock.adjust(Duration.seconds(65));
+      yield* runtime.heartbeatTickNow();
+      const sendsAfterFail = yield* Ref.get(h.sendsRef);
+      assert.equal(sendsAfterFail.length, 1);
+      assert.include(sendsAfterFail[0]?.text ?? "", "Healthy worker [error]");
+      assert.include(
+        sendsAfterFail[0]?.text ?? "",
+        `Stranded in_progress task(s) (worker settled): ${t1.key}`,
+      );
+      assert.include(sendsAfterFail[0]?.text ?? "", "Quotas: Codex: ok");
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "auto-unblocks blockedBy downstream tasks on done and coalesces busy channel mention wakes",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const store = yield* BoardStore;
+        const snapshot = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "DAG & Mentions swarm",
+          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        });
+        const swarmId = snapshot.swarm.id;
+
+        const t1 = yield* runtime.createTask({ swarmId, title: "Schema" });
+        const t2 = yield* runtime.createTask({
+          swarmId,
+          title: "API",
+          blockedBy: [t1.key],
+        });
+        const w1 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Auth Worker",
+          prompt: "Build schema",
+          taskId: t1.key,
+        });
+        const w2 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "UI Worker",
+          prompt: "Prepare UI workspace",
+        });
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) => ({ ...s, activeRunId: null, status: "idle" }) as never),
+        );
+
+        // Completing SWM-1 unblocks open SWM-2 and wakes orchestrator.
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: t1.key,
+          status: "done",
+          actorThreadId: w1.threadId,
+        });
+        const afterUnblock = yield* Ref.get(h.sendsRef);
+        assert.equal(afterUnblock.length, 1);
+        assert.equal(afterUnblock[0]?.threadId, h.rootThreadId);
+        assert.include(afterUnblock[0]?.text ?? "", `completed and unblocked: ${t2.key}`);
+
+        yield* runtime.claimTask({
+          swarmId,
+          taskId: t2.key,
+          threadId: w2.threadId,
+        });
+
+        // Mentions subscription only wakes matching handle/task key.
+        const arch = yield* runtime.createChannel({ swarmId, name: "arch" });
+        yield* runtime.subscribeBoard({
+          swarmId,
+          threadId: w1.threadId,
+          kind: "channel",
+          target: "arch",
+          mode: "mentions",
+        });
+        yield* runtime.subscribeBoard({
+          swarmId,
+          threadId: w2.threadId,
+          kind: "channel",
+          target: "arch",
+          mode: "mentions",
+        });
+
+        yield* runtime.postMessage({
+          swarmId,
+          channelId: arch.id,
+          authorThreadId: h.rootThreadId,
+          authorLabel: "Orchestrator",
+          body: `Hey @${t2.key} please check API types.`,
+        });
+        const afterMentionW2 = yield* Ref.get(h.sendsRef);
+        assert.equal(afterMentionW2.length, 2);
+        assert.equal(afterMentionW2[1]?.threadId, w2.threadId);
+        assert.include(afterMentionW2[1]?.text ?? "", "check API types");
+        yield* TestClock.adjust(Duration.seconds(1));
+
+        // Busy worker accumulates queued channel wakes and receives one coalesced wake on run terminal.
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === w1.threadId
+              ? ({ ...s, activeRunId: RunId.make("run-w1"), status: "running" } as never)
+              : s,
+          ),
+        );
+        yield* runtime.postMessage({
+          swarmId,
+          channelId: arch.id,
+          authorThreadId: w2.threadId,
+          authorLabel: "UI Worker",
+          body: "@auth-worker first question",
+        });
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* runtime.postMessage({
+          swarmId,
+          channelId: arch.id,
+          authorThreadId: w2.threadId,
+          authorLabel: "UI Worker",
+          body: "@auth-worker second question",
+        });
+        assert.equal((yield* Ref.get(h.sendsRef)).length, 2);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-run-w1" as never,
+              threadId: w1.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:01:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-w1"),
+                threadId: w1.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* h.waitForSends(3);
+          }),
+        );
+
+        const afterCoalesced = yield* Ref.get(h.sendsRef);
+        assert.equal(afterCoalesced[2]?.threadId, w1.threadId);
+        assert.include(afterCoalesced[2]?.text ?? "", "2 new message(s) while busy");
+        const sinceMatch = afterCoalesced[2]?.text.match(/since="([^"]+)"/);
+        assert.isDefined(sinceMatch?.[1]);
+        const readMissed = yield* store.listMessagesPage({
+          swarmId,
+          channelId: arch.id,
+          afterIso: sinceMatch![1]!,
+        });
+        assert.equal(readMissed.messages.length, 2);
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "manages FIFO resource locks with waiter wakeup and automatic release on run terminal",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const snapshot = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Lock queue swarm",
+          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        });
+        const swarmId = snapshot.swarm.id;
+
+        const w1 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "DB Worker 1",
+          prompt: "Migrate",
+        });
+        const w2 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "DB Worker 2",
+          prompt: "Test",
+        });
+
+        const acq1 = yield* runtime.acquireLock({
+          swarmId,
+          resource: "docker-db",
+          threadId: w1.threadId,
+          label: "DB Worker 1",
+          reason: "Migration",
+        });
+        assert.isTrue(acq1.acquired);
+        assert.isFalse(acq1.queued);
+
+        const acq2 = yield* runtime.acquireLock({
+          swarmId,
+          resource: "docker-db",
+          threadId: w2.threadId,
+          label: "DB Worker 2",
+        });
+        assert.isFalse(acq2.acquired);
+        assert.isTrue(acq2.queued);
+
+        // Releasing wakes promoted FIFO waiter immediately.
+        const rel1 = yield* runtime.releaseLock({
+          swarmId,
+          resource: "docker-db",
+          threadId: w1.threadId,
+        });
+        assert.isTrue(rel1.released);
+        assert.equal(rel1.grantedTo?.threadId, w2.threadId);
+        const afterPromote = yield* Ref.get(h.sendsRef);
+        assert.equal(afterPromote.at(-1)?.threadId, w2.threadId);
+        assert.include(afterPromote.at(-1)?.text ?? "", 'Resource "docker-db" is now granted');
+
+        // Re-queue w1 behind w2, then fail w2's run -> auto-releases lock and wakes both w1 and orchestrator.
+        yield* runtime.acquireLock({
+          swarmId,
+          resource: "docker-db",
+          threadId: w1.threadId,
+          label: "DB Worker 1",
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-fail-w2" as never,
+              threadId: w2.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:02:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-w2"),
+                threadId: w2.threadId,
+                status: "failed",
+              } as never,
+            });
+            yield* h.waitForSends(3);
+          }),
+        );
+
+        const finalSends = yield* Ref.get(h.sendsRef);
+        assert.isTrue(
+          finalSends.some(
+            (s) =>
+              s.threadId === w1.threadId && s.text.includes('Resource "docker-db" is now granted'),
+          ),
+        );
+        assert.isTrue(
+          finalSends.some(
+            (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Worker Alert]"),
+          ),
+        );
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "reuses workers with assignTask, resets orchestrator session with freshContext, and enforces depth limits",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const store = yield* BoardStore;
+      const snapshot = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Delegation & Reset swarm",
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      });
+      const swarmId = snapshot.swarm.id;
+
+      const t1 = yield* runtime.createTask({
+        swarmId,
+        title: "First task",
+        description: "Implement endpoint",
+      });
+      const t2 = yield* runtime.createTask({
+        swarmId,
+        title: "Follow-up task",
+        description: "Reuse idle worker",
+      });
+
+      // Spawning with taskId allows omitting prompt without duplicating description.
+      const worker = yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Reusable Worker",
+        taskId: t1.key,
+      });
+      assert.equal(worker.role, "worker");
+      assert.equal(worker.depth, 1);
+
+      // Spawning without prompt AND without taskId fails cleanly.
+      const missingPrompt = yield* Effect.exit(runtime.spawnSwarmChat({ swarmId, title: "Empty" }));
+      assert.isTrue(Exit.isFailure(missingPrompt));
+
+      // Reuse worker for t2 via assignTask.
+      const assigned = yield* runtime.assignTask({
+        swarmId,
+        taskId: t2.key,
+        threadId: worker.threadId,
+        note: "Please keep existing test harness",
+      });
+      assert.equal(assigned.status, "in_progress");
+      assert.equal(assigned.assigneeThreadId, worker.threadId);
+      const afterAssign = yield* Ref.get(h.sendsRef);
+      assert.equal(afterAssign.at(-1)?.threadId, worker.threadId);
+      assert.include(afterAssign.at(-1)?.text ?? "", "Reuse idle worker");
+
+      // Coordinator spawn at depth 1 sets SWARM_COORDINATOR_TAG + depth tag; nested coordinators are rejected.
+      const coord = yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Feature Coordinator",
+        prompt: "Coordinate auth tasks",
+        role: "coordinator",
+        callerDepth: 0,
+      });
+      assert.equal(coord.role, "coordinator");
+      assert.equal(coord.depth, 1);
+      const coordShell = (yield* Ref.get(h.shellsRef)).find((s) => s.id === coord.threadId);
+      assert.include(coordShell?.tags ?? [], SWARM_COORDINATOR_TAG);
+      assert.include(coordShell?.tags ?? [], swarmDepthTag(1));
+
+      const nestedCoord = yield* Effect.exit(
+        runtime.spawnSwarmChat({
+          swarmId,
+          title: "Nested Coord",
+          prompt: "Too deep",
+          role: "coordinator",
+          callerDepth: 1,
+        }),
+      );
+      assert.isTrue(Exit.isFailure(nestedCoord));
+
+      const overDepth = yield* Effect.exit(
+        runtime.spawnSwarmChat({
+          swarmId,
+          title: "Too Deep Worker",
+          prompt: "Too deep",
+          callerDepth: 2,
+        }),
+      );
+      assert.isTrue(Exit.isFailure(overDepth));
+
+      // reset_session clears orchestrator direct edit counter and sends freshContext: true wake.
+      yield* store.recordOrchestratorDirectEdit(swarmId);
+      yield* store.recordOrchestratorDirectEdit(swarmId);
+      assert.equal(yield* store.getOrchestratorDirectEditCount(swarmId), 2);
+      yield* runtime.control({ swarmId, action: "reset_session" });
+      assert.equal(yield* store.getOrchestratorDirectEditCount(swarmId), 0);
+      const afterReset = yield* Ref.get(h.sendsRef);
+      assert.equal(afterReset.at(-1)?.threadId, h.rootThreadId);
+      assert.equal(afterReset.at(-1)?.freshContext, true);
+      assert.include(afterReset.at(-1)?.text ?? "", "[Swarm Session Reset");
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "syncs worktrees on metadata updates, tracks orchestrator direct edits, and safely cleans merged worktrees on done",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const store = yield* BoardStore;
+        const snapshot = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Worktree lifecycle swarm",
+          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        });
+        const swarmId = snapshot.swarm.id;
+
+        const tDirty = yield* runtime.createTask({ swarmId, title: "Dirty task" });
+        const tAhead = yield* runtime.createTask({ swarmId, title: "Ahead task" });
+        const tClean = yield* runtime.createTask({ swarmId, title: "Clean merged task" });
+
+        const wDirty = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Dirty worker",
+          taskId: tDirty.key,
+          useWorktree: true,
+        });
+        const wClean = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Lazy handoff worker",
+          taskId: tAhead.key,
+          useWorktree: false,
+        });
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) => ({ ...s, activeRunId: null, status: "idle" }) as never),
+        );
+
+        // Dirty worktree is never auto-removed even when remoteStatus looks merged.
+        yield* Ref.set(h.remoteStatusByPathRef, {
+          "/repos/.worktrees/dirty-1": {
+            hasUpstream: true,
+            aheadCount: 0,
+            behindCount: 0,
+            aheadOfDefaultCount: 0,
+            pr: null,
+          },
+          "/repos/.worktrees/clean-ahead": {
+            hasUpstream: true,
+            aheadCount: 1,
+            behindCount: 0,
+            aheadOfDefaultCount: 1,
+            pr: null,
+          },
+          "/repos/.worktrees/clean-merged": {
+            hasUpstream: true,
+            aheadCount: 0,
+            behindCount: 0,
+            aheadOfDefaultCount: 0,
+            pr: null,
+          },
+        });
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: tDirty.key,
+          status: "done",
+          actorThreadId: wDirty.threadId,
+        });
+        assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), []);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+
+            // Direct file_change item on root deduplicates by TurnItemId.
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-fc-1" as never,
+              threadId: h.rootThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:00.000Z"),
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make("item-fc-1"),
+                threadId: h.rootThreadId,
+                type: "file_change",
+                status: "completed",
+              } as never,
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-fc-1b" as never,
+              threadId: h.rootThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:01.000Z"),
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make("item-fc-1"),
+                threadId: h.rootThreadId,
+                type: "file_change",
+                status: "completed",
+              } as never,
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-fc-2" as never,
+              threadId: h.rootThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:02.000Z"),
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make("item-fc-2"),
+                threadId: h.rootThreadId,
+                type: "file_change",
+                status: "completed",
+              } as never,
+            });
+
+            // thread.metadata-updated syncs branchName & worktreePath onto wClean's claimed task (tAhead).
+            const taskSyncedFiber = yield* Stream.filter(
+              store.changes,
+              (e) => e.swarmId === swarmId && e.kind === "task",
+            ).pipe(Stream.runHead, Effect.forkChild({ startImmediately: true }));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-meta-ahead" as never,
+              threadId: wClean.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:03.000Z"),
+              type: "thread.metadata-updated",
+              payload: {
+                id: wClean.threadId,
+                branch: "feat/ahead",
+                worktreePath: "/repos/.worktrees/clean-ahead",
+                tags: [swarmTagForId(swarmId)],
+              } as never,
+            });
+            yield* Fiber.join(taskSyncedFiber);
+          }),
+        );
+
+        assert.equal((yield* runtime.getSnapshot(swarmId)).orchestratorDirectEditCount, 2);
+        const syncedAheadTask = yield* store.getTask(swarmId, tAhead.key);
+        assert.equal(syncedAheadTask.worktreePath, "/repos/.worktrees/clean-ahead");
+        assert.equal(syncedAheadTask.branchName, "feat/ahead");
+
+        // Completing ahead task leaves unmerged worktree intact.
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: tAhead.key,
+          status: "done",
+          actorThreadId: wClean.threadId,
+        });
+        assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), []);
+
+        // Clean merged worktree IS automatically removed and task.worktreePath cleared to null on done.
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: tClean.key,
+          status: "in_progress",
+          assigneeThreadId: wClean.threadId,
+          worktreePath: "/repos/.worktrees/clean-merged",
+          branchName: "feat/merged",
+        });
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: tClean.key,
+          status: "done",
+          actorThreadId: wClean.threadId,
+        });
+        assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), ["/repos/.worktrees/clean-merged"]);
+        assert.isNull((yield* store.getTask(swarmId, tClean.key)).worktreePath);
+      }).pipe(Effect.provide(h.layer));
+    }),
+);

@@ -320,6 +320,26 @@ it.effect("migrates legacy swarms table lacking a brief column", () =>
             updated_at TEXT NOT NULL
           )
         `);
+        yield* legacySql.unsafe(`
+          CREATE TABLE board_tasks (
+            task_id TEXT PRIMARY KEY,
+            swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+            task_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'medium',
+            labels_json TEXT NOT NULL DEFAULT '[]',
+            assignee_thread_id TEXT,
+            lease_expires_at TEXT,
+            claim_epoch INTEGER NOT NULL DEFAULT 0,
+            branch_name TEXT,
+            worktree_path TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (swarm_id, task_key)
+          )
+        `);
         yield* legacySql`
           INSERT INTO swarms (
             swarm_id,
@@ -368,4 +388,198 @@ it.effect("migrates legacy swarms table lacking a brief column", () =>
     }
     assert.equal(loaded.after.brief, "Migrated swarm brief");
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "supports blockedBy dependencies, same-thread idempotent claims, pagination, prompt context, subscriptions, and FIFO resource locks",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const rootThreadId = ThreadId.make("thread-root-v2");
+      const threadA = ThreadId.make("thread-worker-a");
+      const threadB = ThreadId.make("thread-worker-b");
+      const threadC = ThreadId.make("thread-worker-c");
+
+      const { swarm, generalChannel } = yield* store.createSwarm({
+        rootThreadId,
+        projectId: ProjectId.make("project-v2"),
+        title: "Swarm v2 Store",
+        limits: defaultLimits,
+        heartbeatIntervalSec: 180,
+      });
+
+      // blockedBy tasks + self-reference strip + dependent unblocking
+      const t1 = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Foundation API",
+        description: "Very long description omitted by prompt context.",
+      });
+      const t2 = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Frontend wiring",
+        blockedBy: ["swm-1", "SWM-2"],
+      });
+      assert.deepEqual(t2.blockedBy, ["SWM-1"]);
+
+      const unblockedBefore = yield* store.listNewlyUnblockedDependents(swarm.id, "SWM-1");
+      assert.equal(unblockedBefore.length, 0);
+
+      // Idempotent same-thread claim does not bump claimEpoch
+      const claimed1 = yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: t1.key,
+        threadId: threadA,
+      });
+      assert.equal(claimed1.claimEpoch, 1);
+      const claimedAgain = yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: t1.key,
+        threadId: threadA,
+      });
+      assert.equal(claimedAgain.claimEpoch, 1);
+
+      // syncThreadWorktree updates active task worktree metadata
+      const synced = yield* store.syncThreadWorktree({
+        swarmId: swarm.id,
+        threadId: threadA,
+        branchName: "swarm/swm-1",
+        worktreePath: "/tmp/wt-swm-1",
+      });
+      assert.equal(synced.length, 1);
+      assert.equal(synced[0]?.branchName, "swarm/swm-1");
+
+      yield* store.updateTask({ swarmId: swarm.id, taskId: t1.key, status: "done" });
+      const unblockedAfter = yield* store.listNewlyUnblockedDependents(swarm.id, "SWM-1");
+      assert.deepEqual(
+        unblockedAfter.map((t) => t.key),
+        ["SWM-2"],
+      );
+
+      // Pagination & prompt context
+      for (let i = 1; i <= 5; i += 1) {
+        yield* store.postMessage({
+          swarmId: swarm.id,
+          channelId: generalChannel.id,
+          authorThreadId: threadA,
+          authorLabel: "Worker A",
+          body: `Message ${i}`,
+          notify: false,
+        });
+      }
+      const msgPage = yield* store.listMessagesPage({
+        swarmId: swarm.id,
+        channelId: generalChannel.id,
+        limit: 2,
+      });
+      assert.isTrue(msgPage.hasMore);
+      assert.deepEqual(
+        msgPage.messages.map((m) => m.body),
+        ["Message 4", "Message 5"],
+      );
+
+      const tasksPage = yield* store.listTasksFiltered({
+        swarmId: swarm.id,
+        limit: 1,
+        includeDescriptions: false,
+      });
+      assert.equal(tasksPage.totalCount, 2);
+      assert.isTrue(tasksPage.hasMore);
+      assert.equal(tasksPage.tasks[0]?.description, "");
+
+      yield* store.recordOrchestratorDirectEdit(swarm.id);
+      const promptCtx = yield* store.getSwarmPromptContext(swarm.id);
+      assert.equal(promptCtx.tasks.length, 2);
+      assert.equal(promptCtx.tasks.find((t) => t.key === "SWM-1")?.description, "");
+      assert.equal(promptCtx.orchestratorDirectEditCount, 1);
+
+      // Subscriptions
+      const subCh = yield* store.subscribe({
+        swarmId: swarm.id,
+        threadId: threadB,
+        kind: "channel",
+        target: "#General",
+        mode: "mentions",
+        oneShot: false,
+      });
+      assert.equal(subCh.target, "general");
+      assert.equal(subCh.mode, "mentions");
+      const subTask = yield* store.subscribe({
+        swarmId: swarm.id,
+        threadId: threadC,
+        kind: "task",
+        target: "swm-2",
+      });
+      assert.equal(subTask.target, "SWM-2");
+      assert.equal(subTask.oneShot, true);
+
+      // Resource locks + FIFO waiters + lease expiry reclaim
+      const t0 = IsoDateTime.make("2026-01-01T12:00:00.000Z");
+      const lockA = yield* store.acquireLock({
+        swarmId: swarm.id,
+        resource: "Docker:Postgres",
+        threadId: threadA,
+        label: "Worker A",
+        reason: "E2E migration test",
+        leaseTtlMs: 60_000,
+        nowIso: t0,
+      });
+      assert.isTrue(lockA.acquired);
+      assert.equal(lockA.lock.resource, "docker:postgres");
+
+      const lockB = yield* store.acquireLock({
+        swarmId: swarm.id,
+        resource: "docker:postgres",
+        threadId: threadB,
+        label: "Worker B",
+        reason: "Playwright DB run",
+        nowIso: IsoDateTime.make("2026-01-01T12:00:10.000Z"),
+      });
+      assert.isFalse(lockB.acquired);
+      assert.isTrue(lockB.queued);
+      assert.equal(lockB.lock.waiters.length, 1);
+
+      const lockC = yield* store.acquireLock({
+        swarmId: swarm.id,
+        resource: "docker:postgres",
+        threadId: threadC,
+        label: "Worker C",
+        nowIso: IsoDateTime.make("2026-01-01T12:00:15.000Z"),
+      });
+      assert.isFalse(lockC.acquired);
+      assert.equal(lockC.lock.waiters.length, 2);
+
+      // Releasing A promotes B immediately
+      const releasedA = yield* store.releaseLock({
+        swarmId: swarm.id,
+        resource: "docker:postgres",
+        threadId: threadA,
+        nowIso: IsoDateTime.make("2026-01-01T12:00:20.000Z"),
+      });
+      assert.isTrue(releasedA.released);
+      assert.equal(releasedA.grantedTo?.threadId, threadB);
+      assert.equal(releasedA.lock?.holderThreadId, threadB);
+      assert.equal(releasedA.lock?.waiters.length, 1);
+
+      // Expiring B's lease promotes C automatically
+      const reclaimed = yield* store.reclaimExpiredLocks(
+        swarm.id,
+        IsoDateTime.make("2026-01-01T12:06:00.000Z"),
+      );
+      assert.equal(reclaimed.length, 1);
+      assert.equal(reclaimed[0]?.grantedTo?.threadId, threadC);
+
+      // Releasing for thread C deletes the lock
+      const releasedC = yield* store.releaseLocksForThread({
+        swarmId: swarm.id,
+        threadId: threadC,
+        nowIso: IsoDateTime.make("2026-01-01T12:06:30.000Z"),
+      });
+      assert.equal(releasedC.length, 1);
+      assert.equal(releasedC[0]?.grantedTo, null);
+      assert.equal((yield* store.listLocks(swarm.id)).length, 0);
+
+      // Cascade purge clears subscriptions & edit counts
+      yield* store.purgeByRootThreadIds([rootThreadId]);
+      assert.equal(yield* store.getOrchestratorDirectEditCount(swarm.id), 0);
+    }).pipe(Effect.provide(makeTestLayer())),
 );

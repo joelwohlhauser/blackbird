@@ -22,6 +22,7 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
+  RotateCcwIcon,
   SquareIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -397,6 +398,17 @@ export function SwarmTabViewContent({
               </Button>
             ) : null}
           </div>
+          {swarm.status === "running" ? (
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              className="w-full justify-center"
+              onClick={() => void onControl("reset_session")}
+            >
+              <RotateCcwIcon className="size-3" />
+              {gt("Reset context")}
+            </Button>
+          ) : null}
         </div>
       </aside>
 
@@ -422,6 +434,7 @@ export function SwarmTabViewContent({
             tasks={tasks}
             comments={comments}
             chats={chats}
+            locks={snapshot.locks ?? []}
             onCreateTask={onCreateTask}
             onUpdateTask={onUpdateTask}
             onAddComment={onAddComment}

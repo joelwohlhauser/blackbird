@@ -1,6 +1,9 @@
 import {
+  extractSwarmDepthFromTags,
   extractSwarmIdFromTags,
+  hasSwarmCoordinatorTag,
   OrchestratorMcpFailure,
+  SWARM_MAX_SPAWN_DEPTH,
   SWARM_ROOT_TAG,
   SwarmId,
   SwarmRequestError,
@@ -66,6 +69,8 @@ const resolveTargetSwarmId = Effect.fn("swarmMcp.resolveTargetSwarmId")(function
   );
 });
 
+const DEFAULT_MAX_SETTLED_CHATS = 10;
+
 const resolveCallerIdentity = Effect.fn("swarmMcp.resolveCallerIdentity")(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (scope.thread !== undefined) {
@@ -74,16 +79,24 @@ const resolveCallerIdentity = Effect.fn("swarmMcp.resolveCallerIdentity")(functi
       .getThreadShell(scope.thread.threadId)
       .pipe(Effect.orElseSucceed(() => null));
     const isRoot = shell?.tags?.includes(SWARM_ROOT_TAG) === true;
+    const isCoordinator = !isRoot && hasSwarmCoordinatorTag(shell?.tags);
+    const depth = isRoot ? 0 : extractSwarmDepthFromTags(shell?.tags);
     return {
       threadId: scope.thread.threadId,
       label: isRoot ? "Orchestrator" : shell?.title || "Swarm chat",
       isSubagent: scope.thread.subagent === true,
+      isRoot,
+      isCoordinator,
+      depth,
     };
   }
   return {
     threadId: null,
     label: scope.client?.label || "Overseer",
     isSubagent: false,
+    isRoot: true,
+    isCoordinator: false,
+    depth: 0,
   };
 });
 
@@ -101,22 +114,50 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
         }
         const swarmId = yield* resolveTargetSwarmId(input.swarmId);
         const snapshot = yield* runtime.getSnapshot(swarmId).pipe(Effect.mapError(mapSwarmError));
+        const allChats = snapshot.chats;
+        const chats =
+          input.includeSettledChats === true
+            ? [...allChats]
+            : (() => {
+                const isPinnedChat = (chat: (typeof allChats)[number]) =>
+                  chat.isOrchestrator ||
+                  chat.role === "coordinator" ||
+                  chat.status === "running" ||
+                  chat.status === "waiting";
+                const recentSettledIds = new Set(
+                  allChats
+                    .filter((chat) => !isPinnedChat(chat))
+                    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+                    .slice(0, DEFAULT_MAX_SETTLED_CHATS)
+                    .map((chat) => chat.threadId),
+                );
+                return allChats.filter(
+                  (chat) => isPinnedChat(chat) || recentSettledIds.has(chat.threadId),
+                );
+              })();
         return {
           swarm: snapshot.swarm,
           quotas: [...snapshot.quotas],
           compute: snapshot.compute,
-          chats: [...snapshot.chats],
+          chats,
+          totalChatCount: allChats.length,
         };
       }),
     ),
     McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const identity = yield* resolveCallerIdentity();
-        if (identity.isSubagent) {
+        const canSubCoordinatorSpawn =
+          identity.isSubagent &&
+          identity.isCoordinator &&
+          identity.depth < SWARM_MAX_SPAWN_DEPTH &&
+          input.action === "spawn_chat" &&
+          (input.role ?? "worker") === "worker";
+        if (identity.isSubagent && !canSubCoordinatorSpawn) {
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
             message:
-              "Only the swarm Orchestrator or an overseer thread may spawn chats, control swarm lifecycle, or change swarm limits.",
+              "Only the swarm Orchestrator, an overseer thread, or a bounded coordinator (for worker spawn_chat) may invoke swarm writes.",
           });
         }
         const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
@@ -125,12 +166,20 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
         switch (input.action) {
           case "spawn_chat": {
             const title = yield* required(input.title, "title");
-            const prompt = yield* required(input.prompt, "prompt");
+            if (!input.taskId && (!input.prompt || input.prompt.trim().length === 0)) {
+              return yield* invalid("This action requires `prompt` when `taskId` is omitted.");
+            }
             const spawned = yield* runtime
               .spawnSwarmChat({
                 swarmId,
                 title,
-                prompt,
+                ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+                ...(identity.isSubagent
+                  ? { role: "worker" as const }
+                  : input.role !== undefined
+                    ? { role: input.role }
+                    : {}),
+                callerDepth: identity.depth,
                 ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
                 ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
                 ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
@@ -196,35 +245,33 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
       Effect.gen(function* () {
         const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
         const swarmId = yield* resolveTargetSwarmId(input.swarmId);
-        const snapshot = yield* runtime.getSnapshot(swarmId).pipe(Effect.mapError(mapSwarmError));
-
-        const channelTarget = input.channel
-          ? snapshot.channels.find(
-              (c) =>
-                c.id === input.channel ||
-                c.name === input.channel!.trim().replace(/^#+/, "").toLowerCase(),
-            )
-          : undefined;
-        const messages = channelTarget
-          ? snapshot.messages.filter((m) => m.channelId === channelTarget.id)
-          : snapshot.messages;
-        const tasks = input.status
-          ? snapshot.tasks.filter((t) => t.status === input.status)
-          : snapshot.tasks;
-        const taskTarget = input.taskId
-          ? snapshot.tasks.find(
-              (t) => t.id === input.taskId || t.key.toUpperCase() === input.taskId!.toUpperCase(),
-            )
-          : undefined;
-        const comments = taskTarget
-          ? snapshot.comments.filter((c) => c.taskId === taskTarget.id)
-          : snapshot.comments;
+        const result = yield* runtime
+          .readBoard({
+            swarmId,
+            ...(input.channel !== undefined ? { channel: input.channel } : {}),
+            ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
+            ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.since !== undefined ? { since: input.since } : {}),
+            ...(input.includeDescriptions !== undefined
+              ? { includeDescriptions: input.includeDescriptions }
+              : {}),
+            ...(input.full !== undefined ? { full: input.full } : {}),
+          })
+          .pipe(Effect.mapError(mapSwarmError));
 
         return {
-          channels: [...snapshot.channels],
-          messages: [...messages],
-          tasks: [...tasks],
-          comments: [...comments],
+          ...(result.channels !== undefined ? { channels: [...result.channels] } : {}),
+          ...(result.messages !== undefined ? { messages: [...result.messages] } : {}),
+          ...(result.tasks !== undefined ? { tasks: [...result.tasks] } : {}),
+          ...(result.task !== undefined ? { task: result.task } : {}),
+          ...(result.comments !== undefined ? { comments: [...result.comments] } : {}),
+          ...(result.locks !== undefined ? { locks: [...result.locks] } : {}),
+          ...(result.subscriptions !== undefined
+            ? { subscriptions: [...result.subscriptions] }
+            : {}),
+          ...(result.totalTaskCount !== undefined ? { totalTaskCount: result.totalTaskCount } : {}),
+          ...(result.hasMore !== undefined ? { hasMore: result.hasMore } : {}),
         };
       }),
     ),
@@ -273,6 +320,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.status !== undefined ? { status: input.status } : {}),
                 ...(input.priority !== undefined ? { priority: input.priority } : {}),
                 ...(input.labels !== undefined ? { labels: input.labels } : {}),
+                ...(input.blockedBy !== undefined ? { blockedBy: input.blockedBy } : {}),
               })
               .pipe(Effect.mapError(mapSwarmError));
             return { task };
@@ -289,6 +337,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.status !== undefined ? { status: input.status } : {}),
                 ...(input.priority !== undefined ? { priority: input.priority } : {}),
                 ...(input.labels !== undefined ? { labels: input.labels } : {}),
+                ...(input.blockedBy !== undefined ? { blockedBy: input.blockedBy } : {}),
                 ...(input.assigneeThreadId !== undefined
                   ? {
                       assigneeThreadId:
@@ -342,6 +391,29 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
               .pipe(Effect.mapError(mapSwarmError));
             return { task };
           }
+          case "assign_task": {
+            if (identity.isSubagent && !identity.isCoordinator) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message:
+                  "Only the swarm Orchestrator, an overseer thread, or a coordinator may assign tasks.",
+              });
+            }
+            const taskId = yield* required(input.taskId, "taskId");
+            if (!input.assigneeThreadId) {
+              return yield* invalid("This action requires `assigneeThreadId`.");
+            }
+            const note = input.note ?? input.body;
+            const task = yield* runtime
+              .assignTask({
+                swarmId,
+                taskId,
+                threadId: ThreadId.make(input.assigneeThreadId),
+                ...(note !== undefined ? { note } : {}),
+              })
+              .pipe(Effect.mapError(mapSwarmError));
+            return { task };
+          }
           case "comment_task": {
             const taskId = yield* required(input.taskId, "taskId");
             const body = yield* required(input.body, "body");
@@ -355,6 +427,76 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
               })
               .pipe(Effect.mapError(mapSwarmError));
             return { comment };
+          }
+          case "subscribe": {
+            if (!identity.threadId) {
+              return yield* invalid("`subscribe` must be invoked from a swarm thread.");
+            }
+            const kind = yield* required(input.kind, "kind");
+            const target = yield* required(input.target, "target");
+            const subscription = yield* runtime
+              .subscribeBoard({
+                swarmId,
+                threadId: identity.threadId,
+                kind,
+                target,
+                ...(input.mode !== undefined ? { mode: input.mode } : {}),
+                ...(input.oneShot !== undefined ? { oneShot: input.oneShot } : {}),
+              })
+              .pipe(Effect.mapError(mapSwarmError));
+            return { subscription };
+          }
+          case "unsubscribe": {
+            if (!identity.threadId) {
+              return yield* invalid("`unsubscribe` must be invoked from a swarm thread.");
+            }
+            const removedCount = yield* runtime
+              .unsubscribeBoard({
+                swarmId,
+                threadId: identity.threadId,
+                ...(input.kind !== undefined ? { kind: input.kind } : {}),
+                ...(input.target !== undefined ? { target: input.target } : {}),
+              })
+              .pipe(Effect.mapError(mapSwarmError));
+            return { removedCount };
+          }
+          case "acquire_lock": {
+            if (!identity.threadId) {
+              return yield* invalid("`acquire_lock` must be invoked from a swarm thread.");
+            }
+            const resource = yield* required(input.resource, "resource");
+            const reason = input.reason ?? input.body;
+            const result = yield* runtime
+              .acquireLock({
+                swarmId,
+                resource,
+                threadId: identity.threadId,
+                label: identity.label,
+                ...(reason !== undefined ? { reason } : {}),
+              })
+              .pipe(Effect.mapError(mapSwarmError));
+            return {
+              acquired: result.acquired,
+              queued: result.queued,
+              lock: result.lock,
+            };
+          }
+          case "release_lock": {
+            if (!identity.threadId) {
+              return yield* invalid("`release_lock` must be invoked from a swarm thread.");
+            }
+            const resource = yield* required(input.resource, "resource");
+            const result = yield* runtime
+              .releaseLock({
+                swarmId,
+                resource,
+                threadId: identity.threadId,
+              })
+              .pipe(Effect.mapError(mapSwarmError));
+            return {
+              released: result.released,
+              grantedTo: result.grantedTo,
+            };
           }
           default:
             return yield* invalid(`Unsupported board write action: ${input.action}`);

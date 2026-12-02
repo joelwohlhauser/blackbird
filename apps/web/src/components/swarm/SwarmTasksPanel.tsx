@@ -1,4 +1,5 @@
 import type {
+  BoardResourceLock,
   BoardTask,
   BoardTaskComment,
   BoardTaskPriority,
@@ -7,7 +8,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { GitBranchIcon, PlusIcon, SendIcon } from "lucide-react";
+import { GitBranchIcon, LockIcon, PlusIcon, SendIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../ui/badge";
@@ -46,6 +47,7 @@ export function SwarmTasksPanel({
   tasks,
   comments,
   chats,
+  locks = [],
   onCreateTask,
   onUpdateTask,
   onAddComment,
@@ -54,6 +56,7 @@ export function SwarmTasksPanel({
   readonly tasks: ReadonlyArray<BoardTask>;
   readonly comments: ReadonlyArray<BoardTaskComment>;
   readonly chats: ReadonlyArray<SwarmChatSummary>;
+  readonly locks?: ReadonlyArray<BoardResourceLock>;
   readonly onCreateTask: (input: {
     readonly title: string;
     readonly description: string;
@@ -78,6 +81,9 @@ export function SwarmTasksPanel({
   const [submitting, setSubmitting] = useState(false);
 
   const chatByThreadId = new Map(chats.map((chat) => [chat.threadId, chat]));
+  const doneKeys = new Set(
+    tasks.filter((t) => t.status === "done").map((t) => t.key.toUpperCase()),
+  );
 
   const visibleTasks = filter === "all" ? tasks : tasks.filter((t) => t.status === filter);
 
@@ -189,6 +195,29 @@ export function SwarmTasksPanel({
         </form>
       ) : null}
 
+      {locks.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-2xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1 font-medium text-foreground">
+            <LockIcon className="size-3 shrink-0" />
+            {gt("Locks")}
+          </span>
+          {locks.map((lock) => (
+            <span
+              key={lock.resource}
+              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded border border-border/60 bg-background/60 px-1.5 py-0.5"
+            >
+              <span className="truncate font-mono text-foreground">{lock.resource}</span>
+              <span className="truncate">· {lock.holderLabel}</span>
+              {lock.waiters.length > 0 ? (
+                <span className="shrink-0 text-warning-foreground">
+                  {gt("+{count} waiting", { count: lock.waiters.length })}
+                </span>
+              ) : null}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
           {visibleTasks.length === 0 ? (
@@ -236,6 +265,16 @@ export function SwarmTasksPanel({
                         <span className="truncate">{task.branchName}</span>
                       </span>
                     ) : null}
+                    {task.blockedBy?.map((dep) => {
+                      const resolved = doneKeys.has(dep.toUpperCase());
+                      return (
+                        <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
+                          <span className={resolved ? "line-through opacity-65" : undefined}>
+                            {gt("after {key}", { key: dep })}
+                          </span>
+                        </Badge>
+                      );
+                    })}
                   </div>
                 </button>
               );
@@ -332,6 +371,16 @@ export function SwarmTasksPanel({
                         })}
                       </span>
                     ) : null}
+                    {selectedTask.blockedBy?.map((dep) => {
+                      const resolved = doneKeys.has(dep.toUpperCase());
+                      return (
+                        <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
+                          <span className={resolved ? "line-through opacity-65" : undefined}>
+                            {gt("after {key}", { key: dep })}
+                          </span>
+                        </Badge>
+                      );
+                    })}
                   </div>
                 </div>
 

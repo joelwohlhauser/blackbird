@@ -3,27 +3,46 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { IsoDateTime, ProjectId, ThreadId } from "./baseSchemas.ts";
 import {
+  SWARM_COORDINATOR_TAG,
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
   SwarmId,
   SwarmRecord,
   defaultSwarmLimitsFromDefaults,
+  extractSwarmDepthFromTags,
   extractSwarmIdFromTags,
   hasRunningSwarmTag,
+  hasSwarmCoordinatorTag,
   isSwarmThreadTag,
+  swarmDepthTag,
   swarmTagForId,
 } from "./swarm.ts";
 
 const decodeSwarmRecord = Schema.decodeUnknownSync(SwarmRecord);
 
 describe("swarm thread tags", () => {
-  it("extracts swarm ids while ignoring swarm:root and swarm:running", () => {
+  it("extracts swarm ids while ignoring swarm:root, swarm:running, coordinator, and depth tags", () => {
     const swarmId = SwarmId.make("swarm-123");
     expect(
-      extractSwarmIdFromTags([SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId(swarmId)]),
+      extractSwarmIdFromTags([
+        SWARM_ROOT_TAG,
+        SWARM_RUNNING_TAG,
+        SWARM_COORDINATOR_TAG,
+        swarmDepthTag(1),
+        swarmTagForId(swarmId),
+      ]),
     ).toBe(swarmId);
     expect(extractSwarmIdFromTags([SWARM_ROOT_TAG, SWARM_RUNNING_TAG])).toBeNull();
+    expect(extractSwarmIdFromTags([SWARM_COORDINATOR_TAG, swarmDepthTag(1)])).toBeNull();
     expect(extractSwarmIdFromTags([SWARM_RUNNING_TAG])).toBeNull();
+  });
+
+  it("extracts coordinator role and spawn depth from tags", () => {
+    expect(hasSwarmCoordinatorTag(undefined)).toBe(false);
+    expect(hasSwarmCoordinatorTag([SWARM_COORDINATOR_TAG, swarmDepthTag(1)])).toBe(true);
+    expect(extractSwarmDepthFromTags([SWARM_ROOT_TAG])).toBe(0);
+    expect(extractSwarmDepthFromTags([swarmDepthTag(2), swarmTagForId("swarm-123")])).toBe(2);
+    expect(extractSwarmDepthFromTags([swarmTagForId("swarm-123")])).toBe(1);
   });
 
   it("recognizes swarm tags and detects active running swarm tags", () => {

@@ -4,9 +4,12 @@ import {
   DEFAULT_SWARM_DEFAULTS,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
+  SWARM_COORDINATOR_TAG,
   SwarmId,
   ThreadId,
   defaultSwarmLimitsFromDefaults,
+  swarmDepthTag,
   swarmTagForId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -27,6 +30,7 @@ const rootThreadId = ThreadId.make("thread-root-mcp");
 const handlersWith = (
   runtime: Partial<SwarmRuntimeService.SwarmRuntimeService["Service"]>,
   scope: Partial<McpInvocationContext.McpInvocationScope> = {},
+  shellTagsByThreadId: Record<string, ReadonlyArray<string>> = {},
 ) =>
   McpToolAccess.HandlersLayer.layer(SwarmHandlers.layer).pipe(
     Layer.provideMerge(
@@ -39,7 +43,7 @@ const handlersWith = (
                 ? {
                     ...McpToolAccessTestkit.liveThreadShell(id),
                     projectId: ProjectId.make("proj-1"),
-                    tags: ["swarm:root", swarmTagForId(swarmId)],
+                    tags: shellTagsByThreadId[id] ?? ["swarm:root", swarmTagForId(swarmId)],
                   }
                 : {
                     ...McpToolAccessTestkit.liveThreadShell(id),
@@ -49,7 +53,7 @@ const handlersWith = (
                       relationshipToParent: "subagent",
                       rootThreadId,
                     },
-                    tags: [swarmTagForId(swarmId)],
+                    tags: shellTagsByThreadId[id] ?? [swarmTagForId(swarmId)],
                   },
             ),
         }),
@@ -161,6 +165,8 @@ it.effect(
                   branch: "main",
                   worktreePath: null,
                   taskKey: "SWM-1",
+                  role: "worker" as const,
+                  depth: 1,
                 };
               }),
             updateBrief: (input) =>
@@ -327,5 +333,454 @@ it.effect(
       expect(denyBriefResult.result).toMatchObject({ code: "capability_denied" });
       expect(claimed).toHaveLength(1);
       expect((claimed[0] as { threadId: ThreadId }).threadId).toBe(childId);
+    }),
+);
+
+it.effect(
+  "caps settled chats in swarm status by default, supports optional prompt + reset_session, and delegates board read pagination",
+  () =>
+    Effect.gen(function* () {
+      const readCalls: Array<unknown> = [];
+      const spawnCalls: Array<unknown> = [];
+      const controlCalls: Array<unknown> = [];
+
+      const baseSwarm = {
+        id: swarmId,
+        rootThreadId,
+        projectId: ProjectId.make("proj-1"),
+        title: "MCP Swarm",
+        brief: "",
+        status: "running" as const,
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        heartbeatIntervalSec: 180,
+        nextHeartbeatAt: null,
+        pausedProviders: {},
+        completionSummary: null,
+        createdAt: "2026-01-03T12:00:00.000Z" as never,
+        updatedAt: "2026-01-03T12:00:00.000Z" as never,
+      };
+      const makeChat = (
+        idx: number,
+        opts: {
+          isOrchestrator?: boolean;
+          role?: "orchestrator" | "coordinator" | "worker";
+          status?: string;
+          updatedMin?: string;
+        },
+      ) => ({
+        threadId: ThreadId.make(`thread-c-${idx}`),
+        title: `Chat ${idx}`,
+        isOrchestrator: opts.isOrchestrator ?? false,
+        role: opts.role ?? (opts.isOrchestrator ? "orchestrator" : "worker"),
+        depth: opts.isOrchestrator ? 0 : 1,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5",
+        modelLabel: "GPT-5",
+        status: opts.status ?? "idle",
+        branch: null,
+        worktreePath: null,
+        updatedAt: `2026-01-03T12:${opts.updatedMin ?? String(idx).padStart(2, "0")}:00.000Z`,
+      });
+      const chats = [
+        makeChat(0, {
+          isOrchestrator: true,
+          role: "orchestrator",
+          status: "running",
+          updatedMin: "00",
+        }),
+        makeChat(1, { role: "coordinator", status: "idle", updatedMin: "01" }),
+        makeChat(2, { status: "running", updatedMin: "02" }),
+        ...Array.from({ length: 12 }, (_, i) =>
+          makeChat(10 + i, { status: "completed", updatedMin: String(10 + i).padStart(2, "0") }),
+        ),
+      ];
+
+      const results = yield* Effect.gen(function* () {
+        const toolkit = yield* SwarmToolkit;
+        const statusDefault = yield* toolkit
+          .handle("t3_swarm", { action: "status" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const statusAll = yield* toolkit
+          .handle("t3_swarm", { action: "status", includeSettledChats: true })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        yield* toolkit
+          .handle("t3_swarm", { action: "spawn_chat", title: "Task Only", taskId: "SWM-1" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        yield* toolkit
+          .handle("t3_swarm", { action: "control", controlAction: "reset_session" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const boardRead = yield* toolkit
+          .handle("t3_board", {
+            action: "read",
+            channel: "general",
+            limit: 10,
+            since: "2026-01-03T12:00:00.000Z",
+            includeDescriptions: true,
+            full: true,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        return { statusDefault, statusAll, boardRead };
+      }).pipe(
+        Effect.provide(
+          handlersWith({
+            getSnapshot: () =>
+              Effect.succeed({
+                swarm: baseSwarm,
+                channels: [],
+                messages: [],
+                tasks: [],
+                comments: [],
+                chats,
+                quotas: [],
+                compute: {
+                  cpuPercent: 10,
+                  memoryPercent: 20,
+                  cpuCount: 8,
+                  totalMemoryBytes: 16_000_000_000,
+                  availableMemoryBytes: 12_000_000_000,
+                  maxCpuPercent: 50,
+                  maxMemoryPercent: 50,
+                  sliceName: null,
+                  linuxCgroupActive: false,
+                },
+                samples: [],
+              }),
+            spawnSwarmChat: (input) =>
+              Effect.sync(() => {
+                spawnCalls.push(input);
+                return {
+                  threadId: ThreadId.make("thread-child-taskonly"),
+                  title: input.title,
+                  branch: null,
+                  worktreePath: null,
+                  taskKey: "SWM-1",
+                  role: "worker" as const,
+                  depth: 1,
+                };
+              }),
+            control: (input) =>
+              Effect.sync(() => {
+                controlCalls.push(input);
+                return {
+                  swarm: baseSwarm,
+                  channels: [],
+                  messages: [],
+                  tasks: [],
+                  comments: [],
+                  chats: [],
+                  quotas: [],
+                  compute: {
+                    cpuPercent: 10,
+                    memoryPercent: 20,
+                    cpuCount: 8,
+                    totalMemoryBytes: 16_000_000_000,
+                    availableMemoryBytes: 12_000_000_000,
+                    maxCpuPercent: 50,
+                    maxMemoryPercent: 50,
+                    sliceName: null,
+                    linuxCgroupActive: false,
+                  },
+                  samples: [],
+                };
+              }),
+            readBoard: (input) =>
+              Effect.sync(() => {
+                readCalls.push(input);
+                return { channels: [], messages: [], totalTaskCount: 5, hasMore: true };
+              }),
+          }),
+        ),
+      );
+
+      const defaultPayload = Array.from(results.statusDefault).at(-1) as {
+        readonly result: {
+          readonly chats: ReadonlyArray<{ threadId: string }>;
+          readonly totalChatCount: number;
+        };
+      };
+      expect(defaultPayload.result.totalChatCount).toBe(15);
+      // 3 pinned (orchestrator + coordinator + running) + 10 newest settled = 13 chats
+      expect(defaultPayload.result.chats).toHaveLength(13);
+      expect(defaultPayload.result.chats.some((c) => c.threadId === "thread-c-10")).toBe(false);
+      expect(defaultPayload.result.chats.some((c) => c.threadId === "thread-c-21")).toBe(true);
+
+      const allPayload = Array.from(results.statusAll).at(-1) as {
+        readonly result: {
+          readonly chats: ReadonlyArray<unknown>;
+          readonly totalChatCount: number;
+        };
+      };
+      expect(allPayload.result.chats).toHaveLength(15);
+
+      expect(spawnCalls).toHaveLength(1);
+      expect(spawnCalls[0]).toMatchObject({ taskId: "SWM-1", callerDepth: 0 });
+      expect(controlCalls).toEqual([{ swarmId, action: "reset_session" }]);
+      expect(readCalls).toEqual([
+        {
+          swarmId,
+          channel: "general",
+          limit: 10,
+          since: "2026-01-03T12:00:00.000Z",
+          includeDescriptions: true,
+          full: true,
+        },
+      ]);
+      const readPayload = Array.from(results.boardRead).at(-1) as {
+        readonly result: { readonly totalTaskCount: number; readonly hasMore: boolean };
+      };
+      expect(readPayload.result.totalTaskCount).toBe(5);
+      expect(readPayload.result.hasMore).toBe(true);
+    }),
+);
+
+it.effect(
+  "allows depth-1 coordinators to spawn leaf workers & assign tasks, restricts nested coordinators, and lets workers use locks & subscriptions",
+  () =>
+    Effect.gen(function* () {
+      const coordId = ThreadId.make("thread-coord-1");
+      const workerId = ThreadId.make("thread-worker-1");
+      const coordSpawns: Array<unknown> = [];
+      const assigns: Array<unknown> = [];
+      const lockOps: Array<unknown> = [];
+      const subOps: Array<unknown> = [];
+
+      const coordResults = yield* Effect.gen(function* () {
+        const toolkit = yield* SwarmToolkit;
+        const spawnOk = yield* toolkit
+          .handle("t3_swarm", {
+            action: "spawn_chat",
+            title: "Leaf Worker",
+            prompt: "Do scoped subtask",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const denyNestedCoord = yield* toolkit
+          .handle("t3_swarm", {
+            action: "spawn_chat",
+            title: "Nested Coord",
+            prompt: "Should be denied",
+            role: "coordinator",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const denyControl = yield* toolkit
+          .handle("t3_swarm", {
+            action: "control",
+            controlAction: "stop",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const assignOk = yield* toolkit
+          .handle("t3_board", {
+            action: "assign_task",
+            taskId: "SWM-3",
+            assigneeThreadId: workerId,
+            note: "Reuse worker",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        return { spawnOk, denyNestedCoord, denyControl, assignOk };
+      }).pipe(
+        Effect.provide(
+          handlersWith(
+            {
+              spawnSwarmChat: (input) =>
+                Effect.sync(() => {
+                  coordSpawns.push(input);
+                  return {
+                    threadId: workerId,
+                    title: input.title,
+                    branch: null,
+                    worktreePath: null,
+                    taskKey: null,
+                    role: "worker" as const,
+                    depth: 2,
+                  };
+                }),
+              assignTask: (input) =>
+                Effect.sync(() => {
+                  assigns.push(input);
+                  return {
+                    id: "task-3",
+                    swarmId: input.swarmId,
+                    key: "SWM-3",
+                    title: "Reused task",
+                    description: "",
+                    status: "in_progress",
+                    priority: "medium",
+                    labels: [],
+                    assigneeThreadId: input.threadId,
+                    leaseExpiresAt: "2026-01-03T12:05:00.000Z" as never,
+                    claimEpoch: 1,
+                    branchName: null,
+                    worktreePath: null,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                    updatedAt: "2026-01-03T12:00:00.000Z" as never,
+                  };
+                }),
+            },
+            {
+              thread: {
+                threadId: coordId,
+                providerSessionId: "session-coord",
+                providerInstanceId: "codex" as never,
+                subagent: true,
+              },
+            },
+            {
+              [coordId]: [SWARM_COORDINATOR_TAG, swarmDepthTag(1), swarmTagForId(swarmId)],
+            },
+          ),
+        ),
+      );
+
+      expect(coordSpawns).toHaveLength(1);
+      expect(coordSpawns[0]).toMatchObject({ role: "worker", callerDepth: 1 });
+      expect(
+        (
+          Array.from(coordResults.denyNestedCoord).at(-1) as {
+            readonly isFailure?: boolean;
+            readonly result: { readonly code?: string };
+          }
+        ).result,
+      ).toMatchObject({
+        code: "capability_denied",
+      });
+      expect(
+        (
+          Array.from(coordResults.denyControl).at(-1) as {
+            readonly isFailure?: boolean;
+            readonly result: { readonly code?: string };
+          }
+        ).result,
+      ).toMatchObject({
+        code: "capability_denied",
+      });
+      expect(assigns).toEqual([
+        { swarmId, taskId: "SWM-3", threadId: workerId, note: "Reuse worker" },
+      ]);
+
+      const workerResults = yield* Effect.gen(function* () {
+        const toolkit = yield* SwarmToolkit;
+        const denyAssign = yield* toolkit
+          .handle("t3_board", {
+            action: "assign_task",
+            taskId: "SWM-3",
+            assigneeThreadId: workerId,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const subOk = yield* toolkit
+          .handle("t3_board", {
+            action: "subscribe",
+            kind: "channel",
+            target: "arch",
+            mode: "mentions",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const unsubOk = yield* toolkit
+          .handle("t3_board", {
+            action: "unsubscribe",
+            kind: "channel",
+            target: "arch",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const acqOk = yield* toolkit
+          .handle("t3_board", {
+            action: "acquire_lock",
+            resource: "docker-db",
+            reason: "DB migration",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const relOk = yield* toolkit
+          .handle("t3_board", {
+            action: "release_lock",
+            resource: "docker-db",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        return { denyAssign, subOk, unsubOk, acqOk, relOk };
+      }).pipe(
+        Effect.provide(
+          handlersWith(
+            {
+              subscribeBoard: (input) =>
+                Effect.sync(() => {
+                  subOps.push(input);
+                  return {
+                    id: "sub-1",
+                    swarmId: input.swarmId,
+                    threadId: input.threadId,
+                    kind: input.kind,
+                    target: input.target,
+                    mode: input.mode ?? "all",
+                    oneShot: input.oneShot ?? false,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                  };
+                }),
+              unsubscribeBoard: () => Effect.succeed(1),
+              acquireLock: (input) =>
+                Effect.sync(() => {
+                  lockOps.push(input);
+                  return {
+                    acquired: true,
+                    queued: false,
+                    lock: {
+                      swarmId: input.swarmId,
+                      resource: input.resource,
+                      holderThreadId: input.threadId,
+                      holderLabel: input.label,
+                      reason: input.reason ?? "",
+                      leaseExpiresAt: "2026-01-03T12:05:00.000Z" as never,
+                      waiters: [],
+                      acquiredAt: "2026-01-03T12:00:00.000Z" as never,
+                      updatedAt: "2026-01-03T12:00:00.000Z" as never,
+                    },
+                  };
+                }),
+              releaseLock: () =>
+                Effect.succeed({
+                  resource: "docker-db",
+                  released: true,
+                  grantedTo: null,
+                  lock: null,
+                }),
+            },
+            {
+              thread: {
+                threadId: workerId,
+                providerSessionId: "session-worker",
+                providerInstanceId: "codex" as never,
+                subagent: true,
+              },
+            },
+          ),
+        ),
+      );
+
+      expect(
+        (
+          Array.from(workerResults.denyAssign).at(-1) as {
+            readonly isFailure?: boolean;
+            readonly result: { readonly code?: string };
+          }
+        ).result,
+      ).toMatchObject({
+        code: "capability_denied",
+      });
+      expect(subOps).toHaveLength(1);
+      expect(lockOps[0]).toMatchObject({
+        resource: "docker-db",
+        threadId: workerId,
+        reason: "DB migration",
+      });
+      expect(
+        (
+          Array.from(workerResults.unsubOk).at(-1) as {
+            readonly result: { readonly removedCount: number };
+          }
+        ).result.removedCount,
+      ).toBe(1);
+      expect(
+        (
+          Array.from(workerResults.relOk).at(-1) as {
+            readonly result: { readonly released: boolean };
+          }
+        ).result.released,
+      ).toBe(true);
     }),
 );

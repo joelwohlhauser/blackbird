@@ -109,9 +109,9 @@ function makeHarness(initial: {
   });
   const dispatchesRef = Ref.makeUnsafe<Array<Record<string, unknown>>>([]);
   const interruptsRef = Ref.makeUnsafe<Array<ThreadId>>([]);
-  const sendsRef = Ref.makeUnsafe<Array<{ readonly threadId: ThreadId; readonly mode: string }>>(
-    [],
-  );
+  const sendsRef = Ref.makeUnsafe<
+    Array<{ readonly threadId: ThreadId; readonly mode: string; readonly text: string }>
+  >([]);
   const swarmTagByIdRef = Ref.makeUnsafe<string>("");
 
   const layer = quotaMonitorLayer.pipe(
@@ -186,7 +186,7 @@ function makeHarness(initial: {
         sendToThread: (input) =>
           Ref.update(sendsRef, (arr) => [
             ...arr,
-            { threadId: input.threadId, mode: input.mode },
+            { threadId: input.threadId, mode: input.mode, text: input.text },
           ]).pipe(Effect.as({} as never)),
       }),
     ),
@@ -461,6 +461,66 @@ it.effect(
           .find((e): e is SwarmRequestError => isSwarmRequestError(e));
         assert.equal(err?.code, "provider_blocked");
       }
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "wakes orchestrator once on ok -> soft_limited transition and skips metric sampling when paused_user",
+  () => {
+    const h = makeHarness({
+      providers: [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 66 }),
+      ],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const rootThreadId = ThreadId.make("root-soft-wake");
+      const limits: SwarmLimits = {
+        compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+        providerQuotas: {
+          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 80 },
+        },
+        autoResumeOnReset: true,
+      };
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId,
+        projectId: ProjectId.make("proj-soft"),
+        title: "Soft limit wake",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      // First evaluation crossing soft cap wakes orchestrator once.
+      yield* monitor.evaluateNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
+      assert.include((yield* Ref.get(h.sendsRef))[0]?.text ?? "", "[Swarm Quota]");
+      assert.equal((yield* store.listSwarmData(swarm.id)).samples.length, 1);
+
+      // Repeated evaluation while still soft_limited does NOT duplicate the wake.
+      yield* monitor.evaluateNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
+
+      // Recovery back to ok clears the latch, so crossing soft_limited later wakes again.
+      yield* Ref.set(h.providersRef, [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 20 }),
+      ]);
+      yield* monitor.evaluateNow();
+      yield* Ref.set(h.providersRef, [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 67 }),
+      ]);
+      yield* monitor.evaluateNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 2);
+
+      // Paused_user skips metric sample writes.
+      yield* store.updateSwarmState({ swarmId: swarm.id, status: "paused_user" });
+      const samplesBeforePause = (yield* store.listSwarmData(swarm.id)).samples.length;
+      yield* monitor.evaluateNow();
+      const samplesAfterPause = (yield* store.listSwarmData(swarm.id)).samples.length;
+      assert.equal(samplesAfterPause, samplesBeforePause);
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 2);
     }).pipe(Effect.provide(h.layer));
   },
 );

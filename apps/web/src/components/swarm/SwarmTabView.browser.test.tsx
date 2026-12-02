@@ -448,3 +448,80 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
     main.getBoundingClientRect().right + 1,
   );
 });
+
+it("renders Reset context control, active resource locks bar, and blockedBy dependency badges", async () => {
+  const base = makeFixtureSnapshot();
+  const t1 = base.tasks[0]!;
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    tasks: [
+      { ...t1, status: "done" },
+      {
+        id: "task-2",
+        swarmId: base.swarm.id,
+        key: "SWM-2",
+        title: "Verify downstream integration",
+        description: "Runs after SWM-1 and SWM-3",
+        status: "open",
+        priority: "high",
+        labels: [],
+        blockedBy: ["SWM-1", "SWM-3"],
+        assigneeThreadId: null,
+        leaseExpiresAt: null,
+        claimEpoch: 0,
+        branchName: null,
+        worktreePath: null,
+        createdAt: base.swarm.createdAt,
+        updatedAt: base.swarm.updatedAt,
+      },
+    ],
+    locks: [
+      {
+        swarmId: base.swarm.id,
+        resource: "docker-db",
+        holderThreadId: base.chats[1]!.threadId,
+        holderLabel: "Implement tests",
+        reason: "Migration run",
+        leaseExpiresAt: base.swarm.updatedAt,
+        waiters: [
+          {
+            threadId: base.chats[0]!.threadId,
+            label: "API worker",
+            reason: "",
+            queuedAt: base.swarm.createdAt,
+          },
+        ],
+        acquiredAt: base.swarm.createdAt,
+        updatedAt: base.swarm.updatedAt,
+      },
+    ],
+  };
+  const onControl = vi.fn(async () => {});
+
+  await using screen = await render(
+    <SwarmTabViewContent
+      snapshot={snapshot}
+      onControl={onControl}
+      onUpdateLimits={() => {}}
+      onUpdateBrief={async () => {}}
+      onCreateChannel={async () => {}}
+      onPostMessage={async () => {}}
+      onCreateTask={async () => {}}
+      onUpdateTask={async () => {}}
+      onAddComment={async () => {}}
+      onOpenChat={() => {}}
+    />,
+  );
+
+  await expect.element(page.getByText("docker-db")).toBeVisible();
+  await expect.element(page.getByText("+1 waiting")).toBeVisible();
+  await expect.element(page.getByText("after SWM-1").first()).toBeVisible();
+  await expect.element(page.getByText("after SWM-3").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Reset context" }).click();
+  expect(onControl).toHaveBeenCalledWith("reset_session");
+
+  const main = screen.container.querySelector("main");
+  if (!main) throw new Error("Expected SwarmTabView <main> container");
+  expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+});

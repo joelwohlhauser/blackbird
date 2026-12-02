@@ -63,6 +63,7 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     status TEXT NOT NULL,
     priority TEXT NOT NULL DEFAULT 'medium',
     labels_json TEXT NOT NULL DEFAULT '[]',
+    blocked_by_json TEXT NOT NULL DEFAULT '[]',
     assignee_thread_id TEXT,
     lease_expires_at TEXT,
     claim_epoch INTEGER NOT NULL DEFAULT 0,
@@ -84,6 +85,32 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_board_task_comments_task ON board_task_comments (task_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS board_subscriptions (
+    subscription_id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'all',
+    one_shot INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE (swarm_id, thread_id, kind, target)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_board_subscriptions_lookup ON board_subscriptions (swarm_id, kind, target)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_subscriptions_thread ON board_subscriptions (swarm_id, thread_id)`,
+  `CREATE TABLE IF NOT EXISTS board_locks (
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    resource TEXT NOT NULL,
+    holder_thread_id TEXT NOT NULL,
+    holder_label TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    lease_expires_at TEXT NOT NULL,
+    waiters_json TEXT NOT NULL DEFAULT '[]',
+    acquired_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (swarm_id, resource)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_board_locks_holder ON board_locks (swarm_id, holder_thread_id)`,
   `CREATE TABLE IF NOT EXISTS swarm_metric_samples (
     sample_id TEXT PRIMARY KEY,
     swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
@@ -113,6 +140,15 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
   const swarmColumns = yield* sql.unsafe<{ readonly name: string }>("PRAGMA table_info(swarms)");
   if (!swarmColumns.some((col) => col.name === "brief")) {
     yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN brief TEXT NOT NULL DEFAULT ''");
+  }
+
+  const taskColumns = yield* sql.unsafe<{ readonly name: string }>(
+    "PRAGMA table_info(board_tasks)",
+  );
+  if (!taskColumns.some((col) => col.name === "blocked_by_json")) {
+    yield* sql.unsafe(
+      "ALTER TABLE board_tasks ADD COLUMN blocked_by_json TEXT NOT NULL DEFAULT '[]'",
+    );
   }
 });
 
