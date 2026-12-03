@@ -15,15 +15,20 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useAuth, useUser } from "@clerk/expo";
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
+import { countFailedScheduledTasks } from "@t3tools/client-runtime/scheduled-task-failures";
+import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
-import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
-import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
+import { serverEnvironment } from "../../state/server";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
@@ -226,9 +231,25 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   );
 }
 
+const failedScheduledTasksAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    if (key === "") return 0;
+    let total = 0;
+    for (const environmentId of key.split("\n") as EnvironmentId[]) {
+      const result = get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+      const data = AsyncResult.getOrElse(result, () => null);
+      if (data !== null) total += countFailedScheduledTasks(data.tasks);
+    }
+    return total;
+  }),
+);
+
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const failedScheduledTasks = useAtomValue(
+    failedScheduledTasksAtom(selectedTargets.map((target) => target.environmentId).join("\n")),
+  );
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -273,7 +294,14 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt("Providers")),
         serverPage("SettingsThreads", "text.bubble", gt("Threads")),
-        page("SettingsScheduledTasks", "clock", gt("Scheduled tasks")),
+        page(
+          "SettingsScheduledTasks",
+          "clock",
+          gt("Scheduled tasks"),
+          failedScheduledTasks > 0
+            ? { value: gt("{count} failed", { count: failedScheduledTasks }) }
+            : undefined,
+        ),
       ],
     },
     {

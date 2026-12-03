@@ -3844,3 +3844,158 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
     assert.lengthOf(projection.runs, 1);
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
 );
+
+it.effect(
+  "thread.system-notice.record places an error notice after the latest run and unsettles settled or snoozed threads without unsettling archived ones",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:system-notice-record");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-system-notice-record"),
+        threadId,
+        projectId: ProjectId.make("project:system-notice-record"),
+        title: "Bound scheduled thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("dispatch-system-notice-record"),
+        threadId,
+        messageId: MessageId.make("message:system-notice-record"),
+        text: "Run cleanup",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const firstRun = (yield* projections.getThreadProjection(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("interrupt-system-notice-record"),
+        threadId,
+        runId: firstRun.id,
+      });
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("snooze-system-notice-record"),
+        threadId,
+        snoozedUntil: DateTime.formatIso(DateTime.add(now, { minutes: 30 })),
+      });
+
+      const turnItemId = TurnItemId.make("turn-item:scheduled-task-failure:task-1");
+      yield* TestClock.adjust("5 seconds");
+      yield* orchestrator.dispatch({
+        type: "thread.system-notice.record",
+        commandId: CommandId.make("notice-system-notice-record-1"),
+        threadId,
+        turnItemId,
+        title: "Scheduled task failed: Cleanup",
+        message: 'Scheduled task "Cleanup" failed to start: Provider disabled.',
+        level: "error",
+        unsettle: true,
+      });
+
+      const afterFirst = yield* projections.getThreadProjection(threadId);
+      assert.equal(afterFirst.thread.settledOverride, "active");
+      assert.isNull(afterFirst.thread.settledAt);
+      assert.isNull(afterFirst.thread.snoozedUntil);
+      assert.isNotNull(afterFirst.thread.lastSnoozeWakeAt);
+      const noticesAfterFirst = afterFirst.turnItems.filter((item) => item.id === turnItemId);
+      assert.lengthOf(noticesAfterFirst, 1);
+      const firstNotice = noticesAfterFirst[0]!;
+      assert.equal(firstNotice.type, "system_notice");
+      assert.equal(firstNotice.runId, firstRun.id);
+      if (firstNotice.type === "system_notice") {
+        assert.equal(firstNotice.level, "error");
+        assert.equal(
+          firstNotice.message,
+          'Scheduled task "Cleanup" failed to start: Provider disabled.',
+        );
+      }
+      const otherItemsInRun = afterFirst.turnItems.filter(
+        (item) => item.runId === firstRun.id && item.id !== turnItemId,
+      );
+      assert.isAbove(firstNotice.ordinal, Math.max(...otherItemsInRun.map((item) => item.ordinal)));
+
+      // A repeated failure on an already-active thread updates the notice without re-emitting thread.unsettled.
+      yield* TestClock.adjust("5 seconds");
+      const activeRepeat = yield* orchestrator.dispatch({
+        type: "thread.system-notice.record",
+        commandId: CommandId.make("notice-system-notice-record-active"),
+        threadId,
+        turnItemId,
+        title: "Scheduled task failed: Cleanup",
+        message: 'Scheduled task "Cleanup" failed to start: Still disabled (active).',
+        level: "error",
+        unsettle: true,
+      });
+      assert.deepEqual(
+        activeRepeat.storedEvents.map((stored) => stored.event.type),
+        ["turn-item.updated"],
+      );
+
+      // A repeated failure after settling updates the existing notice in place and unsettles again.
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-system-notice-record"),
+        threadId,
+      });
+      yield* TestClock.adjust("5 seconds");
+      yield* orchestrator.dispatch({
+        type: "thread.system-notice.record",
+        commandId: CommandId.make("notice-system-notice-record-2"),
+        threadId,
+        turnItemId,
+        title: "Scheduled task failed: Cleanup",
+        message: 'Scheduled task "Cleanup" failed to start: Still disabled.',
+        level: "error",
+        unsettle: true,
+      });
+      const afterSecond = yield* projections.getThreadProjection(threadId);
+      assert.equal(afterSecond.thread.settledOverride, "active");
+      const noticesAfterSecond = afterSecond.turnItems.filter((item) => item.id === turnItemId);
+      assert.lengthOf(noticesAfterSecond, 1);
+      assert.equal(noticesAfterSecond[0]?.ordinal, firstNotice.ordinal);
+      if (noticesAfterSecond[0]?.type === "system_notice") {
+        assert.equal(
+          noticesAfterSecond[0].message,
+          'Scheduled task "Cleanup" failed to start: Still disabled.',
+        );
+      }
+
+      // Archived threads record the notice without being unsettled.
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-before-archive-system-notice-record"),
+        threadId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive-system-notice-record"),
+        threadId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.system-notice.record",
+        commandId: CommandId.make("notice-system-notice-record-3"),
+        threadId,
+        turnItemId,
+        title: "Scheduled task failed: Cleanup",
+        message: 'Scheduled task "Cleanup" failed to start: Archived check.',
+        level: "error",
+        unsettle: true,
+      });
+      const afterArchived = yield* projections.getThreadProjection(threadId);
+      assert.isNotNull(afterArchived.thread.archivedAt);
+      assert.equal(afterArchived.thread.settledOverride, "settled");
+    }).pipe(Effect.provide(layerTest)),
+);

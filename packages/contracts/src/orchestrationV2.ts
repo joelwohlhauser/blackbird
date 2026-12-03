@@ -1783,7 +1783,8 @@ export type OrchestrationV2UserMessageInputIntent =
   typeof OrchestrationV2UserMessageInputIntent.Type;
 
 /** Notices without a level predate it and are warnings. */
-const OrchestrationV2SystemNoticeLevel = Schema.Literals(["info", "warning", "error"]);
+export const OrchestrationV2SystemNoticeLevel = Schema.Literals(["info", "warning", "error"]);
+export type OrchestrationV2SystemNoticeLevel = typeof OrchestrationV2SystemNoticeLevel.Type;
 
 /** A notice about an MCP server that a sign-in from the thread would fix. */
 const OrchestrationV2McpSignIn = Schema.Struct({ server: Schema.String });
@@ -4135,6 +4136,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  /** Records a server-authored notice on a thread without starting a provider turn. */
+  Schema.Struct({
+    type: Schema.Literal("thread.system-notice.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    title: Schema.String,
+    message: Schema.String,
+    level: OrchestrationV2SystemNoticeLevel,
+    unsettle: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

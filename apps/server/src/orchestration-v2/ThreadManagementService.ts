@@ -30,6 +30,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
+  type OrchestrationV2SystemNoticeLevel,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
@@ -529,6 +530,15 @@ export interface ThreadManagementServiceShape {
     { readonly sequence: number } | { readonly settlesWhenTurnEnds: true },
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
+  readonly recordSystemNotice: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly turnItemId: TurnItemId;
+    readonly title: string;
+    readonly message: string;
+    readonly level: OrchestrationV2SystemNoticeLevel;
+    readonly unsettle?: boolean;
+  }) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
   readonly interruptThread: (
     input: ThreadManagementInterruptInput,
   ) => Effect.Effect<ThreadManagementInterruptResult, ThreadManagementFailure>;
@@ -1392,6 +1402,21 @@ const make = Effect.gen(function* () {
     return { sequence: result.sequence };
   });
 
+  const recordSystemNotice: ThreadManagementServiceShape["recordSystemNotice"] = Effect.fn(
+    "orchestrationV2.threadManagement.recordSystemNotice",
+  )(function* (input) {
+    yield* orchestrator.dispatch({
+      type: "thread.system-notice.record",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      turnItemId: input.turnItemId,
+      title: input.title,
+      message: input.message,
+      level: input.level,
+      ...(input.unsettle === undefined ? {} : { unsettle: input.unsettle }),
+    });
+  });
+
   const interruptThread: ThreadManagementServiceShape["interruptThread"] = Effect.fn(
     "ThreadManagementService.interruptThread",
   )(function* (input) {
@@ -2012,6 +2037,7 @@ const make = Effect.gen(function* () {
     waitForThread,
     settleAfterRun,
     settleThread,
+    recordSystemNotice,
     interruptThread,
     stopDelegatedTasks,
     stopWorkflow,

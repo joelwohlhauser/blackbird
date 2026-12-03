@@ -12,6 +12,7 @@ import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
+import { useFailedScheduledTaskCount } from "../../hooks/useFailedScheduledTaskCount";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useDesktopAwakeState } from "../../lib/desktopAwake";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -197,10 +198,12 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
+  badgeCount,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  badgeCount?: number;
 }) {
   return (
     <SidebarMenuItem className="shrink-0">
@@ -212,6 +215,15 @@ function SidebarUtilityItem({
         }
         label={label}
       />
+      {badgeCount !== undefined && badgeCount > 0 ? (
+        <span
+          aria-hidden="true"
+          data-failed-scheduled-tasks-badge={badgeCount}
+          className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-1 text-3xs leading-none font-semibold text-white tabular-nums"
+        >
+          {badgeCount > 9 ? "9+" : badgeCount}
+        </span>
+      ) : null}
     </SidebarMenuItem>
   );
 }
@@ -237,6 +249,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const awakeEnabled = useClientSettings((settings) => settings.awakeEnabled);
   const awakeAlways = useClientSettings((settings) => settings.awakeAlways);
   const issuesSupported = useIssuesSupported();
+  const failedScheduledTasks = useFailedScheduledTaskCount();
+  const settingsLabel =
+    failedScheduledTasks > 0
+      ? gt(
+          "Settings ({count, plural, one {{count} failed scheduled task} other {{count} failed scheduled tasks}})",
+          { count: failedScheduledTasks },
+        )
+      : gt("Settings");
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -293,7 +313,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
         <>
           <SidebarUtilityItem
             icon={<SettingsIcon />}
-            label={gt("Settings")}
+            label={settingsLabel}
+            badgeCount={failedScheduledTasks}
             onClick={handleSettingsClick}
           />
           {workListLinksEnabled && pullRequestsSupported ? (

@@ -726,6 +726,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "secret_request.record":
     case "link_request.record":
     case "feedback_request.record":
+    case "thread.system-notice.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -11774,6 +11775,93 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchThreadSystemNoticeRecord = Effect.fn(
+    "orchestrationV2.dispatch.threadSystemNoticeRecord",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "thread.system-notice.record" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"])
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const thread = projection.thread;
+    if (thread.deletedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} is deleted.`,
+      });
+    }
+    const latestRun = projection.runs.reduce<OrchestrationV2Run | null>(
+      (best, run) => (best === null || run.ordinal > best.ordinal ? run : best),
+      null,
+    );
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      ...(latestRun === null ? {} : { runId: latestRun.id }),
+      ...(latestRun?.rootNodeId == null ? {} : { nodeId: latestRun.rootNodeId }),
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: command.turnItemId,
+        threadId: command.threadId,
+        runId: latestRun?.id ?? null,
+        nodeId: latestRun?.rootNodeId ?? null,
+        providerThreadId: latestRun?.providerThreadId ?? null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        // EventSink places the notice after the latest run's existing items.
+        ordinal: 0,
+        type: "system_notice",
+        status: "completed",
+        title: command.title,
+        message: command.message,
+        level: command.level,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      },
+    });
+    if (command.unsettle === true && thread.archivedAt === null) {
+      const alreadyPinnedActive = thread.settledOverride === "active";
+      const wasSnoozed = thread.snoozedUntil != null;
+      if (!alreadyPinnedActive || wasSnoozed) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.unsettled",
+          threadId: command.threadId,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...thread,
+            settledOverride: "active",
+            settledAt: null,
+            unsettledAt: alreadyPinnedActive ? (thread.unsettledAt ?? now) : now,
+            snoozedUntil: null,
+            snoozedAt: null,
+            ...(wasSnoozed ? { lastSnoozeWakeAt: now } : {}),
+            updatedAt: now,
+          },
+        });
+      }
+    }
+  });
+
   /**
    * Closes the link cards still waiting for the user. Their agent stopped
    * waiting long ago, so nobody is woken: stopping, settling or archiving the
@@ -16730,6 +16818,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "thread.system-notice.record":
+        yield* dispatchThreadSystemNoticeRecord(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);

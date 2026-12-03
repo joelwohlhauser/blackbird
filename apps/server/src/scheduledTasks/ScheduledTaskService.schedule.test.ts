@@ -689,3 +689,124 @@ it.effect(
       expect(morning?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(8, 0, 2))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "records an error notice and unsettles the bound thread when a bound dispatch fails",
+  () =>
+    Effect.gen(function* () {
+      const notices = yield* Ref.make<
+        Array<
+          Parameters<ThreadManagementService.ThreadManagementServiceShape["recordSystemNotice"]>[0]
+        >
+      >([]);
+      let boundSends = 0;
+      const layerDependencies = Layer.mergeAll(
+        NodeCrypto.layer,
+        Scheduler.layer,
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        ManagedPolicy.layerTest(),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: () =>
+            Effect.succeed({ threadId: "thread-bound-failure", resumed: false } as never),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: () => {
+            boundSends += 1;
+            return Effect.fail(new Error("Provider codex is disabled.") as never);
+          },
+          recordSystemNotice: (input) =>
+            Ref.update(notices, (list) => [...list, input]).pipe(Effect.asVoid),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert(
+          yield* decodeUpsertInput({
+            title: "Worktree cleanup",
+            prompt: "Clean up old worktrees.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60 * 60 * 1000 },
+            projectId: "project-bound-failure",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            threadMode: "continue",
+          }),
+        );
+        // First run launches and binds the thread.
+        const first = yield* service.runNow({ id: task.id });
+        expect(first.task.lastRunStatus).toBe("succeeded");
+        expect(first.task.threadId).toBe("thread-bound-failure");
+        expect(yield* Ref.get(notices)).toEqual([]);
+
+        // Second run fails to dispatch on the bound thread.
+        const second = yield* service.runNow({ id: task.id });
+        expect(boundSends).toBe(1);
+        expect(second.task.lastRunStatus).toBe("failed");
+        const recorded = yield* Ref.get(notices);
+        expect(recorded).toHaveLength(1);
+        expect(recorded[0]).toMatchObject({
+          threadId: "thread-bound-failure",
+          turnItemId: `turn-item:scheduled-task-failure:${task.id}:thread-bound-failure`,
+          title: "Scheduled task failed: Worktree cleanup",
+          message: 'Scheduled task "Worktree cleanup" failed to start: Provider codex is disabled.',
+          level: "error",
+          unsettle: true,
+        });
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("does not record a thread notice when an unbound launch fails", () =>
+  Effect.gen(function* () {
+    const notices = yield* Ref.make(0);
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      }),
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: () => Effect.fail(new Error("Provider codex is disabled.") as never),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        recordSystemNotice: () => Ref.update(notices, (count) => count + 1),
+      }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert(
+        yield* decodeUpsertInput({
+          title: "Unbound cleanup",
+          prompt: "Clean up.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60 * 60 * 1000 },
+          projectId: "project-unbound-failure",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }),
+      );
+      const result = yield* service.runNow({ id: task.id });
+      expect(result.task.lastRunStatus).toBe("failed");
+      expect(yield* Ref.get(notices)).toBe(0);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

@@ -7,6 +7,7 @@ import {
   ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskDeleteInput,
   type ScheduledTaskDeleteResult,
@@ -1324,6 +1325,29 @@ export const layer = Layer.effect(
             ),
           );
         if (written) yield* notifyChanged;
+        if (written && !runSucceeded && active.threadId !== null && lastRunError !== null) {
+          yield* threadManagement
+            .recordSystemNotice({
+              threadId: ThreadId.make(active.threadId),
+              commandId: CommandId.make(`scheduled-task:failure-notice:${fireKey}`),
+              turnItemId: TurnItemId.make(
+                `turn-item:scheduled-task-failure:${active.id}:${active.threadId}`,
+              ),
+              title: `Scheduled task failed: ${active.title}`,
+              message: `Scheduled task "${active.title}" failed to start: ${lastRunError}`,
+              level: "error",
+              unsettle: true,
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not record scheduled task failure on bound thread", {
+                  taskId: active.id,
+                  threadId: active.threadId,
+                  cause,
+                }),
+              ),
+            );
+        }
         if (written && threadId !== null) {
           yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
             Effect.catchCause((cause) =>

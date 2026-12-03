@@ -12661,6 +12661,7 @@
   "b7ae94d6752c48d4": "Keep awake starts when agents work",
   "300a948f90c4d75c": "Назад",
   "2a50e229df85d553": "Вперёд",
+  "814b6cbd261bbd34": "Настройки ({count, plural, one {{count} запланированная задача с ошибкой} few {{count} запланированные задачи с ошибкой} many {{count} запланированных задач с ошибкой} other {{count} запланированных задач с ошибкой}})",
   "8e9626aa27cb188a": "Issues",
   "9d2fc1003e82feb1": "Использование",
   "20283eb1dd6119f9": "{count, plural, one {{count} вложение} few {{count} вложения} many {{count} вложений} other {{count} вложения}}",

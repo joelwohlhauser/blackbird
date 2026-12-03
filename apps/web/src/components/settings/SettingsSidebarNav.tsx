@@ -44,6 +44,8 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 
 import { cn } from "../../lib/utils";
+import { useFailedScheduledTaskCount } from "../../hooks/useFailedScheduledTaskCount";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import {
@@ -56,6 +58,7 @@ import {
   SidebarInput,
 } from "../ui/sidebar";
 import { scrollToSettingsTarget } from "./settingsLayout";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { useSettingsSectionPrefetch } from "./useSettingsSectionPrefetch";
 import {
   searchSettings,
@@ -160,6 +163,8 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [compactSearchOpen, setCompactSearchOpen] = useState(false);
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const searchableItems = useAvailableSettingsSearchItems();
+  const scope = useOptionalSettingsScope();
+  const failedScheduledTasks = useFailedScheduledTaskCount(scope?.environments);
   const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
@@ -424,6 +429,8 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           {group.paths.map((to) => {
                             const Icon = SETTINGS_SECTION_ICONS[to];
                             const isActive = activePath === to || activePath.startsWith(`${to}/`);
+                            const failedCount =
+                              to === "/settings/scheduled-tasks" ? failedScheduledTasks : 0;
                             return (
                               <SidebarMenuItem key={to}>
                                 <SidebarMenuButton
@@ -443,7 +450,26 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                                   >
                                     {m(SETTINGS_NAV_LABELS[to])}
                                   </span>
+                                  {failedCount > 0 ? (
+                                    <Badge
+                                      variant="destructive"
+                                      size="sm"
+                                      data-failed-scheduled-tasks-badge={failedCount}
+                                      className={cn(
+                                        "ms-auto",
+                                        !compactSearchOpen && "max-md:hidden",
+                                      )}
+                                    >
+                                      {failedCount}
+                                    </Badge>
+                                  ) : null}
                                 </SidebarMenuButton>
+                                {failedCount > 0 && !compactSearchOpen ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute top-1 right-1 size-2 rounded-full bg-destructive md:hidden"
+                                  />
+                                ) : null}
                               </SidebarMenuItem>
                             );
                           })}
