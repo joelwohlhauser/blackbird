@@ -3,7 +3,6 @@ import {
   type DragMoveEvent,
   type DragStartEvent,
   DragOverlay,
-  PointerSensor,
   useDraggable,
   useSensor,
   useSensors,
@@ -28,7 +27,7 @@ import {
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  useEffect,
+  type RefObject,
   useLayoutEffect,
   useRef,
   useState,
@@ -52,6 +51,7 @@ import {
 } from "../../state/environments";
 import { projectGroupsSpanEnvironments } from "../../sidebarProjectGrouping";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
+import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { SidebarThreadRow } from "../sidebar/SidebarThreadRow";
 import { previewThreads } from "./sidebarRowPreviewThreads";
 
@@ -147,6 +147,7 @@ export function SidebarRowLayoutRow() {
   const isDefault = isDefaultSidebarRowLayout(layout);
   const reset = () => saveLayout(DEFAULT_SIDEBAR_ROW_LAYOUT);
   const doneRef = useRef<HTMLButtonElement>(null);
+  const sensorRef = useRef<SidebarPointerSensor | null>(null);
   return (
     <SettingsRow
       {...searchableSetting("sidebar-row-layout")}
@@ -184,7 +185,12 @@ export function SidebarRowLayoutRow() {
               ))}
             </SelectPopup>
           </Select>
-          <Dialog>
+          <Dialog
+            onOpenChange={(open) => {
+              // The editor stays mounted during the exit transition.
+              if (!open) sensorRef.current?.cancel();
+            }}
+          >
             <DialogTrigger
               render={
                 <Button type="button" variant="outline" size="sm" className="w-full sm:w-28" />
@@ -202,7 +208,7 @@ export function SidebarRowLayoutRow() {
                 </DialogDescription>
               </DialogHeader>
               <DialogPanel>
-                <SidebarRowLayoutEditor />
+                <SidebarRowLayoutEditor sensorRef={sensorRef} />
               </DialogPanel>
               <DialogFooter variant="bare">
                 <Button
@@ -231,7 +237,11 @@ export function SidebarRowLayoutRow() {
 
 const LINES = ["top", "middle", "bottom", "hidden"] as const;
 
-function SidebarRowLayoutEditor() {
+function SidebarRowLayoutEditor({
+  sensorRef,
+}: {
+  sensorRef: RefObject<SidebarPointerSensor | null>;
+}) {
   const gt = useGT();
   const label = useItemLabel();
   const presetLabel = usePresetLabel();
@@ -242,7 +252,6 @@ function SidebarRowLayoutEditor() {
   // Nothing moves while dragging: an insertion mark shows the drop spot, and the layout changes once
   // on drop. Positions are measured when the drag starts so the mark cannot shift its own target.
   const [drag, setDrag] = useState<Drag | null>(null);
-  // The drop reads the latest target, which a release in the same frame as a move has not rendered.
   const dragRef = useRef<Drag | null>(null);
   const geometryRef = useRef<DragGeometry | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -250,8 +259,34 @@ function SidebarRowLayoutEditor() {
   const [announcement, setAnnouncement] = useState("");
   // Dragging is pointer only: the dialog keeps arrow keys from reaching a keyboard drag, so arrows
   // move a focused item directly instead.
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const sensors = useSensors(
+    useSensor(SidebarPointerSensor, {
+      distance: 4,
+      onAttach: (sensor) => {
+        sensorRef.current = sensor;
+      },
+      onFinish: () => {
+        sensorRef.current = null;
+      },
+    }),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Capture Escape before child popups and release the sensor when the editor unmounts.
+  useLayoutEffect(() => {
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      const sensor = sensorRef.current;
+      if (event.key !== "Escape" || dragRef.current === null || sensor === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      sensor.cancel();
+    };
+    window.addEventListener("keydown", cancelOnEscape, true);
+    return () => {
+      window.removeEventListener("keydown", cancelOnEscape, true);
+      sensorRef.current?.cancel();
+    };
+  }, [sensorRef]);
   const updateDrag = (next: Drag | null) => {
+    // Drop and Escape can arrive before React renders the latest drag state.
     dragRef.current = next;
     setDrag(next);
   };
@@ -289,18 +324,6 @@ function SidebarRowLayoutEditor() {
       );
     endDrag();
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Escape must cancel the drag before the dialog's own Escape handler closes the dialog.
-  useEffect(() => {
-    if (drag === null) return;
-    const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      endDrag();
-    };
-    window.addEventListener("keydown", cancelOnEscape, true);
-    return () => window.removeEventListener("keydown", cancelOnEscape, true);
-  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A moved item remounts in its new line; refocus it before workspace focus recovery scrolls to an older control.
   useLayoutEffect(() => {
     const key = focusKeyRef.current;
@@ -465,9 +488,10 @@ function SidebarRowLayoutEditor() {
         </p>
         <RowHeightChoice layout={layout} />
       </div>
-      {/* The dialog animates with a transform, which would offset a fixed overlay inside it. */}
+      {/* The dialog animates with a transform, which would offset a fixed overlay inside it.
+          Outside it, the overlay must let the release through, or the next click closes the dialog. */}
       {createPortal(
-        <DragOverlay dropAnimation={null} zIndex={100}>
+        <DragOverlay className="pointer-events-none" dropAnimation={null} zIndex={100}>
           {draggedToken ? <ItemChip token={draggedToken} lifted /> : null}
         </DragOverlay>,
         document.body,

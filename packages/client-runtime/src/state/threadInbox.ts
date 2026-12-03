@@ -13,6 +13,7 @@ type WorkingThreadInput = Pick<
   | "interactionMode"
   | "latestRun"
   | "runtime"
+  | "remoteWorking"
 > & {
   readonly tags?: EnvironmentThreadShell["tags"] | undefined;
 };
@@ -20,6 +21,7 @@ type WorkingThreadInput = Pick<
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
   if (thread.pendingSubagentRequest != null) return false;
+  if (thread.remoteWorking) return true;
   const swarmRunning = hasRunningSwarmTag(thread.tags) && thread.runtime?.status !== "failed";
   if (!threadRuntimeIsActive(thread.runtime) && thread.runtime?.status !== "idle" && !swarmRunning)
     return false;

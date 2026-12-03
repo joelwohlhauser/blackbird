@@ -370,9 +370,12 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
 }) {
   return (
     <SidebarFooter>
-      <SidebarHostPressureWarning />
-      <SidebarProviderUpdatePill />
-      <SidebarUpdateArchitectureWarning />
+      {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
+      <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+        <SidebarHostPressureWarning />
+        <SidebarProviderUpdatePill />
+        <SidebarUpdateArchitectureWarning />
+      </div>
       {showsSpaces ? (
         <div className="flex flex-wrap items-center gap-y-1 overflow-x-clip">
           <div className="relative flex min-w-0 flex-auto items-center pr-8 after:absolute after:-right-1 after:h-4 after:w-px after:bg-sidebar-border">

@@ -126,6 +126,7 @@ export const PREVIEW_CAPTURE_SCREENSHOT_CHANNEL = "desktop:preview-capture-scree
 export const PREVIEW_REVEAL_ARTIFACT_CHANNEL = "desktop:preview-reveal-artifact";
 export const PREVIEW_COPY_ARTIFACT_CHANNEL = "desktop:preview-copy-artifact";
 export const PREVIEW_READ_ARTIFACT_IMAGE_CHANNEL = "desktop:preview-read-artifact-image";
+export const PREVIEW_READ_ARTIFACT_CHANNEL = "desktop:preview-read-artifact";
 export const PREVIEW_PICTURE_IN_PICTURE_OPEN_CHANNEL = "desktop:preview-pip-open";
 export const PREVIEW_PICTURE_IN_PICTURE_CLOSE_CHANNEL = "desktop:preview-pip-close";
 export const PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL = "desktop:preview-pip-frame";
