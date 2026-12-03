@@ -1,6 +1,7 @@
 import type {
   SwarmLimits,
   SwarmMetricSample,
+  SwarmModelBucketEntry,
   SwarmProviderLiveQuota,
   SwarmProviderQuotaPolicy,
 } from "@t3tools/contracts";
@@ -11,6 +12,7 @@ import { Badge } from "../ui/badge";
 import { DraftInput } from "../ui/draft-input";
 import { Switch } from "../ui/switch";
 import { SwarmMetricChart } from "./SwarmMetricChart";
+import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
 const SERIES_COLORS = [
   "var(--chart-1, #60a5fa)",
@@ -44,16 +46,25 @@ export function SwarmQuotaPanel({
   quotas,
   limits,
   samples,
+  modelBuckets,
+  modelPolicyNote,
   disabled = false,
   onUpdateLimits,
 }: {
   readonly quotas: ReadonlyArray<SwarmProviderLiveQuota>;
   readonly limits: SwarmLimits;
   readonly samples: ReadonlyArray<SwarmMetricSample>;
+  readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
+  readonly modelPolicyNote?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly onUpdateLimits: (next: SwarmLimits) => void;
 }) {
   const gt = useGT();
+  const tierLabels = {
+    primary: gt("Primary"),
+    rare: gt("Rare"),
+    specialized: gt("Specialized"),
+  };
 
   const updatePolicy = (providerId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
     const current = limits.providerQuotas[providerId] ?? {
@@ -146,6 +157,13 @@ export function SwarmQuotaPanel({
         emptyLabel={gt("Waiting for first quota telemetry sample (polls every 30s)…")}
       />
 
+      {modelPolicyNote?.trim() ? (
+        <div className="rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">{gt("Model Policy Note:")}</span>{" "}
+          {modelPolicyNote.trim()}
+        </div>
+      ) : null}
+
       {sortedQuotas.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
           {gt("No enabled providers configured on this environment.")}
@@ -155,6 +173,11 @@ export function SwarmQuotaPanel({
           {sortedQuotas.map((quota) => {
             const badge = stateBadge(quota.state, gt);
             const weekly = quota.weeklyUsedPercent;
+            const bucketHint = summarizeProviderModelBuckets(
+              modelBuckets,
+              quota.providerInstanceId,
+              tierLabels,
+            );
             return (
               <div
                 key={quota.providerInstanceId}
@@ -179,6 +202,11 @@ export function SwarmQuotaPanel({
                           ? gt(" · {rate}%/hr", { rate: quota.weeklyBurnRatePerHour.toFixed(1) })
                           : ""}
                       </p>
+                      {bucketHint.summary ? (
+                        <p className="mt-0.5 text-3xs text-muted-foreground">
+                          {bucketHint.summary}
+                        </p>
+                      ) : null}
                     </div>
                     <label
                       data-slot="label"

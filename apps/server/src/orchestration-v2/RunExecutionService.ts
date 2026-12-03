@@ -3,8 +3,10 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   extractSwarmIdFromTags,
   hasSwarmCoordinatorTag,
+  hasSwarmDashboardTag,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  stripSwarmFastModeOptions,
   SWARM_ROOT_TAG,
   CommandId,
   type EventId,
@@ -2246,6 +2248,12 @@ export const layer: Layer.Layer<
                 Effect.orElseSucceed(() => null),
               )
             : null);
+        const swarmDefaults = swarmId
+          ? yield* serverSettings.getSettings.pipe(
+              Effect.map((s) => s.swarmDefaults),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
         const swarmContext =
           swarmId && Option.isSome(boardStoreOpt)
             ? yield* boardStoreOpt.value.getSwarmPromptContext(swarmId).pipe(
@@ -2253,11 +2261,22 @@ export const layer: Layer.Layer<
                   const isRoot =
                     input.appThread.tags?.includes(SWARM_ROOT_TAG) === true ||
                     data.swarm.rootThreadId === input.run.threadId;
-                  const isCoordinator = !isRoot && hasSwarmCoordinatorTag(input.appThread.tags);
+                  const isDashboard = !isRoot && hasSwarmDashboardTag(input.appThread.tags);
+                  const isCoordinator =
+                    !isRoot && !isDashboard && hasSwarmCoordinatorTag(input.appThread.tags);
                   return buildSwarmAgentContext(data, {
                     threadId: input.run.threadId,
                     isRoot,
                     isCoordinator,
+                    isDashboard,
+                    ...(swarmDefaults
+                      ? {
+                          modelPolicy: {
+                            buckets: swarmDefaults.modelBuckets,
+                            note: swarmDefaults.modelPolicyNote,
+                          },
+                        }
+                      : {}),
                   });
                 }),
                 Effect.orElseSucceed(() => ""),
@@ -2286,7 +2305,9 @@ export const layer: Layer.Layer<
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
           message: input.message,
-          modelSelection: input.modelSelection,
+          modelSelection: swarmId
+            ? stripSwarmFastModeOptions(input.modelSelection)
+            : input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(instructions.length === 0 ? {} : { agentInstructions: instructions }),

@@ -17,6 +17,7 @@ import {
   SwarmChatSummary,
   SwarmComputeLiveState,
   SwarmLimits,
+  SwarmModelBucketEntry,
   SwarmProviderLiveQuota,
   SwarmRecord,
   TrimmedNonEmptyString,
@@ -71,9 +72,16 @@ const SwarmTool = Tool.make("t3_swarm", {
     compute: Schema.optional(SwarmComputeLiveState),
     chats: Schema.optional(Schema.Array(SwarmChatSummary)),
     totalChatCount: Schema.optional(Schema.Number),
+    modelPolicy: Schema.optional(
+      Schema.Struct({
+        buckets: Schema.Array(SwarmModelBucketEntry),
+        note: Schema.String,
+      }),
+    ),
     spawned: Schema.optional(
       Schema.Struct({
         threadId: Schema.String,
+        workerKey: Schema.optional(Schema.String),
         title: Schema.String,
         branch: Schema.NullOr(Schema.String),
         worktreePath: Schema.NullOr(Schema.String),
@@ -96,7 +104,7 @@ const SwarmTool = Tool.make("t3_swarm", {
 
 const BoardTool = Tool.make("t3_board", {
   description:
-    "Swarm board (channels, tasks, subscriptions, resource locks; defaults `swarmId` from thread). read: compact/paginated channels, messages (`channel`, `since`, `full`), tasks (`status`, `limit`, `includeDescriptions`), single task + comments (`taskId`), locks, subscriptions. create_channel, post (`channel` + `body`), create_task (`title`, optional `blockedBy`), update_task, claim_task, release_task, assign_task (`taskId` + `assigneeThreadId` + optional `note`), comment_task, subscribe (`kind`: channel|task|thread, `target`, optional `mode`: all|mentions, `oneShot`), unsubscribe, acquire_lock / release_lock (`resource`, optional `reason`).",
+    "Swarm board (channels, tasks, subscriptions, resource locks; defaults `swarmId` from thread). Worker identifiers accept full threadId, short worker ID (`W-1`), or unique title. read: compact/paginated channels, messages (`channel`, `since`, `full`), tasks (`status`, `limit`, `includeDescriptions`), single task + comments (`taskId`), locks, subscriptions. create_channel, post (`channel` + `body`), create_task (`title`, optional `blockedBy`, optional `softTimeoutMinutes`), update_task, claim_task, release_task, assign_task (`taskId` + `assigneeThreadId` + optional `note`), comment_task, subscribe (`kind`: channel|task|thread, `target`, optional `mode`: all|mentions, `oneShot`), unsubscribe, acquire_lock / release_lock (`resource`, optional `reason`).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...BOARD_READ_ACTIONS,
@@ -127,6 +135,7 @@ const BoardTool = Tool.make("t3_board", {
     labels: Schema.optional(Schema.Array(Schema.String)),
     blockedBy: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     assigneeThreadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    softTimeoutMinutes: Schema.optional(Schema.NullOr(Schema.Number)),
     expectedClaimEpoch: Schema.optional(Schema.Number),
     limit: Schema.optional(Schema.Number),
     since: Schema.optional(TrimmedNonEmptyString),

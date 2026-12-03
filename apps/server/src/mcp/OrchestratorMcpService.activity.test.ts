@@ -291,8 +291,12 @@ it("readThread preserves caller access errors and prefers activity-run status ov
     Object.assign(projection, {
       runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
     });
-    // An unawaited command (a dev server) does not hold the thread once its turn ends.
+    // Blackbird keeps background commands in waiting until they clear.
     pendingBackgroundTasks = [{ taskId: "dev-server", kind: "command" }];
+    const commandWaiting = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+    expect(commandWaiting.thread.status).toBe("waiting");
+
+    pendingBackgroundTasks = [];
     const released = yield* service.readThread(makeScope(), { threadId: parentThreadId });
     expect(released.thread.status).toBe("completed");
 

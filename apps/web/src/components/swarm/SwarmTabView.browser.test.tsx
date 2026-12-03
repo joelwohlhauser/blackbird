@@ -3,6 +3,7 @@ import {
   IsoDateTime,
   ProjectId,
   ProviderDriverKind,
+  ProviderInstanceId,
   SwarmId,
   type SwarmSnapshot,
   ThreadId,
@@ -39,6 +40,9 @@ function makeFixtureSnapshot(): SwarmSnapshot {
       nextHeartbeatAt: t2,
       pausedProviders: {},
       completionSummary: null,
+      dashboardHtml: null,
+      dashboardUpdatedAt: null,
+      dashboardUpdateCount: 0,
       createdAt: t1,
       updatedAt: t2,
     },
@@ -98,6 +102,7 @@ function makeFixtureSnapshot(): SwarmSnapshot {
       },
       {
         threadId: childThreadId,
+        workerKey: "W-1",
         title: "Implement tests",
         status: "running",
         modelLabel: "GPT-5",
@@ -177,6 +182,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const onUpdateTask = vi.fn(async () => {});
   const onAddComment = vi.fn(async () => {});
   const onOpenChat = vi.fn();
+  const onRefreshDashboard = vi.fn(async () => {});
 
   await using screen = await render(
     <SwarmTabViewContent
@@ -190,6 +196,16 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
       onUpdateTask={onUpdateTask}
       onAddComment={onAddComment}
       onOpenChat={onOpenChat}
+      onRefreshDashboard={onRefreshDashboard}
+      modelBuckets={[
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4-mini",
+          tier: "primary",
+          note: "Fast loop",
+        },
+      ]}
+      modelPolicyNote="Prefer Primary models for workers."
     />,
   );
 
@@ -202,7 +218,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS, with Brief above Tasks
+  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS, with Dashboard above Brief above Tasks
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
@@ -212,8 +228,15 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     screen.container.querySelectorAll('[data-swarm-rail-section="BOARD"] button'),
     (el) => el.textContent?.trim(),
   );
-  expect(boardButtons[0]).toBe("Brief");
-  expect(boardButtons[1]?.startsWith("Tasks")).toBe(true);
+  expect(boardButtons[0]).toBe("Dashboard");
+  expect(boardButtons[1]).toBe("Brief");
+  expect(boardButtons[2]?.startsWith("Tasks")).toBe(true);
+
+  // Dashboard empty state + Generate action
+  await page.getByRole("button", { name: "Dashboard" }).click();
+  await expect.element(page.getByText("No dashboard generated yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Generate dashboard" }).click();
+  expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
 
   // Brief tab: view seeded brief, edit, and save
   await page.getByRole("button", { name: "Brief" }).click();
@@ -231,10 +254,12 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   expect(chatsSection?.textContent).not.toContain("Orchestrator Chat");
   expect(chatsSection?.textContent).toContain("Implement tests");
 
-  // Quota tab: SVG chart, read-only 5h pacing badge, and live limit update callback
+  // Quota tab: SVG chart, read-only 5h pacing badge, model bucket hints/note, and live limit update callback
   await page.getByRole("button", { name: "Quota" }).click();
   await expect.element(page.getByRole("img", { name: "Weekly Quota History" })).toBeVisible();
   await expect.element(page.getByText("5h session: 42% (pacing only)")).toBeVisible();
+  await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();
+  await expect.element(page.getByText(/Prefer Primary models for workers\./)).toBeVisible();
   await expect
     .element(page.getByText("Blocked: orchestrator cannot spawn chats on this provider."))
     .toBeVisible();
@@ -291,11 +316,12 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     body: "Focus on flaky tests.",
   });
 
-  // Chats panel + rail both exclude orchestrator and open spawned chat directly
+  // Chats panel + rail both exclude orchestrator, show W-1 badge, and open spawned chat directly
   await page.getByRole("button", { name: /^CHATS/ }).click();
   await expect.element(page.getByText("Orchestrator Chat")).not.toBeInTheDocument();
+  await expect.element(page.getByText("W-1").first()).toBeVisible();
   await page
-    .getByRole("button", { name: /^Implement tests/ })
+    .getByRole("button", { name: /Implement tests/ })
     .first()
     .click();
   expect(onOpenChat).toHaveBeenCalledWith(ThreadId.make("child-thread-1"));
@@ -524,4 +550,49 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
   const main = screen.container.querySelector("main");
   if (!main) throw new Error("Expected SwarmTabView <main> container");
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+});
+
+it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin", async () => {
+  const base = makeFixtureSnapshot();
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: {
+      ...base.swarm,
+      dashboardHtml: "<!doctype html><html><head></head><body><h1>Swarm Metrics</h1></body></html>",
+      dashboardUpdatedAt: base.swarm.updatedAt,
+      dashboardUpdateCount: 2,
+    },
+    dashboardUpdating: false,
+  };
+  const onRefreshDashboard = vi.fn(async () => {});
+
+  await using screen = await render(
+    <SwarmTabViewContent
+      snapshot={snapshot}
+      onControl={async () => {}}
+      onUpdateLimits={() => {}}
+      onUpdateBrief={async () => {}}
+      onCreateChannel={async () => {}}
+      onPostMessage={async () => {}}
+      onCreateTask={async () => {}}
+      onUpdateTask={async () => {}}
+      onAddComment={async () => {}}
+      onOpenChat={() => {}}
+      onRefreshDashboard={onRefreshDashboard}
+    />,
+  );
+
+  await page.getByRole("button", { name: "Dashboard" }).click();
+  await expect.element(page.getByText(/2 updates/)).toBeVisible();
+  const iframe = screen.container.querySelector(
+    'iframe[title="Swarm dashboard"]',
+  ) as HTMLIFrameElement | null;
+  expect(iframe).not.toBeNull();
+  expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
+  expect(iframe?.getAttribute("srcdoc")).toContain("Content-Security-Policy");
+  expect(iframe?.getAttribute("srcdoc")).toContain("<h1>Swarm Metrics</h1>");
+
+  await page.getByRole("button", { name: "Refresh" }).click();
+  expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
 });

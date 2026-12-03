@@ -62,9 +62,13 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   ThreadId,
+  extractSwarmIdFromTags,
+  extractSwarmWorkerKeyFromTags,
+  hasSwarmDashboardTag,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
+  swarmTagForId,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
@@ -124,6 +128,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SwarmRuntimeService from "../swarm/SwarmRuntimeService.ts";
 import {
   clientModeCeiling,
   type McpInvocationScope,
@@ -1404,6 +1409,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const swarmRuntimeOpt = yield* Effect.serviceOption(SwarmRuntimeService.SwarmRuntimeService);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1519,19 +1525,74 @@ const make = Effect.gen(function* () {
         ? Effect.succeed(parent.thread.projectId)
         : Effect.fail(failure("target_required", missingMessage));
 
+  const resolveSwarmTargetThreadId = Effect.fn("OrchestratorMcpService.resolveSwarmTargetThreadId")(
+    function* (
+      parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
+      rawThreadId: ThreadId,
+    ) {
+      if (parent === undefined) return null;
+      const swarmId = extractSwarmIdFromTags(parent.thread.tags ?? []);
+      if (swarmId === null) return null;
+      if (Option.isSome(swarmRuntimeOpt)) {
+        const resolved = yield* swarmRuntimeOpt.value
+          .resolveSwarmChatThreadId(swarmId, rawThreadId)
+          .pipe(Effect.option);
+        if (Option.isSome(resolved)) return resolved.value;
+      }
+      const familyOf = parent.thread.lineage.rootThreadId ?? parent.thread.id;
+      const snapshot = yield* threadManagement.readShellSnapshot({ familyOf }).pipe(
+        Effect.flatten,
+        Effect.catchCause(() =>
+          Effect.succeed({ threads: [] as ReadonlyArray<OrchestrationV2ThreadShell> }),
+        ),
+      );
+      const swarmTag = swarmTagForId(swarmId);
+      const shells = snapshot.threads.filter(
+        (shell) =>
+          shell.deletedAt === null &&
+          !hasSwarmDashboardTag(shell.tags) &&
+          (shell.id === familyOf || shell.tags?.includes(swarmTag)),
+      );
+      const trimmed = rawThreadId.trim();
+      const upper = trimmed.toUpperCase();
+      const workerMatch = shells.find((s) => extractSwarmWorkerKeyFromTags(s.tags) === upper);
+      if (workerMatch) return workerMatch.id;
+      const lower = trimmed.toLowerCase();
+      const titleMatches = shells.filter((s) => s.title.trim().toLowerCase() === lower);
+      if (titleMatches.length === 1) return titleMatches[0]!.id;
+      if (lower === "orchestrator") return familyOf;
+      if (trimmed.length >= 8) {
+        const suffixMatches = shells.filter((s) => s.id.toLowerCase().endsWith(lower));
+        if (suffixMatches.length === 1) return suffixMatches[0]!.id;
+      }
+      return null;
+    },
+  );
+
   const loadTargetThread = Effect.fn("OrchestratorMcpService.loadTargetThread")(function* (
     scope: McpInvocationScope,
-    threadId: ThreadId,
+    rawThreadId: ThreadId,
+    parent?: Pick<OrchestrationV2ThreadProjection, "thread">,
   ) {
-    const shell = yield* threadManagement
+    let threadId = rawThreadId;
+    let shell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
+    if (shell === null || shell.deletedAt !== null) {
+      const resolvedId = yield* resolveSwarmTargetThreadId(parent, rawThreadId);
+      if (resolvedId !== null) {
+        threadId = resolvedId;
+        shell = yield* threadManagement
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(threadManagementFailure));
+      }
+    }
     if (shell === null || shell.deletedAt !== null) {
       return yield* threadNotFound(
         threadManagement,
         scope,
-        threadId,
-        `Thread ${threadId} was not found.`,
+        rawThreadId,
+        `Thread ${rawThreadId} was not found.`,
       );
     }
     // Keeps legacy import and project validation; callers read only the thread row.
@@ -1548,7 +1609,7 @@ const make = Effect.gen(function* () {
     const target: Pick<OrchestrationV2ThreadProjection, "thread"> =
       caller.parent !== undefined && threadId === caller.parent.thread.id
         ? caller.parent
-        : yield* loadTargetThread(scope, threadId);
+        : yield* loadTargetThread(scope, threadId, caller.parent);
     return { ...caller, target } as const;
   });
 
@@ -1621,19 +1682,29 @@ const make = Effect.gen(function* () {
 
   const loadReadableThread = Effect.fn("OrchestratorMcpService.loadReadableThread")(function* (
     scope: McpInvocationScope,
-    threadId: ThreadId,
+    rawThreadId: ThreadId,
     runLimit: number,
   ) {
     const { parent } = yield* loadCaller(scope, []);
-    const shell = yield* threadManagement
+    let threadId = rawThreadId;
+    let shell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
+    if (shell === null || shell.deletedAt !== null) {
+      const resolvedId = yield* resolveSwarmTargetThreadId(parent, rawThreadId);
+      if (resolvedId !== null) {
+        threadId = resolvedId;
+        shell = yield* threadManagement
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(threadManagementFailure));
+      }
+    }
     if (shell === null || shell.deletedAt !== null) {
       return yield* threadNotFound(
         threadManagement,
         scope,
-        threadId,
-        `Thread ${threadId} is no longer available.`,
+        rawThreadId,
+        `Thread ${rawThreadId} is no longer available.`,
       );
     }
     const input = { projectId: shell.projectId, threadId };
@@ -3698,12 +3769,13 @@ const make = Effect.gen(function* () {
         input.threadId,
         runLimit,
       );
+      const targetThreadId = target.thread.id;
       const view = input.view ?? "messages";
       const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
       const timeline = yield* threadManagement
-        .getTimelinePage(input.threadId, {
+        .getTimelinePage(targetThreadId, {
           ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
           ...(newestFirst
             ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY }
@@ -3817,6 +3889,7 @@ const make = Effect.gen(function* () {
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      const targetThreadId = target.thread.id;
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
 
@@ -3835,7 +3908,7 @@ const make = Effect.gen(function* () {
             requestKey: key,
             operation: "thread-send",
           }),
-          threadId: input.threadId,
+          threadId: targetThreadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
           ...(parent === undefined && scope.client?.senderThread !== undefined
@@ -3856,13 +3929,13 @@ const make = Effect.gen(function* () {
               ? threadManagementFailure(error)
               : failure(
                   "orchestration_error",
-                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  `Unable to send to thread ${targetThreadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                 ),
           ),
         );
       return {
-        threadId: input.threadId,
-        link: threadLinkFor(scope, input.threadId, target.thread.title),
+        threadId: targetThreadId,
+        link: threadLinkFor(scope, targetThreadId, target.thread.title),
         messageId,
         runId: result.run.id,
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
@@ -3872,10 +3945,11 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      const targetThreadId = target.thread.id;
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
-          threadId: input.threadId,
+          threadId: targetThreadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           timeoutMs: Math.min(
             MAX_WAIT_TIMEOUT_MS,
@@ -3901,14 +3975,14 @@ const make = Effect.gen(function* () {
             task.id === taskId &&
             task.origin === "app_owned" &&
             task.threadId === parent.thread.id &&
-            task.childThreadId === input.threadId &&
+            task.childThreadId === targetThreadId &&
             task.completionDelivery?.state !== "disposed" &&
             (result.run?.delegatedTaskId !== undefined || task.result === null),
         );
       // A child waiting on a question or approval needs an answer, not a wake.
       const childRequests = ownedTask
         ? (yield* threadManagement
-            .getThreadRecords(input.threadId, ["runtimeRequests"])
+            .getThreadRecords(targetThreadId, ["runtimeRequests"])
             .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
         : [];
       const wakesCaller =
@@ -3917,7 +3991,7 @@ const make = Effect.gen(function* () {
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
       return {
-        threadId: input.threadId,
+        threadId: targetThreadId,
         runId: result.run?.id ?? null,
         status,
         timedOut: result.timedOut,
@@ -3932,6 +4006,7 @@ const make = Effect.gen(function* () {
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      const targetThreadId = target.thread.id;
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
       const key = yield* requestKey(input.clientRequestId);
@@ -3943,12 +4018,12 @@ const make = Effect.gen(function* () {
         // The cause goes to the log; the caller learns only that the stop failed.
         const stopFailed = (error: unknown) =>
           Effect.logWarning("orchestrator-mcp.thread-stop-failed", {
-            threadId: input.threadId,
+            threadId: targetThreadId,
             error,
           }).pipe(
             Effect.andThen(
               Effect.fail(
-                failure("orchestration_error", `Unable to stop thread ${input.threadId}.`),
+                failure("orchestration_error", `Unable to stop thread ${targetThreadId}.`),
               ),
             ),
           );
@@ -3956,13 +4031,13 @@ const make = Effect.gen(function* () {
           .dispatch({
             type: "thread.stop",
             commandId,
-            threadId: input.threadId,
+            threadId: targetThreadId,
             reason,
           })
           .pipe(Effect.catch(stopFailed));
         // A retry with the same clientRequestId repeats only the stops that failed.
         yield* threadManagement
-          .stopDelegatedTasks({ threadId: input.threadId, commandId, reason })
+          .stopDelegatedTasks({ threadId: targetThreadId, commandId, reason })
           .pipe(Effect.catch(stopFailed));
         // The run this stop interrupted, from its own events, so a retry
         // reports the same run even if another has started since. Stop also
@@ -3976,7 +4051,7 @@ const make = Effect.gen(function* () {
               event.payload.providerTurnId !== null),
         )?.event.runId;
         return {
-          threadId: input.threadId,
+          threadId: targetThreadId,
           runId: interrupted ?? null,
           status: interrupted === undefined ? "no_active_run" : "interrupt_requested",
         } satisfies OrchestratorMcpThreadInterruptResult;
@@ -3989,7 +4064,7 @@ const make = Effect.gen(function* () {
             requestKey: key,
             operation: "thread-interrupt",
           }),
-          threadId: input.threadId,
+          threadId: targetThreadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           reason: agentStopReason(input.reason),
         })
@@ -3999,19 +4074,19 @@ const make = Effect.gen(function* () {
               ? threadManagementFailure(error)
               : failure(
                   "orchestration_error",
-                  `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  `Unable to interrupt thread ${targetThreadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                 ),
           ),
         );
       if (result.type === "no_active_run") {
         return {
-          threadId: input.threadId,
+          threadId: targetThreadId,
           runId: null,
           status: "no_active_run",
         } satisfies OrchestratorMcpThreadInterruptResult;
       }
       return {
-        threadId: input.threadId,
+        threadId: targetThreadId,
         runId: result.run.id,
         status: result.type === "already_terminal" ? result.run.status : "interrupt_requested",
       } satisfies OrchestratorMcpThreadInterruptResult;

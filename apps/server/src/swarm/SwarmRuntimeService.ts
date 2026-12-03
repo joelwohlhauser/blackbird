@@ -14,6 +14,8 @@ import {
   type BoardTaskStatus,
   type BoardUpdateTaskInput,
   CommandId,
+  DEFAULT_MODEL_BY_PROVIDER,
+  DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   IsoDateTime,
   MessageId,
   type ModelSelection,
@@ -22,9 +24,11 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   SWARM_COORDINATOR_TAG,
+  SWARM_DASHBOARD_TAG,
   SWARM_MAX_SPAWN_DEPTH,
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
+  type ServerProvider,
   type SwarmChatRole,
   type SwarmChatSummary,
   type SwarmControlInput,
@@ -44,9 +48,13 @@ import {
   defaultSwarmLimitsFromDefaults,
   extractSwarmDepthFromTags,
   extractSwarmIdFromTags,
+  extractSwarmWorkerKeyFromTags,
   hasSwarmCoordinatorTag,
+  hasSwarmDashboardTag,
+  stripSwarmFastModeOptions,
   swarmDepthTag,
   swarmTagForId,
+  swarmWorkerKeyTag,
   truncateSwarmBrief,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -57,6 +65,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
@@ -72,13 +81,19 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { type BoardLockHandoff, BoardStore, hasUnresolvedDependencies } from "./BoardStore.ts";
-import { SwarmQuotaMonitor } from "./SwarmQuotaMonitor.ts";
+import {
+  SWARM_CONCLUDE_GRACE_MS,
+  SwarmQuotaMonitor,
+  formatResetCountdown,
+} from "./SwarmQuotaMonitor.ts";
 
 const HEARTBEAT_CHECK_INTERVAL = Duration.seconds(15);
 const LEASE_RENEWAL_INTERVAL = Duration.seconds(60);
 const TELEMETRY_STREAM_INTERVAL = Duration.seconds(10);
 const CHANNEL_WAKE_COALESCE_WINDOW_MS = 5_000;
 const AUTO_WAKE_MESSAGE_MAX_CHARS = 1_800;
+const DASHBOARD_DEBOUNCE_MS = 5 * 60 * 1000;
+const DASHBOARD_MAX_HTML_CHARS = 256 * 1024;
 const MIN_HEARTBEAT_SEC = 30;
 const MAX_HEARTBEAT_SEC = 3600;
 
@@ -99,6 +114,7 @@ export interface SpawnSwarmChatInput {
 
 export interface SpawnSwarmChatResult {
   readonly threadId: ThreadId;
+  readonly workerKey: string;
   readonly title: string;
   readonly branch: string | null;
   readonly worktreePath: string | null;
@@ -136,6 +152,30 @@ const truncatePreviewText = (raw: string, maxChars: number, hint: string): strin
   return `${trimmed.slice(0, maxChars).trimEnd()}\n… [${hint}]`;
 };
 
+function extractDashboardHtml(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const fenced = trimmed.match(/```(?:html)?\s*\n?([\s\S]*?)```/i);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  const doctypeIdx = candidate.search(/<!doctype\s+html/i);
+  const htmlStart = doctypeIdx >= 0 ? doctypeIdx : candidate.search(/<html[\s>]/i);
+  if (htmlStart >= 0) {
+    const sliced = candidate.slice(htmlStart);
+    const htmlEndMatch = /<\/html>/i.exec(sliced);
+    const extracted =
+      htmlEndMatch !== null ? sliced.slice(0, htmlEndMatch.index + htmlEndMatch[0].length) : sliced;
+    return extracted.length > DASHBOARD_MAX_HTML_CHARS
+      ? extracted.slice(0, DASHBOARD_MAX_HTML_CHARS)
+      : extracted;
+  }
+  if (fenced && candidate.length > 0 && candidate.includes("<")) {
+    return candidate.length > DASHBOARD_MAX_HTML_CHARS
+      ? candidate.slice(0, DASHBOARD_MAX_HTML_CHARS)
+      : candidate;
+  }
+  return null;
+}
+
 export class SwarmRuntimeService extends Context.Service<
   SwarmRuntimeService,
   {
@@ -159,6 +199,14 @@ export class SwarmRuntimeService extends Context.Service<
     readonly updateBrief: (
       input: SwarmUpdateBriefInput,
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
+    readonly refreshDashboard: (
+      swarmId: SwarmId,
+      options?: { readonly force?: boolean | undefined },
+    ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
+    readonly resolveSwarmChatThreadId: (
+      swarmId: SwarmId,
+      identifier: string,
+    ) => Effect.Effect<ThreadId, SwarmRequestError>;
     readonly control: (
       input: SwarmControlInput & { readonly skipSelfWake?: boolean | undefined },
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
@@ -172,7 +220,7 @@ export class SwarmRuntimeService extends Context.Service<
     readonly assignTask: (input: {
       readonly swarmId: SwarmId;
       readonly taskId: string;
-      readonly threadId: ThreadId;
+      readonly threadId: ThreadId | string;
       readonly note?: string | undefined;
     }) => Effect.Effect<BoardTask, SwarmRequestError>;
     readonly createChannel: (
@@ -293,17 +341,38 @@ const make = Effect.gen(function* () {
   );
   const lastChannelWakeAtRef = yield* Ref.make(new Map<string, number>());
   const reportedRootEditIdsRef = yield* Ref.make(new Map<SwarmId, Set<string>>());
+  const dashboardLastTriggerMsRef = yield* Ref.make(new Map<SwarmId, number>());
+  const dashboardInFlightRef = yield* Ref.make(new Set<SwarmId>());
+  const dashboardPendingRef = yield* Ref.make(new Set<SwarmId>());
+  const autoDashboardActiveRef = yield* Ref.make(false);
+  const dashboardUiPubSub = yield* PubSub.unbounded<SwarmId>();
+
+  const clearDashboardInFlight = (swarmId: SwarmId) =>
+    Ref.modify(dashboardInFlightRef, (current) => {
+      if (!current.has(swarmId)) return [false, current] as const;
+      const next = new Set(current);
+      next.delete(swarmId);
+      return [true, next] as const;
+    }).pipe(
+      Effect.flatMap((changed) =>
+        changed ? PubSub.publish(dashboardUiPubSub, swarmId) : Effect.void,
+      ),
+    );
 
   const listSwarmShells = Effect.fn("SwarmRuntimeService.listSwarmShells")(function* (
     swarm: SwarmRecord,
+    options?: { readonly includeDashboard?: boolean | undefined },
   ): Effect.fn.Return<ReadonlyArray<OrchestrationV2ThreadShell>> {
     const swarmTag = swarmTagForId(swarm.id);
+    const includeDashboard = options?.includeDashboard === true;
     const snapshot = yield* threads.readShellSnapshot({ familyOf: swarm.rootThreadId }).pipe(
       Effect.flatten,
       Effect.orElseSucceed(() => ({ threads: [] as ReadonlyArray<OrchestrationV2ThreadShell> })),
     );
     const matching = snapshot.threads.filter(
-      (thread) => thread.id === swarm.rootThreadId || thread.tags?.includes(swarmTag),
+      (thread) =>
+        (thread.id === swarm.rootThreadId || thread.tags?.includes(swarmTag)) &&
+        (includeDashboard || !hasSwarmDashboardTag(thread.tags)),
     );
     if (matching.some((t) => t.id === swarm.rootThreadId)) {
       return matching;
@@ -318,7 +387,7 @@ const make = Effect.gen(function* () {
     swarm: SwarmRecord,
   ): Effect.fn.Return<ReadonlyArray<SwarmChatSummary>> {
     const [shells, providers] = yield* Effect.all([
-      listSwarmShells(swarm),
+      listSwarmShells(swarm, { includeDashboard: false }),
       providerRegistry.getProviders,
     ]);
     return shells.map((shell) => {
@@ -332,8 +401,10 @@ const make = Effect.gen(function* () {
           ? "coordinator"
           : "worker";
       const depth = isOrchestrator ? 0 : extractSwarmDepthFromTags(shell.tags);
+      const workerKey = isOrchestrator ? null : extractSwarmWorkerKeyFromTags(shell.tags);
       return {
         threadId: shell.id,
+        ...(workerKey ? { workerKey } : {}),
         title: shell.title,
         status: shell.status,
         modelLabel,
@@ -351,11 +422,12 @@ const make = Effect.gen(function* () {
   const buildSnapshotFromData = Effect.fn("SwarmRuntimeService.buildSnapshotFromData")(function* (
     swarm: SwarmRecord,
   ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
-    const [data, chats, quotas, compute] = yield* Effect.all([
+    const [data, chats, quotas, compute, dashboardInFlight] = yield* Effect.all([
       boardStore.listSwarmData(swarm.id),
       buildChatSummaries(swarm),
       quotaMonitor.getProviderQuotas(swarm),
       quotaMonitor.getComputeState(swarm),
+      Ref.get(dashboardInFlightRef),
     ]);
     return {
       swarm: data.swarm,
@@ -372,6 +444,7 @@ const make = Effect.gen(function* () {
       ...(data.orchestratorDirectEditCount !== undefined
         ? { orchestratorDirectEditCount: data.orchestratorDirectEditCount }
         : {}),
+      dashboardUpdating: dashboardInFlight.has(swarm.id),
     };
   });
 
@@ -574,8 +647,11 @@ const make = Effect.gen(function* () {
   const haltSwarmThreads = Effect.fn("SwarmRuntimeService.haltSwarmThreads")(function* (
     swarm: SwarmRecord,
     reason: string,
+    options?: { readonly includeDashboard?: boolean | undefined },
   ) {
-    const shells = yield* listSwarmShells(swarm);
+    const shells = yield* listSwarmShells(swarm, {
+      includeDashboard: options?.includeDashboard === true,
+    });
     for (const shell of shells) {
       const targetProjectId = shell.projectId ?? swarm.projectId;
       const runsResult = yield* threads
@@ -622,6 +698,71 @@ const make = Effect.gen(function* () {
       });
     }
   });
+
+  const sendWrapUpPrompt = Effect.fn("SwarmRuntimeService.sendWrapUpPrompt")(function* (
+    fallbackProjectId: SwarmRecord["projectId"],
+    threadId: ThreadId,
+    reason: string,
+  ) {
+    yield* sendAutoWake(
+      fallbackProjectId,
+      threadId,
+      `[Swarm Wrap-Up] ${reason} Stop further exploration now. Persist your artifacts, record verified results and ruled-out dead ends in workspace notes/ and the board, update your task status (done or blocked), and finish cleanly.`,
+    );
+  });
+
+  const resolveSwarmChatThreadId = Effect.fn("SwarmRuntimeService.resolveSwarmChatThreadId")(
+    function* (swarmId: SwarmId, rawIdentifier: string) {
+      const trimmed = rawIdentifier.trim();
+      if (!trimmed) {
+        return yield* new SwarmRequestError({
+          code: "invalid_input",
+          message: "Thread identifier cannot be empty.",
+        });
+      }
+      const swarm = yield* boardStore.requireSwarm(swarmId);
+      const shells = (yield* listSwarmShells(swarm, { includeDashboard: false })).filter(
+        (shell) => shell.deletedAt === null,
+      );
+
+      const exactIdMatch = shells.find((s) => s.id === trimmed);
+      if (exactIdMatch) return exactIdMatch.id;
+
+      const upper = trimmed.toUpperCase();
+      const workerKeyMatch = shells.find((s) => extractSwarmWorkerKeyFromTags(s.tags) === upper);
+      if (workerKeyMatch) return workerKeyMatch.id;
+
+      const lower = trimmed.toLowerCase();
+      const titleMatches = shells.filter((s) => s.title.trim().toLowerCase() === lower);
+      if (titleMatches.length === 1) return titleMatches[0]!.id;
+      if (titleMatches.length > 1) {
+        return yield* new SwarmRequestError({
+          code: "invalid_input",
+          message: `Multiple swarm chats match title "${trimmed}". Use a short worker ID (W-1, W-2) or full threadId.`,
+        });
+      }
+
+      if (lower === "orchestrator") {
+        return swarm.rootThreadId;
+      }
+
+      if (trimmed.length >= 8) {
+        const suffixMatches = shells.filter((s) => s.id.toLowerCase().endsWith(lower));
+        if (suffixMatches.length === 1) return suffixMatches[0]!.id;
+        if (suffixMatches.length > 1) {
+          return yield* new SwarmRequestError({
+            code: "invalid_input",
+            message: `Multiple swarm chats match suffix "${trimmed}".`,
+          });
+        }
+      }
+
+      return yield* new SwarmRequestError({
+        code: "not_found",
+        message: `Thread "${trimmed}" does not belong to swarm "${swarm.id}".`,
+      });
+    },
+  );
 
   const syncTightestComputeLimits = Effect.fn("SwarmRuntimeService.syncTightestComputeLimits")(
     function* () {
@@ -792,6 +933,9 @@ const make = Effect.gen(function* () {
       (c) => c.name !== "general" && c.createdAt > prev.lastCheckedAtIso,
     );
 
+    const spawnAdmissible =
+      readyOpenTasks.length > 0 ? yield* quotaMonitor.canSpawnAny(swarm) : true;
+
     const hasActionableChanges =
       reclaimed.length > 0 ||
       promotedLocks.length > 0 ||
@@ -799,8 +943,8 @@ const make = Effect.gen(function* () {
       strandedTasks.length > 0 ||
       failedNewlySettled.length > 0 ||
       (runningChildren.length === 0 &&
-        (newlySettledChildren.length > 0 || readyOpenTasks.length > 0)) ||
-      (runningChildren.length > 0 && staleReadyOpenTasks.length > 0);
+        (newlySettledChildren.length > 0 || (readyOpenTasks.length > 0 && spawnAdmissible))) ||
+      (runningChildren.length > 0 && staleReadyOpenTasks.length > 0 && spawnAdmissible);
     const shouldNotifyAllDone =
       !hasActionableChanges &&
       promptData.tasks.length > 0 &&
@@ -841,8 +985,10 @@ const make = Effect.gen(function* () {
           q.weeklyUsedPercent === null
             ? "n/a"
             : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
+        const countdown = formatResetCountdown(q.weeklyResetsAt, nowMs);
+        const r = countdown ? ` (resets in ${countdown})` : "";
         const s = q.sessionUsedPercent === null ? "" : ` (5h: ${q.sessionUsedPercent.toFixed(0)}%)`;
-        return `${q.label}: ${q.state} weekly=${w}${s}`;
+        return `${q.label}: ${q.state} weekly=${w}${r}${s}`;
       })
       .join("; ");
     const lines = [
@@ -885,6 +1031,264 @@ const make = Effect.gen(function* () {
     yield* sendAutoWake(swarm.projectId, swarm.rootThreadId, lines);
   });
 
+  const isUsableProvider = (provider: ServerProvider): boolean =>
+    provider.enabled && provider.status !== "disabled" && provider.availability !== "unavailable";
+
+  const resolveDashboardModelSelection = Effect.fn(
+    "SwarmRuntimeService.resolveDashboardModelSelection",
+  )(function* (
+    swarm: SwarmRecord,
+    rootShell: OrchestrationV2ThreadShell | null,
+  ): Effect.fn.Return<ModelSelection, SwarmRequestError> {
+    const [settings, providers] = yield* Effect.all([
+      serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
+      providerRegistry.getProviders,
+    ]);
+    const usableProviders = providers.filter(isUsableProvider);
+    const configured = settings?.swarmDefaults?.dashboardModel ?? null;
+    if (configured) {
+      const match = usableProviders.find((p) => p.instanceId === configured.instanceId);
+      if (match) {
+        return stripSwarmFastModeOptions({
+          instanceId: match.instanceId,
+          model: configured.model,
+        });
+      }
+    }
+    for (const provider of usableProviders) {
+      const candidateSlug = DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[provider.driver];
+      if (!candidateSlug) continue;
+      if (provider.models.length === 0 || provider.models.some((m) => m.slug === candidateSlug)) {
+        return stripSwarmFastModeOptions({
+          instanceId: provider.instanceId,
+          model: candidateSlug,
+        });
+      }
+    }
+    if (rootShell?.modelSelection) {
+      return stripSwarmFastModeOptions(rootShell.modelSelection);
+    }
+    const first = usableProviders[0];
+    if (first) {
+      const model = first.models[0]?.slug ?? DEFAULT_MODEL_BY_PROVIDER[first.driver];
+      if (model) {
+        return stripSwarmFastModeOptions({
+          instanceId: first.instanceId,
+          model,
+        });
+      }
+    }
+    return yield* new SwarmRequestError({
+      code: "provider_blocked",
+      message: `No enabled provider is available to update the dashboard for swarm "${swarm.id}".`,
+    });
+  });
+
+  const buildDashboardPrompt = Effect.fn("SwarmRuntimeService.buildDashboardPrompt")(function* (
+    swarm: SwarmRecord,
+    workspaceRoot: string | null,
+  ) {
+    const [data, chats, quotas, compute] = yield* Effect.all([
+      boardStore.listSwarmData(swarm.id),
+      buildChatSummaries(swarm),
+      quotaMonitor.getProviderQuotas(swarm),
+      quotaMonitor.getComputeState(swarm),
+    ]);
+    const generalChannel = data.channels.find((c) => c.name === "general");
+    const generalMessages = (
+      generalChannel
+        ? data.messages.filter((m) => m.channelId === generalChannel.id)
+        : data.messages
+    ).slice(-15);
+    const counts = {
+      open: data.tasks.filter((t) => t.status === "open").length,
+      inProgress: data.tasks.filter((t) => t.status === "in_progress").length,
+      blocked: data.tasks.filter((t) => t.status === "blocked").length,
+      done: data.tasks.filter((t) => t.status === "done").length,
+      cancelled: data.tasks.filter((t) => t.status === "cancelled").length,
+    };
+    const taskLines = data.tasks
+      .slice(-30)
+      .map((t) => `- ${t.key} [${t.status}] (${t.priority}): ${t.title}`)
+      .join("\n");
+    const messageLines = generalMessages
+      .map(
+        (m) =>
+          `- [${m.createdAt}] ${m.authorLabel}: ${m.body.replace(/\s+/g, " ").trim().slice(0, 400)}`,
+      )
+      .join("\n");
+    const quotaLines = quotas
+      .filter((q) => q.enabled)
+      .map(
+        (q) =>
+          `- ${q.label}: ${q.state} weekly=${q.weeklyUsedPercent === null ? "n/a" : `${q.weeklyUsedPercent.toFixed(0)}%`}/${q.hardLimitPercent}%`,
+      )
+      .join("\n");
+    const prevHtml = swarm.dashboardHtml
+      ? swarm.dashboardHtml.length > 24_000
+        ? `${swarm.dashboardHtml.slice(0, 24_000)}\n<!-- truncated -->`
+        : swarm.dashboardHtml
+      : null;
+
+    return [
+      `Update the live HTML dashboard for swarm "${swarm.title}" (status: ${swarm.status}, started: ${swarm.createdAt}, updates so far: ${swarm.dashboardUpdateCount}).`,
+      workspaceRoot
+        ? `Workspace root: ${workspaceRoot}. Read files under notes/ (if present) READ-ONLY to extract real metrics, experiment/benchmark history, findings, security checks, or changelog items. Never edit files or call swarm/board write tools.`
+        : "Do not edit files or modify the swarm board.",
+      `Brief:\n${swarm.brief.trim() || "(none)"}`,
+      `Tasks (open=${counts.open}, in_progress=${counts.inProgress}, blocked=${counts.blocked}, done=${counts.done}, cancelled=${counts.cancelled}):\n${taskLines || "(none)"}`,
+      `Chats (${chats.filter((c) => !c.isOrchestrator).length} workers):\n${
+        chats
+          .filter((c) => !c.isOrchestrator)
+          .slice(0, 20)
+          .map(
+            (c) =>
+              `- ${c.workerKey ? `${c.workerKey} ` : ""}${c.title} [${c.status}] (${c.modelLabel})`,
+          )
+          .join("\n") || "(none)"
+      }`,
+      `Resources: CPU ${compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}%\n${quotaLines}`,
+      `Recent #general messages:\n${messageLines || "(none)"}`,
+      prevHtml
+        ? `Previous dashboard HTML to evolve cleanly (preserve helpful layout & historical series if still valid):\n\`\`\`html\n${prevHtml}\n\`\`\``
+        : "",
+      [
+        "Output requirements:",
+        "- Return ONLY one complete, self-contained HTML document (`<!doctype html><html>...</html>`) wrapped in a ```html fenced block.",
+        "- Match a dark `#111111` charcoal theme (`color-scheme: dark`, crisp `#18181b` cards, subtle `#27272a` borders, clean system sans + monospace numbers).",
+        "- Zero external CDNs, fonts, images, or fetch calls (strict CSP blocks network requests). Draw charts using inline SVG or inline Canvas JS.",
+        "- Adapt sections dynamically to the domain (e.g. score trajectory & experiment stats for hillclimbing; coverage, findings & severity breakdown for security; milestones, changelog & test status for product engineering).",
+      ].join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  });
+
+  const refreshDashboard = Effect.fn("SwarmRuntimeService.refreshDashboard")(function* (
+    swarmId: SwarmId,
+    options?: { readonly force?: boolean | undefined },
+  ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
+    const swarm = yield* boardStore.requireSwarm(swarmId);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const inFlight = yield* Ref.get(dashboardInFlightRef);
+    if (inFlight.has(swarm.id)) {
+      if (options?.force !== true) {
+        yield* Ref.update(dashboardPendingRef, (s) => new Set(s).add(swarm.id));
+      }
+      return yield* buildSnapshotFromData(swarm);
+    }
+
+    const lastTrigger = (yield* Ref.get(dashboardLastTriggerMsRef)).get(swarm.id) ?? 0;
+    if (options?.force !== true && lastTrigger > 0 && nowMs - lastTrigger < DASHBOARD_DEBOUNCE_MS) {
+      yield* Ref.update(dashboardPendingRef, (s) => new Set(s).add(swarm.id));
+      return yield* buildSnapshotFromData(swarm);
+    }
+
+    const rootShell = yield* threads
+      .getThreadShell(swarm.rootThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const modelSelection = yield* resolveDashboardModelSelection(swarm, rootShell);
+
+    yield* Ref.update(dashboardInFlightRef, (s) => new Set(s).add(swarm.id));
+    yield* Ref.update(dashboardLastTriggerMsRef, (m) => {
+      const next = new Map(m);
+      next.set(swarm.id, nowMs);
+      return next;
+    });
+    yield* Ref.update(dashboardPendingRef, (s) => {
+      if (!s.has(swarm.id)) return s;
+      const next = new Set(s);
+      next.delete(swarm.id);
+      return next;
+    });
+    yield* PubSub.publish(dashboardUiPubSub, swarm.id);
+
+    const projectOpt = yield* projectService
+      .getById(swarm.projectId, { includeDeleted: true })
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const workspaceRoot = projectOpt._tag === "Some" ? projectOpt.value.workspaceRoot : null;
+    const prompt = yield* buildDashboardPrompt(swarm, workspaceRoot).pipe(
+      Effect.tapError(() => clearDashboardInFlight(swarm.id)),
+    );
+
+    const allShells = yield* listSwarmShells(swarm, { includeDashboard: true });
+    const existingDashboardShell = allShells.find(
+      (s) => s.deletedAt === null && hasSwarmDashboardTag(s.tags),
+    );
+
+    if (existingDashboardShell) {
+      const commandId = CommandId.make(`swarm:dash-cmd:${yield* random.uuidV4()}`);
+      const messageId = MessageId.make(`swarm:dash-msg:${yield* random.uuidV4()}`);
+      const sendResult = yield* threads
+        .sendToThread({
+          projectId: existingDashboardShell.projectId ?? swarm.projectId,
+          commandId,
+          threadId: existingDashboardShell.id,
+          messageId,
+          text: prompt,
+          attachments: [],
+          mode: "auto",
+          freshContext: true,
+          modelSelection,
+          createdBy: "system",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.tapError(() => clearDashboardInFlight(swarm.id)),
+          Effect.mapError(
+            () =>
+              new SwarmRequestError({
+                code: "conflict",
+                message: "Failed to trigger dashboard refresh turn.",
+              }),
+          ),
+        );
+      void sendResult;
+    } else {
+      const launchCommandId = CommandId.make(`swarm:dash-launch:${yield* random.uuidV4()}`);
+      yield* threadLaunch
+        .launch({
+          commandId: launchCommandId,
+          projectId: swarm.projectId,
+          title: "Swarm Dashboard Reporter",
+          titleRenamed: true,
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          workspaceStrategy: {
+            type: "root",
+            ...(rootShell?.branch ? { branch: rootShell.branch } : {}),
+          },
+          tags: [swarmTagForId(swarm.id), SWARM_DASHBOARD_TAG],
+          swarmParentThreadId: swarm.rootThreadId,
+          createdBy: "system",
+          creationSource: "server",
+          initialMessage: {
+            text: prompt,
+            attachments: [],
+          },
+        })
+        .pipe(
+          Effect.tapError(() => clearDashboardInFlight(swarm.id)),
+          Effect.mapError(
+            (err) =>
+              new SwarmRequestError({
+                code: "conflict",
+                message: `Failed to launch dashboard reporter: ${err.message}`,
+              }),
+          ),
+        );
+    }
+
+    return yield* buildSnapshotFromData(swarm);
+  });
+
+  const maybeTriggerAutoDashboard = Effect.fn("SwarmRuntimeService.maybeTriggerAutoDashboard")(
+    function* (swarmId: SwarmId) {
+      if (!(yield* Ref.get(autoDashboardActiveRef))) return;
+      yield* refreshDashboard(swarmId, { force: false }).pipe(Effect.ignore, Effect.forkDetach);
+    },
+  );
   const control: SwarmRuntimeService["Service"]["control"] = Effect.fn(
     "SwarmRuntimeService.control",
   )(function* (input) {
@@ -898,6 +1302,54 @@ const make = Effect.gen(function* () {
           status: "draining",
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, false);
+        const shells = yield* listSwarmShells(swarm, { includeDashboard: false });
+        const activeWorkers = shells.filter(
+          (shell) =>
+            shell.id !== swarm.rootThreadId &&
+            (shell.activeRunId != null || shell.status === "running"),
+        );
+        for (const worker of activeWorkers) {
+          yield* sendWrapUpPrompt(
+            worker.projectId ?? swarm.projectId,
+            worker.id,
+            "Swarm is draining.",
+          );
+        }
+        if (activeWorkers.length > 0) {
+          yield* Effect.gen(function* () {
+            yield* Effect.sleep(Duration.millis(SWARM_CONCLUDE_GRACE_MS));
+            const latestOpt = yield* boardStore.getSwarm(swarm.id);
+            if (latestOpt._tag !== "Some" || latestOpt.value.status !== "draining") {
+              return;
+            }
+            const latestShells = yield* listSwarmShells(latestOpt.value, {
+              includeDashboard: false,
+            });
+            for (const worker of activeWorkers) {
+              const current = latestShells.find((s) => s.id === worker.id);
+              if (!current) continue;
+              if (current.activeRunId != null || current.status === "running") {
+                const targetProjectId = current.projectId ?? latestOpt.value.projectId;
+                const interruptCommandId = CommandId.make(
+                  `swarm:drain-interrupt:${yield* random.uuidV4()}`,
+                );
+                yield* threads
+                  .interruptThread({
+                    projectId: targetProjectId,
+                    threadId: current.id,
+                    commandId: interruptCommandId,
+                    reason: "Swarm drain grace period elapsed.",
+                  })
+                  .pipe(Effect.ignore);
+                yield* boardStore.releaseLeasesForThread({
+                  swarmId: latestOpt.value.id,
+                  threadId: current.id,
+                  resetStatusToOpen: true,
+                });
+              }
+            }
+          }).pipe(Effect.ignore, Effect.forkDetach);
+        }
         break;
       }
       case "pause": {
@@ -946,7 +1398,19 @@ const make = Effect.gen(function* () {
           nextHeartbeatAt: null,
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, false);
-        yield* haltSwarmThreads(swarm, "Swarm stopped.");
+        yield* Ref.update(dashboardInFlightRef, (s) => {
+          if (!s.has(swarm.id)) return s;
+          const next = new Set(s);
+          next.delete(swarm.id);
+          return next;
+        });
+        yield* Ref.update(dashboardPendingRef, (s) => {
+          if (!s.has(swarm.id)) return s;
+          const next = new Set(s);
+          next.delete(swarm.id);
+          return next;
+        });
+        yield* haltSwarmThreads(swarm, "Swarm stopped.", { includeDashboard: true });
         break;
       }
       case "finish": {
@@ -989,6 +1453,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.ignore);
         }
+        yield* maybeTriggerAutoDashboard(swarm.id);
         break;
       }
       case "check_now": {
@@ -1090,11 +1555,26 @@ const make = Effect.gen(function* () {
     const rootShell = yield* threads
       .getThreadShell(swarm.rootThreadId)
       .pipe(Effect.orElseSucceed(() => null));
-    const modelSelection = input.modelSelection ?? rootShell?.modelSelection;
-    if (!modelSelection) {
+    const rawModelSelection = input.modelSelection ?? rootShell?.modelSelection;
+    if (!rawModelSelection) {
       return yield* new SwarmRequestError({
         code: "invalid_input",
         message: "No model selection provided and root orchestrator thread has no model.",
+      });
+    }
+    const modelSelection = stripSwarmFastModeOptions(rawModelSelection);
+
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const configuredBuckets = (settings?.swarmDefaults?.modelBuckets ?? []).filter(
+      (entry) => entry.instanceId === modelSelection.instanceId,
+    );
+    if (
+      configuredBuckets.length > 0 &&
+      !configuredBuckets.some((entry) => entry.model === modelSelection.model)
+    ) {
+      return yield* new SwarmRequestError({
+        code: "provider_blocked",
+        message: `Model "${modelSelection.model}" is not in the configured Swarm model policy for "${modelSelection.instanceId}". Allowed models: ${configuredBuckets.map((entry) => `${entry.model} (${entry.tier})`).join(", ")}.`,
       });
     }
 
@@ -1109,6 +1589,8 @@ const make = Effect.gen(function* () {
         message: "Provide `prompt` when spawning a chat without `taskId`.",
       });
     }
+
+    const workerKey = yield* boardStore.allocateWorkerKey(swarm.id);
 
     const runtimeMode = input.runtimeMode ?? rootShell?.runtimeMode ?? "auto";
     const interactionMode = input.interactionMode ?? rootShell?.interactionMode ?? "default";
@@ -1138,6 +1620,7 @@ const make = Effect.gen(function* () {
     const tags = [
       swarmTagForId(swarm.id),
       swarmDepthTag(childDepth),
+      swarmWorkerKeyTag(workerKey),
       ...(requestedRole === "coordinator" ? [SWARM_COORDINATOR_TAG] : []),
     ];
 
@@ -1189,6 +1672,7 @@ const make = Effect.gen(function* () {
 
     return {
       threadId: launched.threadId,
+      workerKey,
       title: launched.projection.thread.title,
       branch,
       worktreePath,
@@ -1201,7 +1685,7 @@ const make = Effect.gen(function* () {
   const assignTask = Effect.fn("SwarmRuntimeService.assignTask")(function* (input: {
     readonly swarmId: SwarmId;
     readonly taskId: string;
-    readonly threadId: ThreadId;
+    readonly threadId: ThreadId | string;
     readonly note?: string | undefined;
   }) {
     const swarm = yield* boardStore.requireSwarm(input.swarmId);
@@ -1211,8 +1695,9 @@ const make = Effect.gen(function* () {
         message: `Cannot assign tasks while swarm "${swarm.title}" is ${swarm.status}.`,
       });
     }
+    const resolvedThreadId = yield* resolveSwarmChatThreadId(swarm.id, input.threadId);
     const targetShell = yield* threads
-      .getThreadShell(input.threadId)
+      .getThreadShell(resolvedThreadId)
       .pipe(Effect.orElseSucceed(() => null));
     const swarmTag = swarmTagForId(swarm.id);
     if (
@@ -1228,7 +1713,7 @@ const make = Effect.gen(function* () {
     const task = yield* boardStore.claimTask({
       swarmId: swarm.id,
       taskId: input.taskId,
-      threadId: input.threadId,
+      threadId: resolvedThreadId,
       branchName: targetShell.branch,
       worktreePath: targetShell.worktreePath,
     });
@@ -1240,7 +1725,7 @@ const make = Effect.gen(function* () {
       ...(desc ? [`Task description:\n${desc}`] : []),
       `Update ${task.key} when finished (status="done") or if blocked (status="blocked" + release_task).`,
     ].join("\n\n");
-    yield* sendAutoWake(targetShell.projectId ?? swarm.projectId, input.threadId, wakeLines);
+    yield* sendAutoWake(targetShell.projectId ?? swarm.projectId, resolvedThreadId, wakeLines);
     return task;
   });
 
@@ -1484,6 +1969,10 @@ const make = Effect.gen(function* () {
       }
     }
 
+    if (!isSystemPost && channel.name === "general") {
+      yield* maybeTriggerAutoDashboard(swarm.id);
+    }
+
     return message;
   });
 
@@ -1627,9 +2116,9 @@ const make = Effect.gen(function* () {
     const activeSwarms = (yield* boardStore.listSwarms({ includeEnded: false })).filter(
       (s) => s.status === "running" || s.status === "draining",
     );
-    if (activeSwarms.length === 0) return;
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+
     for (const swarm of activeSwarms) {
       const shells = yield* listSwarmShells(swarm);
       for (const shell of shells) {
@@ -1646,6 +2135,42 @@ const make = Effect.gen(function* () {
           });
         }
       }
+
+      if (swarm.status === "running") {
+        const promptCtx = yield* boardStore
+          .getSwarmPromptContext(swarm.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (promptCtx) {
+          for (const task of promptCtx.tasks) {
+            if (
+              task.status !== "in_progress" ||
+              task.assigneeThreadId === null ||
+              task.softTimeoutMinutes == null ||
+              task.claimedAt == null ||
+              task.concludeSentAt != null
+            ) {
+              continue;
+            }
+            const claimedMs = Date.parse(task.claimedAt);
+            if (!Number.isFinite(claimedMs)) continue;
+            if (nowMs - claimedMs >= task.softTimeoutMinutes * 60_000) {
+              yield* boardStore
+                .markTaskConcludeSent({ swarmId: swarm.id, taskId: task.id, sentAt: nowIso })
+                .pipe(Effect.ignore);
+              yield* sendWrapUpPrompt(
+                swarm.projectId,
+                task.assigneeThreadId,
+                `Task ${task.key} reached its ${task.softTimeoutMinutes}-minute soft timebox.`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const pendingDashboards = Array.from(yield* Ref.get(dashboardPendingRef));
+    for (const swarmId of pendingDashboards) {
+      yield* refreshDashboard(swarmId, { force: false }).pipe(Effect.ignore, Effect.forkDetach);
     }
   });
 
@@ -1830,6 +2355,7 @@ const make = Effect.gen(function* () {
       }
 
       yield* maybeAutoCleanupTaskWorktree(swarm, task).pipe(Effect.ignore);
+      yield* maybeTriggerAutoDashboard(swarm.id);
     },
   );
 
@@ -1842,7 +2368,11 @@ const make = Effect.gen(function* () {
     readonly oneShot?: boolean | undefined;
   }) {
     yield* boardStore.requireSwarm(input.swarmId);
-    return yield* boardStore.subscribe(input);
+    const resolvedTarget =
+      input.kind === "thread"
+        ? yield* resolveSwarmChatThreadId(input.swarmId, input.target)
+        : input.target;
+    return yield* boardStore.subscribe({ ...input, target: resolvedTarget });
   });
 
   const unsubscribeBoard = Effect.fn("SwarmRuntimeService.unsubscribeBoard")(function* (input: {
@@ -1963,6 +2493,61 @@ const make = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
 
+    const threadShell = yield* threads
+      .getThreadShell(threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (hasSwarmDashboardTag(threadShell?.tags)) {
+      yield* Effect.gen(function* () {
+        if (status === "completed") {
+          const records = yield* threads
+            .getThreadRecords(threadId, ["messages"], {
+              messageRoles: ["assistant"],
+              messageRunIds: [event.payload.id],
+            })
+            .pipe(
+              Effect.catchCause(() =>
+                Effect.succeed({
+                  messages: [] as ReadonlyArray<{ readonly role: string; readonly text: string }>,
+                }),
+              ),
+            );
+          let assistantText = records.messages
+            .filter((m) => m.role === "assistant")
+            .map((m) => m.text)
+            .join("\n")
+            .trim();
+          if (!assistantText) {
+            const fallbackRecords = yield* threads
+              .getThreadRecords(threadId, ["messages"], {
+                messageRoles: ["assistant"],
+              })
+              .pipe(
+                Effect.catchCause(() =>
+                  Effect.succeed({
+                    messages: [] as ReadonlyArray<{
+                      readonly role: string;
+                      readonly text: string;
+                    }>,
+                  }),
+                ),
+              );
+            assistantText = fallbackRecords.messages.at(-1)?.text.trim() ?? "";
+          }
+          const extracted = extractDashboardHtml(assistantText);
+          if (extracted) {
+            yield* boardStore
+              .updateSwarmDashboard({
+                swarmId: swarm.id,
+                html: extracted,
+                updatedAt: nowIso,
+              })
+              .pipe(Effect.ignore);
+          }
+        }
+      }).pipe(Effect.ensuring(clearDashboardInFlight(swarm.id)));
+      return;
+    }
+
     const releasedLocks = yield* boardStore.releaseLocksForThread({
       swarmId: swarm.id,
       threadId,
@@ -2078,6 +2663,13 @@ const make = Effect.gen(function* () {
         ),
         Stream.debounce(Duration.millis(150)),
       );
+      const dashboardEvents = Stream.fromPubSub(dashboardUiPubSub).pipe(
+        Stream.filterEffect((swarmId) =>
+          boardStore
+            .getSwarmByRootThread(rootThreadId)
+            .pipe(Effect.map((opt) => opt._tag === "Some" && opt.value.id === swarmId)),
+        ),
+      );
       const telemetryTicks = Stream.tick(TELEMETRY_STREAM_INTERVAL).pipe(
         Stream.filterEffect(() =>
           boardStore
@@ -2091,7 +2683,7 @@ const make = Effect.gen(function* () {
             ),
         ),
       );
-      const triggers = Stream.merge(boardEvents, telemetryTicks);
+      const triggers = Stream.merge(Stream.merge(boardEvents, dashboardEvents), telemetryTicks);
       return Stream.concat(
         Stream.fromEffect(readCurrent),
         triggers.pipe(Stream.mapEffect(() => readCurrent)),
@@ -2099,6 +2691,8 @@ const make = Effect.gen(function* () {
     },
     updateLimits,
     updateBrief,
+    refreshDashboard,
+    resolveSwarmChatThreadId,
     control,
     setHeartbeat,
     spawnSwarmChat,
@@ -2179,6 +2773,9 @@ const make = Effect.gen(function* () {
     removeWorktrees,
     heartbeatTickNow: runHeartbeatTick,
     start: Effect.fn("SwarmRuntimeService.start")(function* () {
+      yield* Effect.acquireRelease(Ref.set(autoDashboardActiveRef, true), () =>
+        Ref.set(autoDashboardActiveRef, false),
+      );
       yield* forkParked(
         rehydrateActiveSwarms().pipe(
           Effect.catchCause((cause) =>

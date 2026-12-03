@@ -63,6 +63,11 @@ export function SwarmChatsPanel({
                       className={`size-2 shrink-0 rounded-full ${chatStatusColor(chat.status)}`}
                     />
                     <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    {chat.workerKey ? (
+                      <Badge variant="outline" size="sm" className="shrink-0">
+                        {chat.workerKey}
+                      </Badge>
+                    ) : null}
                     <span className="min-w-0 max-w-full truncate text-xs font-medium text-foreground">
                       {chat.title}
                     </span>

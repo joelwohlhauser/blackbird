@@ -12,9 +12,11 @@ import {
   ProviderInstanceId,
   RunId,
   SWARM_COORDINATOR_TAG,
+  SWARM_DASHBOARD_TAG,
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
   type ServerProvider,
+  type SwarmDefaults,
   SwarmRequestError,
   ThreadId,
   TurnItemId,
@@ -49,13 +51,17 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as BoardSqlite from "./BoardSqlite.ts";
 import { BoardStore, layer as boardStoreLayer } from "./BoardStore.ts";
-import { layer as quotaMonitorLayer } from "./SwarmQuotaMonitor.ts";
+import { SWARM_CONCLUDE_GRACE_MS, layer as quotaMonitorLayer } from "./SwarmQuotaMonitor.ts";
 import { SwarmRuntimeService, layer as swarmRuntimeLayer } from "./SwarmRuntimeService.ts";
 
 const isSwarmRequestError = Schema.is(SwarmRequestError);
 
 function makeRuntimeHarness(options?: {
   readonly domainEventsQueue?: Queue.Queue<OrchestrationV2DomainEvent>;
+  readonly swarmDefaults?: Partial<SwarmDefaults>;
+  readonly cpuUtilization?: number;
+  readonly weeklyUsedPercent?: number;
+  readonly linuxCgroupActive?: boolean;
 }) {
   const rootThreadId = ThreadId.make("thread-orchestrator-1");
   const projectId = ProjectId.make("project-swarm-1");
@@ -82,6 +88,19 @@ function makeRuntimeHarness(options?: {
   const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
   const remoteStatusByPathRef = Ref.makeUnsafe<Record<string, VcsStatusRemoteResult | null>>({});
   const launchedInitialMessagesRef = Ref.makeUnsafe<Array<string>>([]);
+  const launchedInputsRef = Ref.makeUnsafe<
+    Array<{
+      readonly threadId: ThreadId;
+      readonly title: string;
+      readonly modelSelection: ModelSelection;
+      readonly tags: ReadonlyArray<string>;
+      readonly initialMessageText: string;
+    }>
+  >([]);
+  const interruptedThreadIdsRef = Ref.makeUnsafe<Array<ThreadId>>([]);
+  const threadMessagesByThreadRef = Ref.makeUnsafe<
+    Map<string, ReadonlyArray<{ readonly role: string; readonly text: string }>>
+  >(new Map());
   const shellsRef = Ref.makeUnsafe<Array<OrchestrationV2ThreadShell>>([]);
   const spawnCountRef = Ref.makeUnsafe(0);
   const domainEventsQueue = options?.domainEventsQueue;
@@ -112,7 +131,7 @@ function makeRuntimeHarness(options?: {
           id: "weekly",
           kind: "weekly",
           label: "Weekly",
-          usedPercent: 15,
+          usedPercent: options?.weeklyUsedPercent ?? 15,
           resetsAt: "2026-01-10T00:00:00.000Z",
         },
       ],
@@ -143,7 +162,7 @@ function makeRuntimeHarness(options?: {
       Layer.mock(HostResources.HostResources)({
         read: Effect.succeed({
           sampledAt: Date.parse("2026-01-03T12:00:00.000Z"),
-          cpuUtilization: 0.2,
+          cpuUtilization: options?.cpuUtilization ?? 0.2,
           cpuCount: 8,
           totalMemoryBytes: 16_000_000_000,
           availableMemoryBytes: 12_000_000_000,
@@ -152,7 +171,17 @@ function makeRuntimeHarness(options?: {
     ),
     Layer.provide(
       Layer.mock(ServerSettings.ServerSettingsService)({
-        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...(options?.swarmDefaults
+            ? {
+                swarmDefaults: {
+                  ...DEFAULT_SWARM_DEFAULTS,
+                  ...options.swarmDefaults,
+                },
+              }
+            : {}),
+        }),
       }),
     ),
     Layer.provide(
@@ -229,6 +258,16 @@ function makeRuntimeHarness(options?: {
               updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             } as unknown as OrchestrationV2ThreadShell;
             yield* Ref.update(shellsRef, (list) => [...list, shell]);
+            yield* Ref.update(launchedInputsRef, (arr) => [
+              ...arr,
+              {
+                threadId: spawnedId,
+                title: input.title,
+                modelSelection: input.modelSelection,
+                tags: input.tags ?? [],
+                initialMessageText: input.initialMessage?.text ?? "",
+              },
+            ]);
             return {
               threadId: spawnedId,
               resumed: false,
@@ -275,6 +314,15 @@ function makeRuntimeHarness(options?: {
             ),
           ),
         getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
+        getThreadRecords: (threadId) =>
+          Ref.get(threadMessagesByThreadRef).pipe(
+            Effect.map(
+              (map) =>
+                ({
+                  messages: map.get(threadId) ?? [],
+                }) as never,
+            ),
+          ),
         dispatch: (cmd) =>
           Effect.gen(function* () {
             if (cmd.type === "thread.tag.set") {
@@ -323,7 +371,10 @@ function makeRuntimeHarness(options?: {
             }
             return { sequence: 1 } as never;
           }),
-        interruptThread: () => Effect.succeed({ type: "no_active_run" } as const),
+        interruptThread: (input) =>
+          Ref.update(interruptedThreadIdsRef, (arr) => [...arr, input.threadId]).pipe(
+            Effect.as({ type: "no_active_run" } as const),
+          ),
         sendToThread: (input) =>
           Effect.gen(function* () {
             const next = yield* Ref.updateAndGet(sendsRef, (arr) => [
@@ -358,7 +409,11 @@ function makeRuntimeHarness(options?: {
           Ref.update(registeredSwarmThreadsRef, (arr) => [...arr, threadId]),
         unregisterSwarmThread: () => Effect.void,
         updateSwarmLimits: () => Effect.void,
-        swarmSliceStatus: () => Effect.succeed({ sliceName: null, linuxCgroupActive: false }),
+        swarmSliceStatus: () =>
+          Effect.succeed({
+            sliceName: options?.linuxCgroupActive ? "blackbird-swarm.slice" : null,
+            linuxCgroupActive: options?.linuxCgroupActive === true,
+          }),
       }),
     ),
   );
@@ -400,6 +455,9 @@ function makeRuntimeHarness(options?: {
     removedWorktreesRef,
     remoteStatusByPathRef,
     launchedInitialMessagesRef,
+    launchedInputsRef,
+    interruptedThreadIdsRef,
+    threadMessagesByThreadRef,
   };
 }
 
@@ -1457,6 +1515,306 @@ it.effect(
         });
         assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), ["/repos/.worktrees/clean-merged"]);
         assert.isNull((yield* store.getTask(swarmId, tClean.key)).worktreePath);
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "strips fast mode options, enforces modelBuckets allowlist, allocates W-N worker keys, and resolves W-1 in assignTask/subscribeBoard",
+  () => {
+    const h = makeRuntimeHarness({
+      swarmDefaults: {
+        modelBuckets: [
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4-mini",
+            tier: "primary",
+            note: "Default worker",
+          },
+        ],
+      },
+    });
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const store = yield* BoardStore;
+      const snapshot = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Model policy & workerKey swarm",
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      });
+      const swarmId = snapshot.swarm.id;
+
+      // Disallowed model rejected when provider has configured buckets.
+      const disallowedExit = yield* Effect.exit(
+        runtime.spawnSwarmChat({
+          swarmId,
+          title: "Disallowed",
+          prompt: "Try unlisted model",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
+        }),
+      );
+      assert.isTrue(Exit.isFailure(disallowedExit));
+
+      // Allowed model succeeds with fast mode options stripped + W-1 assigned.
+      const w1 = yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Allowed One",
+        prompt: "Work on step 1",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4-mini",
+          options: [
+            { id: "fastMode", value: true },
+            { id: "serviceTier", value: "fast" },
+            { id: "reasoningEffort", value: "medium" },
+          ] as never,
+        },
+      });
+      assert.equal(w1.workerKey, "W-1");
+
+      const w2 = yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Allowed Two",
+        prompt: "Work on step 2",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4-mini",
+        },
+      });
+      assert.equal(w2.workerKey, "W-2");
+
+      const launched = yield* Ref.get(h.launchedInputsRef);
+      assert.deepEqual(launched[0]?.modelSelection.options, [
+        { id: "reasoningEffort", value: "medium" },
+      ]);
+
+      const snapAfter = yield* runtime.getSnapshot(swarmId);
+      const chat1 = snapAfter.chats.find((c) => c.threadId === w1.threadId);
+      assert.equal(chat1?.workerKey, "W-1");
+
+      const t1 = yield* runtime.createTask({ swarmId, title: "Assign via W-1" });
+      const assigned = yield* runtime.assignTask({
+        swarmId,
+        taskId: t1.key,
+        threadId: "W-1",
+      });
+      assert.equal(assigned.assigneeThreadId, w1.threadId);
+
+      const sub = yield* runtime.subscribeBoard({
+        swarmId,
+        threadId: h.rootThreadId,
+        kind: "thread",
+        target: "W-1",
+      });
+      assert.equal(sub.target, w1.threadId);
+      const loadedSubs = yield* store.listSubscriptions(swarmId);
+      assert.isTrue(loadedSubs.some((s) => s.target === w1.threadId));
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "suppresses stale-ready heartbeat wakes when compute blocks spawning, and wakes with countdown when Linux cgroup is active",
+  () =>
+    Effect.gen(function* () {
+      const blockedHarness = makeRuntimeHarness({ cpuUtilization: 0.9, linuxCgroupActive: false });
+      yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const limits = {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
+        };
+        const snap = yield* runtime.createSwarm({
+          rootThreadId: blockedHarness.rootThreadId,
+          projectId: blockedHarness.projectId,
+          title: "Blocked compute swarm",
+          limits,
+        });
+        yield* runtime.createTask({ swarmId: snap.swarm.id, title: "Blocked open task" });
+        yield* TestClock.adjust(Duration.seconds(185));
+        yield* runtime.heartbeatTickNow();
+        assert.equal((yield* Ref.get(blockedHarness.sendsRef)).length, 0);
+      }).pipe(Effect.provide(blockedHarness.layer));
+
+      const cgroupHarness = makeRuntimeHarness({ cpuUtilization: 0.9, linuxCgroupActive: true });
+      yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const limits = {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
+        };
+        const snap = yield* runtime.createSwarm({
+          rootThreadId: cgroupHarness.rootThreadId,
+          projectId: cgroupHarness.projectId,
+          title: "Cgroup active swarm",
+          limits,
+        });
+        yield* runtime.createTask({ swarmId: snap.swarm.id, title: "Ready under cgroup" });
+        yield* TestClock.adjust(Duration.seconds(185));
+        yield* runtime.heartbeatTickNow();
+        const sends = yield* Ref.get(cgroupHarness.sendsRef);
+        assert.equal(sends.length, 1);
+        assert.include(sends[0]?.text ?? "", "resets in");
+      }).pipe(Effect.provide(cgroupHarness.layer));
+    }),
+);
+
+it.effect(
+  "sends [Swarm Wrap-Up] on drain and interrupts after 5-minute grace, and sends once on softTimeoutMinutes",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const store = yield* BoardStore;
+      const snap = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Wrap-up & soft timeout swarm",
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      });
+      const swarmId = snap.swarm.id;
+
+      const w1 = yield* runtime.spawnSwarmChat({
+        swarmId,
+        title: "Timeboxed worker",
+        prompt: "Explore safely",
+      });
+      const task = yield* runtime.createTask({
+        swarmId,
+        title: "Soft timeboxed work",
+        softTimeoutMinutes: 2,
+      });
+      yield* runtime.claimTask({
+        swarmId,
+        taskId: task.key,
+        threadId: w1.threadId,
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+          // At 65s: lease renewal runs (<2 min elapsed), no soft-timeout nudge yet.
+          yield* TestClock.adjust(Duration.seconds(65));
+          assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+          // At 130s (>2 min elapsed): softTimeoutMinutes fires one wrap-up prompt.
+          yield* TestClock.adjust(Duration.seconds(65));
+          yield* h.waitForSends(1);
+          const sendsAfterSoft = yield* Ref.get(h.sendsRef);
+          assert.include(sendsAfterSoft[0]?.text ?? "", "[Swarm Wrap-Up]");
+          assert.include(sendsAfterSoft[0]?.text ?? "", "2-minute soft timebox");
+          assert.isNotNull((yield* store.getTask(swarmId, task.key)).concludeSentAt);
+
+          // Next tick does not duplicate soft-timeout nudge.
+          yield* TestClock.adjust(Duration.seconds(65));
+          assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
+
+          // Drain sends immediate wrap-up without interrupting before 5-minute grace.
+          yield* runtime.control({ swarmId, action: "drain" });
+          yield* h.waitForSends(2);
+          const sendsOnDrain = yield* Ref.get(h.sendsRef);
+          assert.include(sendsOnDrain[1]?.text ?? "", "[Swarm Wrap-Up] Swarm is draining.");
+          assert.deepEqual(yield* Ref.get(h.interruptedThreadIdsRef), []);
+
+          // After 5-minute grace period, active worker is interrupted and lease released.
+          yield* TestClock.adjust(Duration.millis(SWARM_CONCLUDE_GRACE_MS + 1000));
+          yield* Effect.yieldNow;
+        }),
+      );
+
+      assert.include(yield* Ref.get(h.interruptedThreadIdsRef), w1.threadId);
+      const afterGraceTask = yield* store.getTask(swarmId, task.key);
+      assert.isNull(afterGraceTask.assigneeThreadId);
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "maintains hidden reusable dashboard reporter excluded from chats and updates HTML on completion and done auto-trigger",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const snap = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Dashboard swarm",
+          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        });
+        const swarmId = snap.swarm.id;
+
+        const firstSnap = yield* runtime.refreshDashboard(swarmId, { force: true });
+        assert.isTrue(firstSnap.dashboardUpdating);
+        const launched1 = yield* Ref.get(h.launchedInputsRef);
+        const dashThread = launched1.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG));
+        assert.isDefined(dashThread);
+        // Hidden dashboard thread is excluded from normal chats.
+        assert.isFalse(
+          firstSnap.chats.some(
+            (c) => c.title === "Swarm Dashboard Reporter" || c.threadId === dashThread!.threadId,
+          ),
+        );
+
+        yield* Ref.update(h.threadMessagesByThreadRef, (m) => {
+          const next = new Map(m);
+          next.set(dashThread!.threadId, [
+            {
+              role: "assistant",
+              text: "```html\n<!doctype html><html><body><h1>Live Progress</h1></body></html>\n```",
+            },
+          ]);
+          return next;
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            const updatedFiber = yield* runtime.subscribeByRootThread(h.rootThreadId).pipe(
+              Stream.filter(
+                (s): s is NonNullable<typeof s> =>
+                  s !== null && s.swarm.dashboardUpdateCount === 1 && s.dashboardUpdating === false,
+              ),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-dash-complete-1" as never,
+              threadId: dashThread!.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:05:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-dash-1"),
+                threadId: dashThread!.threadId,
+                status: "completed",
+              } as never,
+            });
+            const updatedOpt = yield* Fiber.join(updatedFiber);
+            assert.equal(updatedOpt._tag, "Some");
+            if (updatedOpt._tag === "Some" && updatedOpt.value !== null) {
+              assert.include(updatedOpt.value.swarm.dashboardHtml ?? "", "<h1>Live Progress</h1>");
+              assert.equal(updatedOpt.value.swarm.dashboardUpdateCount, 1);
+            }
+
+            // Second forced refresh reuses the hidden thread via freshContext: true instead of spawning another.
+            yield* runtime.refreshDashboard(swarmId, { force: true });
+            const sends = yield* Ref.get(h.sendsRef);
+            assert.isTrue(
+              sends.some((s) => s.threadId === dashThread!.threadId && s.freshContext === true),
+            );
+            const launchedAfterReuse = yield* Ref.get(h.launchedInputsRef);
+            assert.equal(
+              launchedAfterReuse.filter((l) => l.tags.includes(SWARM_DASHBOARD_TAG)).length,
+              1,
+            );
+          }),
+        );
       }).pipe(Effect.provide(h.layer));
     }),
 );

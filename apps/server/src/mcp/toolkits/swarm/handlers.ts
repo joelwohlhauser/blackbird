@@ -7,11 +7,13 @@ import {
   SWARM_ROOT_TAG,
   SwarmId,
   SwarmRequestError,
-  ThreadId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as SwarmRuntimeService from "../../../swarm/SwarmRuntimeService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -135,12 +137,30 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                   (chat) => isPinnedChat(chat) || recentSettledIds.has(chat.threadId),
                 );
               })();
+        const serverSettingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+        const swarmDefaults = Option.isSome(serverSettingsOpt)
+          ? yield* serverSettingsOpt.value.getSettings.pipe(
+              Effect.map((s) => s.swarmDefaults),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
+        const modelPolicy =
+          swarmDefaults !== undefined
+            ? {
+                buckets: swarmDefaults.modelBuckets.filter(
+                  (entry) =>
+                    snapshot.swarm.limits.providerQuotas[entry.instanceId]?.enabled === true,
+                ),
+                note: swarmDefaults.modelPolicyNote,
+              }
+            : undefined;
         return {
           swarm: snapshot.swarm,
           quotas: [...snapshot.quotas],
           compute: snapshot.compute,
           chats,
           totalChatCount: allChats.length,
+          ...(modelPolicy !== undefined ? { modelPolicy } : {}),
         };
       }),
     ),
@@ -321,12 +341,23 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.priority !== undefined ? { priority: input.priority } : {}),
                 ...(input.labels !== undefined ? { labels: input.labels } : {}),
                 ...(input.blockedBy !== undefined ? { blockedBy: input.blockedBy } : {}),
+                ...(input.softTimeoutMinutes !== undefined
+                  ? { softTimeoutMinutes: input.softTimeoutMinutes }
+                  : {}),
               })
               .pipe(Effect.mapError(mapSwarmError));
             return { task };
           }
           case "update_task": {
             const taskId = yield* required(input.taskId, "taskId");
+            const resolvedAssignee: ThreadId | null | undefined =
+              input.assigneeThreadId === undefined
+                ? undefined
+                : input.assigneeThreadId === null
+                  ? null
+                  : yield* runtime
+                      .resolveSwarmChatThreadId(swarmId, input.assigneeThreadId)
+                      .pipe(Effect.mapError(mapSwarmError));
             const task = yield* runtime
               .updateTask({
                 swarmId,
@@ -338,13 +369,9 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.priority !== undefined ? { priority: input.priority } : {}),
                 ...(input.labels !== undefined ? { labels: input.labels } : {}),
                 ...(input.blockedBy !== undefined ? { blockedBy: input.blockedBy } : {}),
-                ...(input.assigneeThreadId !== undefined
-                  ? {
-                      assigneeThreadId:
-                        input.assigneeThreadId === null
-                          ? null
-                          : ThreadId.make(input.assigneeThreadId),
-                    }
+                ...(resolvedAssignee !== undefined ? { assigneeThreadId: resolvedAssignee } : {}),
+                ...(input.softTimeoutMinutes !== undefined
+                  ? { softTimeoutMinutes: input.softTimeoutMinutes }
                   : {}),
                 ...(input.expectedClaimEpoch !== undefined
                   ? { expectedClaimEpoch: input.expectedClaimEpoch }
@@ -358,7 +385,9 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             const threadId = identity.threadId
               ? identity.threadId
               : input.assigneeThreadId
-                ? ThreadId.make(input.assigneeThreadId)
+                ? yield* runtime
+                    .resolveSwarmChatThreadId(swarmId, input.assigneeThreadId)
+                    .pipe(Effect.mapError(mapSwarmError))
                 : yield* invalid("`claim_task` requires a calling thread or `assigneeThreadId`.");
             const task = yield* runtime
               .claimTask({
@@ -377,7 +406,9 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             const threadId = identity.threadId
               ? identity.threadId
               : input.assigneeThreadId
-                ? ThreadId.make(input.assigneeThreadId)
+                ? yield* runtime
+                    .resolveSwarmChatThreadId(swarmId, input.assigneeThreadId)
+                    .pipe(Effect.mapError(mapSwarmError))
                 : yield* invalid("`release_task` requires a calling thread or `assigneeThreadId`.");
             const nextStatus =
               input.status === "blocked" || input.status === "open" ? input.status : undefined;
@@ -403,12 +434,15 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             if (!input.assigneeThreadId) {
               return yield* invalid("This action requires `assigneeThreadId`.");
             }
+            const resolvedThreadId = yield* runtime
+              .resolveSwarmChatThreadId(swarmId, input.assigneeThreadId)
+              .pipe(Effect.mapError(mapSwarmError));
             const note = input.note ?? input.body;
             const task = yield* runtime
               .assignTask({
                 swarmId,
                 taskId,
-                threadId: ThreadId.make(input.assigneeThreadId),
+                threadId: resolvedThreadId,
                 ...(note !== undefined ? { note } : {}),
               })
               .pipe(Effect.mapError(mapSwarmError));

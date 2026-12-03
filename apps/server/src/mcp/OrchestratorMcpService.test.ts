@@ -24,7 +24,11 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  SWARM_ROOT_TAG,
+  SwarmId,
   ThreadId,
+  swarmTagForId,
+  swarmWorkerKeyTag,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -6229,5 +6233,162 @@ describe("OrchestratorMcpService thread stop", () => {
         assert.deepEqual(yield* interruptMessages(childThreadId), [stop.message]);
       }).pipe(Effect.provide(layerTest));
     }),
+  );
+
+  it.effect(
+    "resolves short swarm worker ID W-1 in sendToThread, readThread, and interruptThread",
+    () =>
+      Effect.gen(function* () {
+        const swarmId = SwarmId.make("swarm-mcp-short-1");
+        const rootThreadId = ThreadId.make("thread-swarm-root-short");
+        const workerThreadId = ThreadId.make("thread-swarm-worker-short-1");
+        const projectId = ProjectId.make("proj-swarm-short");
+        const rootShell = {
+          ...liveThreadShell(rootThreadId),
+          projectId,
+          title: "Swarm Root",
+          tags: [SWARM_ROOT_TAG, swarmTagForId(swarmId)],
+        };
+        const workerShell = {
+          ...liveThreadShell(workerThreadId),
+          projectId,
+          title: "Auditor",
+          lineage: {
+            parentThreadId: rootThreadId,
+            relationshipToParent: "subagent" as const,
+            rootThreadId,
+          },
+          tags: [swarmTagForId(swarmId), swarmWorkerKeyTag("W-1")],
+        };
+        const rootProjection = {
+          thread: {
+            ...rootShell,
+            archivedAt: null,
+            tags: [SWARM_ROOT_TAG, swarmTagForId(swarmId)],
+          },
+          runs: [
+            {
+              id: RunId.make("run:swarm-root"),
+              status: "running",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+          ],
+          contextTransfers: [],
+          messages: [],
+          subagents: [],
+          providerThreads: [],
+          providerTurns: [],
+          runtimeRequests: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const workerProjection = {
+          thread: {
+            ...workerShell,
+            archivedAt: null,
+            tags: [swarmTagForId(swarmId), swarmWorkerKeyTag("W-1")],
+          },
+          runs: [],
+          contextTransfers: [],
+          messages: [],
+          subagents: [],
+          providerThreads: [],
+          providerTurns: [],
+          runtimeRequests: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+
+        const sentTo: Array<ThreadId> = [];
+        const readPagesFor: Array<ThreadId> = [];
+        const interrupted: Array<ThreadId> = [];
+
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === rootThreadId ? rootProjection : workerProjection),
+            getThreadShell: (threadId) =>
+              Effect.succeed(
+                threadId === rootThreadId
+                  ? rootShell
+                  : threadId === workerThreadId
+                    ? workerShell
+                    : null,
+              ),
+            readShellSnapshot: () =>
+              Effect.succeed(
+                Effect.succeed({
+                  threads: [rootShell, workerShell],
+                }) as never,
+              ),
+            getProjectThreadRecords: (input) =>
+              Effect.succeed(input.threadId === rootThreadId ? rootProjection : workerProjection),
+            getRunCount: () => Effect.succeed(0),
+            getTimelinePage: (threadId) =>
+              Effect.sync(() => {
+                readPagesFor.push(threadId);
+                return { items: [], totalItems: 0, hasMore: false, hasEarlier: false };
+              }),
+            sendToThread: (input) =>
+              Effect.sync(() => {
+                sentTo.push(input.threadId);
+                return {
+                  run: { id: RunId.make("run-worker-1"), status: "running" },
+                  delivery: "started",
+                } as never;
+              }),
+            interruptThread: (input) =>
+              Effect.sync(() => {
+                interrupted.push(input.threadId);
+                return { type: "no_active_run" } as never;
+              }),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:swarm-short"),
+          requestNamespace: "provider-session:swarm-short",
+          thread: {
+            threadId: rootThreadId,
+            providerSessionId: "provider-session:swarm-short",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const sent = yield* service.sendToThread(scope, {
+            threadId: ThreadId.make("W-1"),
+            message: "Check the logs",
+            clientRequestId: "send-w1",
+          });
+          assert.equal(sent.threadId, workerThreadId);
+
+          const read = yield* service.readThread(scope, {
+            threadId: ThreadId.make("W-1"),
+          });
+          assert.equal(read.thread.threadId, workerThreadId);
+
+          const int = yield* service.interruptThread(scope, {
+            threadId: ThreadId.make("W-1"),
+            clientRequestId: "int-w1",
+          });
+          assert.equal(int.threadId, workerThreadId);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+
+        assert.deepEqual(sentTo, [workerThreadId]);
+        assert.deepEqual(readPagesFor, [workerThreadId]);
+        assert.deepEqual(interrupted, [workerThreadId]);
+      }),
   );
 });

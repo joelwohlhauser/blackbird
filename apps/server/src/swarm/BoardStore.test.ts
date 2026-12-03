@@ -385,6 +385,9 @@ it.effect("migrates legacy swarms table lacking a brief column", () =>
     assert.isTrue(Option.isSome(loaded.before));
     if (Option.isSome(loaded.before)) {
       assert.equal(loaded.before.value.brief, "");
+      assert.equal(loaded.before.value.dashboardHtml, null);
+      assert.equal(loaded.before.value.dashboardUpdatedAt, null);
+      assert.equal(loaded.before.value.dashboardUpdateCount, 0);
     }
     assert.equal(loaded.after.brief, "Migrated swarm brief");
   }).pipe(Effect.provide(NodeServices.layer)),
@@ -581,5 +584,105 @@ it.effect(
       // Cascade purge clears subscriptions & edit counts
       yield* store.purgeByRootThreadIds([rootThreadId]);
       assert.equal(yield* store.getOrchestratorDirectEditCount(swarm.id), 0);
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "allocates W-N worker keys, persists dashboard HTML/counts, and manages task softTimeoutMinutes & wrap-up timestamps",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const rootThreadId = ThreadId.make("thread-root-v21");
+      const workerThreadA = ThreadId.make("thread-worker-v21-a");
+      const workerThreadB = ThreadId.make("thread-worker-v21-b");
+
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId,
+        projectId: ProjectId.make("project-v21"),
+        title: "Swarm v2.1 Store",
+        limits: defaultLimits,
+        heartbeatIntervalSec: 180,
+      });
+
+      assert.equal(swarm.dashboardHtml, null);
+      assert.equal(swarm.dashboardUpdatedAt, null);
+      assert.equal(swarm.dashboardUpdateCount, 0);
+
+      assert.equal(yield* store.allocateWorkerKey(swarm.id), "W-1");
+      assert.equal(yield* store.allocateWorkerKey(swarm.id), "W-2");
+
+      const d1 = yield* store.updateSwarmDashboard({
+        swarmId: swarm.id,
+        html: "<h1>Run 1</h1>",
+        updatedAt: IsoDateTime.make("2026-01-01T10:00:00.000Z"),
+      });
+      assert.equal(d1.dashboardHtml, "<h1>Run 1</h1>");
+      assert.equal(d1.dashboardUpdatedAt, IsoDateTime.make("2026-01-01T10:00:00.000Z"));
+      assert.equal(d1.dashboardUpdateCount, 1);
+
+      const d2 = yield* store.updateSwarmDashboard({
+        swarmId: swarm.id,
+        html: "<h1>Run 2</h1>",
+        updatedAt: IsoDateTime.make("2026-01-01T10:06:00.000Z"),
+      });
+      assert.equal(d2.dashboardUpdateCount, 2);
+
+      const badTimeoutExit = yield* Effect.exit(
+        store.createTask({
+          swarmId: swarm.id,
+          title: "Bad timeout",
+          softTimeoutMinutes: 0,
+        }),
+      );
+      assert.isTrue(Exit.isFailure(badTimeoutExit));
+
+      const timedTask = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Research solver",
+        softTimeoutMinutes: 20,
+      });
+      assert.equal(timedTask.softTimeoutMinutes, 20);
+      assert.equal(timedTask.claimedAt, undefined);
+      assert.equal(timedTask.concludeSentAt, undefined);
+
+      const claimed = yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: timedTask.key,
+        threadId: workerThreadA,
+        nowIso: IsoDateTime.make("2026-01-01T10:10:00.000Z"),
+      });
+      assert.equal(claimed.claimedAt, IsoDateTime.make("2026-01-01T10:10:00.000Z"));
+      assert.equal(claimed.concludeSentAt, undefined);
+
+      yield* store.markTaskConcludeSent({
+        swarmId: swarm.id,
+        taskId: timedTask.id,
+        sentAt: IsoDateTime.make("2026-01-01T10:30:00.000Z"),
+      });
+      const afterNudge = yield* store.getTask(swarm.id, timedTask.key);
+      assert.equal(afterNudge.concludeSentAt, IsoDateTime.make("2026-01-01T10:30:00.000Z"));
+
+      // Releasing resets claimedAt & concludeSentAt so a subsequent worker gets a fresh clock
+      yield* store.releaseLeasesForThread({ swarmId: swarm.id, threadId: workerThreadA });
+      const released = yield* store.getTask(swarm.id, timedTask.key);
+      assert.equal(released.status, "open");
+      assert.equal(released.claimedAt, undefined);
+      assert.equal(released.concludeSentAt, undefined);
+
+      const reclaimedClaim = yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: timedTask.key,
+        threadId: workerThreadB,
+        nowIso: IsoDateTime.make("2026-01-01T10:35:00.000Z"),
+      });
+      assert.equal(reclaimedClaim.claimedAt, IsoDateTime.make("2026-01-01T10:35:00.000Z"));
+      assert.equal(reclaimedClaim.concludeSentAt, undefined);
+
+      const clearedTimeout = yield* store.updateTask({
+        swarmId: swarm.id,
+        taskId: timedTask.key,
+        softTimeoutMinutes: null,
+      });
+      assert.equal(clearedTimeout.softTimeoutMinutes, undefined);
     }).pipe(Effect.provide(makeTestLayer())),
 );

@@ -3,6 +3,7 @@ import {
   DEFAULT_SWARM_DEFAULTS,
   IsoDateTime,
   ProjectId,
+  ProviderInstanceId,
   SwarmId,
   type SwarmStatus,
   ThreadId,
@@ -36,6 +37,9 @@ function makeSwarmData(overrides?: {
       nextHeartbeatAt: now,
       pausedProviders: {},
       completionSummary: null,
+      dashboardHtml: null,
+      dashboardUpdatedAt: null,
+      dashboardUpdateCount: 0,
       createdAt: now,
       updatedAt: now,
     },
@@ -237,4 +241,77 @@ it("shows soft direct-edit warning at 3+ edits, dependency-waiting counts, activ
   assert.include(coordPrompt, "Swarm Sub-Coordinator (depth 1)");
   assert.include(coordPrompt, 'spawn_chat", role="worker"');
   assert.include(coordPrompt, "cannot spawn nested coordinators");
+});
+
+it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, notes discipline, and dashboard reporter context", () => {
+  const data = makeSwarmData();
+  const withProviders: SwarmStoredData = {
+    ...data,
+    swarm: {
+      ...data.swarm,
+      limits: {
+        ...data.swarm.limits,
+        providerQuotas: {
+          codex: { enabled: true, softLimitPercent: 60, hardLimitPercent: 75 },
+          claude: { enabled: true, softLimitPercent: 60, hardLimitPercent: 75 },
+          gemini: { enabled: false, softLimitPercent: 60, hardLimitPercent: 75 },
+        },
+      },
+    },
+  };
+
+  const rootPrompt = buildSwarmAgentContext(withProviders, {
+    threadId: withProviders.swarm.rootThreadId,
+    isRoot: true,
+    modelPolicy: {
+      buckets: [
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4-mini",
+          tier: "primary",
+          note: "Fast tests",
+        },
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+          tier: "rare",
+          note: "",
+        },
+        {
+          instanceId: ProviderInstanceId.make("gemini"),
+          model: "gemini-2.5-pro",
+          tier: "specialized",
+          note: "Should be omitted because disabled",
+        },
+      ],
+      note: "Use Opus before Sunday reset.",
+    },
+  });
+
+  assert.include(rootPrompt, "codex [primary=gpt-5.4-mini (Fast tests), rare=gpt-5.4]");
+  assert.include(rootPrompt, "claude: unrestricted");
+  assert.notInclude(rootPrompt, "gemini-2.5-pro");
+  assert.include(rootPrompt, "Operator policy note: Use Opus before Sunday reset.");
+  assert.include(rootPrompt, "W-1");
+  assert.include(rootPrompt, "softTimeoutMinutes");
+  assert.include(rootPrompt, "resets in Xh");
+  assert.include(rootPrompt, "gardener/librarian");
+  assert.include(rootPrompt, "3-line map");
+
+  const workerPrompt = buildSwarmAgentContext(withProviders, {
+    threadId: ThreadId.make("thread-worker-assigned"),
+    isRoot: false,
+  });
+  assert.include(workerPrompt, "[Swarm Wrap-Up]");
+  assert.include(workerPrompt, "ruled-out dead ends in workspace `notes/`");
+  assert.include(workerPrompt, "unverified hypotheses from verified claims");
+
+  const dashboardPrompt = buildSwarmAgentContext(withProviders, {
+    threadId: ThreadId.make("thread-dash-1"),
+    isRoot: false,
+    isDashboard: true,
+  });
+  assert.include(dashboardPrompt, "Swarm Dashboard Reporter");
+  assert.include(dashboardPrompt, "NEVER edit files");
+  assert.include(dashboardPrompt, "<!doctype html><html>...</html>");
 });

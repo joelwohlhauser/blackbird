@@ -1,10 +1,12 @@
 import {
   type BoardTaskPriority,
   type BoardTaskStatus,
+  DEFAULT_SWARM_DEFAULTS,
   type EnvironmentId,
   type ScopedThreadRef,
   type SwarmControlAction,
   type SwarmLimits,
+  type SwarmModelBucketEntry,
   type SwarmSnapshot,
   type SwarmStatus,
   type ThreadId,
@@ -19,6 +21,7 @@ import {
   GaugeIcon,
   HashIcon,
   KanbanIcon,
+  LayoutDashboardIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -27,6 +30,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { swarmEnvironment } from "~/state/swarm";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -37,12 +41,14 @@ import { SwarmBriefPanel } from "./SwarmBriefPanel";
 import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
 import { SwarmChatsPanel } from "./SwarmChatsPanel";
 import { SwarmComputePanel } from "./SwarmComputePanel";
+import { SwarmDashboardPanel } from "./SwarmDashboardPanel";
 import { SwarmQuotaPanel } from "./SwarmQuotaPanel";
 import { SwarmTasksPanel } from "./SwarmTasksPanel";
 
 export type SwarmRailSection =
   | { readonly kind: "quota" }
   | { readonly kind: "compute" }
+  | { readonly kind: "dashboard" }
   | { readonly kind: "brief" }
   | { readonly kind: "tasks" }
   | { readonly kind: "channel"; readonly channelId: string }
@@ -90,6 +96,9 @@ export interface SwarmTabViewContentProps {
   }) => Promise<void>;
   readonly onAddComment: (taskId: string, body: string) => Promise<void>;
   readonly onOpenChat: (threadId: ThreadId) => void;
+  readonly onRefreshDashboard?: (() => Promise<void>) | undefined;
+  readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
+  readonly modelPolicyNote?: string | undefined;
 }
 
 export function SwarmTabViewContent({
@@ -103,6 +112,9 @@ export function SwarmTabViewContent({
   onUpdateTask,
   onAddComment,
   onOpenChat,
+  onRefreshDashboard,
+  modelBuckets,
+  modelPolicyNote,
 }: SwarmTabViewContentProps) {
   const gt = useGT();
   const [section, setSection] = useState<SwarmRailSection>({ kind: "tasks" });
@@ -201,6 +213,26 @@ export function SwarmTabViewContent({
             <div className="px-2 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
               {gt("BOARD")}
             </div>
+            <button
+              type="button"
+              onClick={() => setSection({ kind: "dashboard" })}
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                section.kind === "dashboard"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <LayoutDashboardIcon className="size-3.5" />
+                {gt("Dashboard")}
+              </span>
+              {snapshot.dashboardUpdating ? (
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 animate-pulse rounded-full bg-warning"
+                />
+              ) : null}
+            </button>
             <button
               type="button"
               onClick={() => setSection({ kind: "brief" })}
@@ -342,6 +374,11 @@ export function SwarmTabViewContent({
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
                       <BotIcon className="size-3 shrink-0" />
+                      {chat.workerKey ? (
+                        <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                          {chat.workerKey}
+                        </span>
+                      ) : null}
                       <span className="truncate">{chat.title}</span>
                     </span>
                     <ArrowUpRightIcon className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70" />
@@ -418,6 +455,8 @@ export function SwarmTabViewContent({
             quotas={quotas}
             limits={swarm.limits}
             samples={samples}
+            modelBuckets={modelBuckets}
+            modelPolicyNote={modelPolicyNote}
             onUpdateLimits={onUpdateLimits}
           />
         ) : section.kind === "compute" ? (
@@ -426,6 +465,14 @@ export function SwarmTabViewContent({
             limits={swarm.limits}
             samples={samples}
             onUpdateLimits={onUpdateLimits}
+          />
+        ) : section.kind === "dashboard" ? (
+          <SwarmDashboardPanel
+            html={swarm.dashboardHtml}
+            updatedAt={swarm.dashboardUpdatedAt}
+            updateCount={swarm.dashboardUpdateCount}
+            updating={snapshot.dashboardUpdating === true}
+            onRefresh={onRefreshDashboard}
           />
         ) : section.kind === "brief" ? (
           <SwarmBriefPanel brief={swarm.brief} onUpdateBrief={onUpdateBrief} />
@@ -475,6 +522,11 @@ export function SwarmTabView({
   const createTask = useAtomCommand(swarmEnvironment.createTask);
   const updateTask = useAtomCommand(swarmEnvironment.updateTask);
   const addComment = useAtomCommand(swarmEnvironment.addTaskComment);
+  const refreshDashboard = useAtomCommand(swarmEnvironment.refreshDashboard);
+  const swarmDefaults = useEnvironmentSettings(
+    environmentId,
+    (s) => s.swarmDefaults ?? DEFAULT_SWARM_DEFAULTS,
+  );
 
   const snapshot = snapshotResult._tag === "Success" ? snapshotResult.value : null;
   if (!snapshot) {
@@ -544,6 +596,14 @@ export function SwarmTabView({
           input: { swarmId: snapshot.swarm.id, taskId, body },
         });
       }}
+      onRefreshDashboard={async () => {
+        await refreshDashboard({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id },
+        });
+      }}
+      modelBuckets={swarmDefaults.modelBuckets}
+      modelPolicyNote={swarmDefaults.modelPolicyNote}
       onOpenChat={(chatThreadId) => {
         if (chatThreadId === rootThreadId) {
           useRightPanelStore.getState().activateMainChat(threadRef);

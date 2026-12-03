@@ -8,6 +8,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind } from "./providerInstance.ts";
 
 export const SwarmId = TrimmedNonEmptyString.pipe(Schema.brand("SwarmId"));
@@ -16,7 +17,9 @@ export type SwarmId = typeof SwarmId.Type;
 export const SWARM_ROOT_TAG = "swarm:root" as const;
 export const SWARM_RUNNING_TAG = "swarm:running" as const;
 export const SWARM_COORDINATOR_TAG = "swarm:coordinator" as const;
+export const SWARM_DASHBOARD_TAG = "swarm:dashboard" as const;
 const SWARM_DEPTH_TAG_PREFIX = "swarm:depth:" as const;
+const SWARM_WORKER_KEY_TAG_PREFIX = "swarm:worker:" as const;
 export const SWARM_MAX_SPAWN_DEPTH = 2 as const;
 const SWARM_TAG_PREFIX = "swarm:" as const;
 
@@ -25,11 +28,29 @@ export const swarmTagForId = (swarmId: string): string => `${SWARM_TAG_PREFIX}${
 export const swarmDepthTag = (depth: number): string =>
   `${SWARM_DEPTH_TAG_PREFIX}${Math.max(0, Math.floor(depth))}`;
 
+export const swarmWorkerKeyTag = (workerKey: string): string =>
+  `${SWARM_WORKER_KEY_TAG_PREFIX}${workerKey.trim().toUpperCase()}`;
+
 export const hasRunningSwarmTag = (tags: ReadonlyArray<string> | undefined): boolean =>
   tags?.includes(SWARM_RUNNING_TAG) === true;
 
 export const hasSwarmCoordinatorTag = (tags: ReadonlyArray<string> | undefined): boolean =>
   tags?.includes(SWARM_COORDINATOR_TAG) === true;
+
+export const hasSwarmDashboardTag = (tags: ReadonlyArray<string> | undefined): boolean =>
+  tags?.includes(SWARM_DASHBOARD_TAG) === true;
+
+export const extractSwarmWorkerKeyFromTags = (
+  tags: ReadonlyArray<string> | undefined,
+): string | null => {
+  for (const tag of tags ?? []) {
+    if (tag.startsWith(SWARM_WORKER_KEY_TAG_PREFIX)) {
+      const candidate = tag.slice(SWARM_WORKER_KEY_TAG_PREFIX.length).trim().toUpperCase();
+      if (candidate.length > 0) return candidate;
+    }
+  }
+  return null;
+};
 
 export const extractSwarmDepthFromTags = (tags: ReadonlyArray<string> | undefined): number => {
   if (tags?.includes(SWARM_ROOT_TAG)) return 0;
@@ -53,7 +74,9 @@ export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | n
       tag !== SWARM_ROOT_TAG &&
       tag !== SWARM_RUNNING_TAG &&
       tag !== SWARM_COORDINATOR_TAG &&
+      tag !== SWARM_DASHBOARD_TAG &&
       !tag.startsWith(SWARM_DEPTH_TAG_PREFIX) &&
+      !tag.startsWith(SWARM_WORKER_KEY_TAG_PREFIX) &&
       tag.startsWith(SWARM_TAG_PREFIX)
     ) {
       const candidate = tag.slice(SWARM_TAG_PREFIX.length).trim();
@@ -62,6 +85,40 @@ export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | n
   }
   return null;
 };
+
+function isDisallowedSwarmModelOption(option: {
+  readonly id: string;
+  readonly value: string | boolean;
+}): boolean {
+  if (option.id === "fastMode") return true;
+  if (
+    option.id === "serviceTier" &&
+    typeof option.value === "string" &&
+    option.value.trim().toLowerCase() === "fast"
+  ) {
+    return true;
+  }
+  if (
+    option.id === "fast" &&
+    (option.value === true ||
+      (typeof option.value === "string" && option.value.trim().toLowerCase() === "true"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function stripSwarmFastModeOptions(selection: ModelSelection): ModelSelection {
+  if (!selection.options || selection.options.length === 0) {
+    return selection;
+  }
+  const filtered = selection.options.filter((option) => !isDisallowedSwarmModelOption(option));
+  if (filtered.length === selection.options.length) {
+    return selection;
+  }
+  const { options: _removed, ...rest } = selection;
+  return filtered.length > 0 ? { ...rest, options: filtered } : rest;
+}
 
 export const SwarmStatus = Schema.Literals([
   "running",
@@ -101,6 +158,23 @@ export const SwarmLimits = Schema.Struct({
 });
 export type SwarmLimits = typeof SwarmLimits.Type;
 
+export const SwarmModelTier = Schema.Literals(["primary", "rare", "specialized"]);
+export type SwarmModelTier = typeof SwarmModelTier.Type;
+
+export const SwarmModelBucketEntry = Schema.Struct({
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  tier: SwarmModelTier,
+  note: Schema.optionalKey(Schema.String),
+});
+export type SwarmModelBucketEntry = typeof SwarmModelBucketEntry.Type;
+
+export const SwarmDashboardModelConfig = Schema.Struct({
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+});
+export type SwarmDashboardModelConfig = typeof SwarmDashboardModelConfig.Type;
+
 export const SwarmDefaults = Schema.Struct({
   maxCpuPercent: SwarmComputePercent.pipe(Schema.withDecodingDefault(Effect.succeed(50))),
   maxMemoryPercent: SwarmComputePercent.pipe(Schema.withDecodingDefault(Effect.succeed(50))),
@@ -113,6 +187,13 @@ export const SwarmDefaults = Schema.Struct({
   providerQuotas: Schema.Record(Schema.String, SwarmProviderQuotaPolicy).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  modelBuckets: Schema.Array(SwarmModelBucketEntry).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  modelPolicyNote: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  dashboardModel: Schema.NullOr(SwarmDashboardModelConfig).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type SwarmDefaults = typeof SwarmDefaults.Type;
 
@@ -124,6 +205,9 @@ export const SwarmDefaultsPatch = Schema.Struct({
   defaultAutoResumeOnReset: Schema.optionalKey(Schema.Boolean),
   defaultHeartbeatSec: Schema.optionalKey(SwarmHeartbeatIntervalSec),
   providerQuotas: Schema.optionalKey(Schema.Record(Schema.String, SwarmProviderQuotaPolicy)),
+  modelBuckets: Schema.optionalKey(Schema.Array(SwarmModelBucketEntry)),
+  modelPolicyNote: Schema.optionalKey(Schema.String),
+  dashboardModel: Schema.optionalKey(Schema.NullOr(SwarmDashboardModelConfig)),
 });
 export type SwarmDefaultsPatch = typeof SwarmDefaultsPatch.Type;
 
@@ -182,6 +266,13 @@ export const SwarmRecord = Schema.Struct({
   nextHeartbeatAt: Schema.NullOr(IsoDateTime),
   pausedProviders: Schema.Record(Schema.String, SwarmProviderPauseState),
   completionSummary: Schema.NullOr(Schema.String),
+  dashboardHtml: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  dashboardUpdatedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  dashboardUpdateCount: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -222,6 +313,10 @@ export type BoardTaskStatus = typeof BoardTaskStatus.Type;
 export const BoardTaskPriority = Schema.Literals(["low", "medium", "high", "urgent"]);
 export type BoardTaskPriority = typeof BoardTaskPriority.Type;
 
+export const SwarmTaskSoftTimeoutMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 1440 }),
+);
+
 export const BoardTask = Schema.Struct({
   id: TrimmedNonEmptyString,
   swarmId: SwarmId,
@@ -237,6 +332,9 @@ export const BoardTask = Schema.Struct({
   claimEpoch: NonNegativeInt,
   branchName: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
+  softTimeoutMinutes: Schema.optionalKey(Schema.NullOr(SwarmTaskSoftTimeoutMinutes)),
+  claimedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  concludeSentAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -343,6 +441,7 @@ export type SwarmChatRole = typeof SwarmChatRole.Type;
 
 export const SwarmChatSummary = Schema.Struct({
   threadId: ThreadId,
+  workerKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   title: Schema.String,
   status: Schema.String,
   modelLabel: Schema.String,
@@ -369,6 +468,7 @@ export const SwarmSnapshot = Schema.Struct({
   locks: Schema.optionalKey(Schema.Array(BoardResourceLock)),
   subscriptions: Schema.optionalKey(Schema.Array(BoardSubscription)),
   orchestratorDirectEditCount: Schema.optionalKey(NonNegativeInt),
+  dashboardUpdating: Schema.optionalKey(Schema.Boolean),
 });
 export type SwarmSnapshot = typeof SwarmSnapshot.Type;
 
@@ -467,6 +567,11 @@ export const SwarmSubscribeInput = Schema.Struct({
   rootThreadId: ThreadId,
 });
 
+export const SwarmRefreshDashboardInput = Schema.Struct({
+  swarmId: SwarmId,
+});
+export type SwarmRefreshDashboardInput = typeof SwarmRefreshDashboardInput.Type;
+
 export const BoardCreateChannelInput = Schema.Struct({
   swarmId: SwarmId,
   name: TrimmedNonEmptyString,
@@ -491,6 +596,7 @@ export const BoardCreateTaskInput = Schema.Struct({
   priority: Schema.optionalKey(BoardTaskPriority),
   labels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   blockedBy: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  softTimeoutMinutes: Schema.optionalKey(Schema.NullOr(SwarmTaskSoftTimeoutMinutes)),
 });
 export type BoardCreateTaskInput = typeof BoardCreateTaskInput.Type;
 
@@ -506,6 +612,7 @@ export const BoardUpdateTaskInput = Schema.Struct({
   assigneeThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   branchName: Schema.optionalKey(Schema.NullOr(Schema.String)),
   worktreePath: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  softTimeoutMinutes: Schema.optionalKey(Schema.NullOr(SwarmTaskSoftTimeoutMinutes)),
 });
 export type BoardUpdateTaskInput = typeof BoardUpdateTaskInput.Type;
 

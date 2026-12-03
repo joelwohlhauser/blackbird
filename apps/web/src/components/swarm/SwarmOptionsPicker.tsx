@@ -5,9 +5,12 @@ import {
   SWARM_ROOT_TAG,
   type ScopedThreadRef,
   type SwarmControlAction,
+  type SwarmId,
   type SwarmLimits,
+  type SwarmModelBucketEntry,
   type SwarmProviderLiveQuota,
   type SwarmProviderQuotaPolicy,
+  type SwarmRecord,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -29,17 +32,87 @@ import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
+import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
 function clampPercent(raw: number, fallback: number, min = 0): number {
   if (!Number.isFinite(raw)) return fallback;
   return Math.max(min, Math.min(100, Math.round(raw)));
 }
 
-function SwarmLimitsEditor({
+function OtherRunningSwarmsNotice({
+  environmentId,
+  excludeSwarmId,
+  providerInstanceEntries,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly excludeSwarmId?: SwarmId | undefined;
+  readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+}) {
+  const gt = useGT();
+  const listResult = useAtomValue(
+    swarmEnvironment.list({
+      environmentId,
+      input: { includeEnded: false },
+    }),
+  );
+  if (listResult._tag !== "Success") return null;
+  const active: ReadonlyArray<SwarmRecord> = listResult.value.swarms.filter(
+    (swarm) =>
+      (swarm.status === "running" || swarm.status === "draining") && swarm.id !== excludeSwarmId,
+  );
+  if (active.length === 0) return null;
+
+  const strictestCpu = Math.min(...active.map((s) => s.limits.compute.maxCpuPercent));
+  const strictestRam = Math.min(...active.map((s) => s.limits.compute.maxMemoryPercent));
+  const usedProviders = new Set<string>();
+  for (const swarm of active) {
+    for (const [instanceId, policy] of Object.entries(swarm.limits.providerQuotas)) {
+      if (policy.enabled) {
+        const displayName =
+          providerInstanceEntries.find((entry) => entry.instanceId === instanceId)?.displayName ??
+          instanceId;
+        usedProviders.add(displayName);
+      }
+    }
+  }
+  const titles = active
+    .slice(0, 3)
+    .map((s) => s.title)
+    .join(", ");
+
+  return (
+    <div className="space-y-0.5 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2 text-2xs text-muted-foreground">
+      <div className="font-medium text-foreground">
+        {active.length === 1
+          ? gt("1 other active swarm on this environment: {titles}", { titles })
+          : gt("{count} other active swarms on this environment: {titles}", {
+              count: active.length,
+              titles: active.length > 3 ? `${titles}…` : titles,
+            })}
+      </div>
+      <div>
+        {gt("Strictest cap: {cpu}% CPU · {ram}% RAM (shared Linux cgroup when active)", {
+          cpu: strictestCpu,
+          ram: strictestRam,
+        })}
+      </div>
+      {usedProviders.size > 0 ? (
+        <div className="truncate">
+          {gt("Enabled providers: {providers}", {
+            providers: Array.from(usedProviders).join(", "),
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SwarmLimitsEditor({
   limits,
   providerInstanceEntries,
   orchestratorInstanceId,
   liveQuotas,
+  modelBuckets,
   defaultSoft,
   defaultHard,
   onChange,
@@ -48,6 +121,7 @@ function SwarmLimitsEditor({
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly orchestratorInstanceId?: ProviderInstanceId | null | undefined;
   readonly liveQuotas?: ReadonlyArray<SwarmProviderLiveQuota> | undefined;
+  readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
   readonly defaultSoft: number;
   readonly defaultHard: number;
   readonly onChange: (next: SwarmLimits, meta: { readonly providersChanged: boolean }) => void;
@@ -55,6 +129,11 @@ function SwarmLimitsEditor({
   const gt = useGT();
   const [addingProvider, setAddingProvider] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const tierLabels = {
+    primary: gt("Primary"),
+    rare: gt("Rare"),
+    specialized: gt("Specialized"),
+  };
 
   const configuredProviders = providerInstanceEntries.filter((entry) => entry.enabled);
   const activeProviders = configuredProviders
@@ -184,19 +263,31 @@ function SwarmLimitsEditor({
                 hardLimitPercent: defaultHard,
               };
               const isOrchestrator = entry.instanceId === orchestratorInstanceId;
+              const bucketHint = summarizeProviderModelBuckets(
+                modelBuckets,
+                entry.instanceId,
+                tierLabels,
+              );
               return (
                 <div
                   key={entry.instanceId}
                   className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/40 px-2 py-1.5"
                 >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate font-medium text-foreground">
-                      {entry.displayName}
-                    </span>
-                    {isOrchestrator ? (
-                      <Badge variant="warning" size="sm">
-                        {gt("Orchestrator")}
-                      </Badge>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium text-foreground">
+                        {entry.displayName}
+                      </span>
+                      {isOrchestrator ? (
+                        <Badge variant="warning" size="sm">
+                          {gt("Orchestrator")}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    {bucketHint.summary ? (
+                      <div className="line-clamp-2 text-3xs text-muted-foreground">
+                        {bucketHint.summary}
+                      </div>
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -387,6 +478,12 @@ function DraftSwarmOptionsPicker({
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-96">
         <div className="space-y-3">
+          {open ? (
+            <OtherRunningSwarmsNotice
+              environmentId={environmentId}
+              providerInstanceEntries={providerInstanceEntries}
+            />
+          ) : null}
           <div className="border-b border-border/50 pb-2">
             <label
               data-slot="label"
@@ -420,6 +517,7 @@ function DraftSwarmOptionsPicker({
               limits={activeLimits}
               providerInstanceEntries={providerInstanceEntries}
               orchestratorInstanceId={selectedInstanceId}
+              modelBuckets={swarmDefaults.modelBuckets}
               defaultSoft={swarmDefaults.defaultSoftQuotaPercent}
               defaultHard={swarmDefaults.defaultHardQuotaPercent}
               onChange={(nextLimits, { providersChanged }) =>
@@ -511,6 +609,13 @@ function LiveSwarmOptionsPickerSubscribed({
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-96">
         <div className="space-y-3">
+          {open ? (
+            <OtherRunningSwarmsNotice
+              environmentId={environmentId}
+              excludeSwarmId={swarm.id}
+              providerInstanceEntries={providerInstanceEntries}
+            />
+          ) : null}
           <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium text-foreground">{gt("Swarm Limits")}</span>
@@ -556,6 +661,7 @@ function LiveSwarmOptionsPickerSubscribed({
             providerInstanceEntries={providerInstanceEntries}
             orchestratorInstanceId={selectedInstanceId}
             liveQuotas={snapshot.quotas}
+            modelBuckets={swarmDefaults.modelBuckets}
             defaultSoft={swarmDefaults.defaultSoftQuotaPercent}
             defaultHard={swarmDefaults.defaultHardQuotaPercent}
             onChange={(nextLimits) => {

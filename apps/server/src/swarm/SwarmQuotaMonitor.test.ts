@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   RunId,
   type ServerProvider,
+  SWARM_DASHBOARD_TAG,
   SWARM_RUNNING_TAG,
   type SwarmLimits,
   SwarmRequestError,
@@ -23,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -96,10 +98,14 @@ function makeHarness(initial: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly hostCpu?: number | null;
   readonly hostMemUsedRatio?: number;
+  readonly linuxCgroupActive?: boolean;
   readonly childThreads?: ReadonlyArray<{
     readonly threadId: ThreadId;
     readonly providerInstanceId: ProviderInstanceId;
     readonly queuedRunIds: ReadonlyArray<RunId>;
+    readonly activeRunId?: RunId | null;
+    readonly status?: string;
+    readonly isDashboard?: boolean;
   }>;
 }) {
   const providersRef = Ref.makeUnsafe(initial.providers);
@@ -107,6 +113,8 @@ function makeHarness(initial: {
     cpuUtilization: initial.hostCpu ?? 0.25,
     availableMemoryBytes: Math.round((1 - (initial.hostMemUsedRatio ?? 0.3)) * 16_000_000_000),
   });
+  const cgroupRef = Ref.makeUnsafe(initial.linuxCgroupActive ?? false);
+  const childThreadsRef = Ref.makeUnsafe(initial.childThreads ?? []);
   const dispatchesRef = Ref.makeUnsafe<Array<Record<string, unknown>>>([]);
   const interruptsRef = Ref.makeUnsafe<Array<ThreadId>>([]);
   const sendsRef = Ref.makeUnsafe<
@@ -150,30 +158,35 @@ function makeHarness(initial: {
       Layer.mock(ThreadManagementService.ThreadManagementService)({
         readShellSnapshot: () =>
           Effect.succeed(
-            Ref.get(swarmTagByIdRef).pipe(
-              Effect.map((tag) => ({
+            Effect.all([Ref.get(swarmTagByIdRef), Ref.get(childThreadsRef)]).pipe(
+              Effect.map(([tag, children]) => ({
                 schemaVersion: 1,
                 snapshotSequence: 1,
-                threads: (initial.childThreads ?? []).map(
+                threads: children.map(
                   (c) =>
                     ({
                       id: c.threadId,
                       providerInstanceId: c.providerInstanceId,
-                      tags: [tag],
+                      activeRunId: c.activeRunId ?? null,
+                      status: c.status ?? "idle",
+                      tags: c.isDashboard ? [tag, SWARM_DASHBOARD_TAG] : [tag],
                     }) as unknown as OrchestrationV2ThreadShell,
                 ),
                 archivedThreads: [],
               })),
             ),
           ),
-        getProjectThreadRecords: (input) => {
-          const child = (initial.childThreads ?? []).find((c) => c.threadId === input.threadId);
-          return Effect.succeed({
-            runs: (child?.queuedRunIds ?? []).map(
-              (runId) => ({ id: runId, status: "queued" }) as unknown as OrchestrationV2Run,
-            ),
-          } as never);
-        },
+        getProjectThreadRecords: (input) =>
+          Ref.get(childThreadsRef).pipe(
+            Effect.map((children) => {
+              const child = children.find((c) => c.threadId === input.threadId);
+              return {
+                runs: (child?.queuedRunIds ?? []).map(
+                  (runId) => ({ id: runId, status: "queued" }) as unknown as OrchestrationV2Run,
+                ),
+              } as never;
+            }),
+          ),
         dispatch: (cmd) =>
           Ref.update(dispatchesRef, (arr) => [
             ...arr,
@@ -201,7 +214,13 @@ function makeHarness(initial: {
         registerSwarmThread: () => Effect.void,
         unregisterSwarmThread: () => Effect.void,
         updateSwarmLimits: () => Effect.void,
-        swarmSliceStatus: () => Effect.succeed({ sliceName: null, linuxCgroupActive: false }),
+        swarmSliceStatus: () =>
+          Ref.get(cgroupRef).pipe(
+            Effect.map((active) => ({
+              sliceName: active ? "app-t3code-swarm-test.slice" : null,
+              linuxCgroupActive: active,
+            })),
+          ),
       }),
     ),
   );
@@ -210,6 +229,8 @@ function makeHarness(initial: {
     layer,
     providersRef,
     hostRef,
+    cgroupRef,
+    childThreadsRef,
     dispatchesRef,
     interruptsRef,
     sendsRef,
@@ -521,6 +542,232 @@ it.effect(
       const samplesAfterPause = (yield* store.listSwarmData(swarm.id)).samples.length;
       assert.equal(samplesAfterPause, samplesBeforePause);
       assert.equal((yield* Ref.get(h.sendsRef)).length, 2);
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "bypasses host CPU spawn gate when Linux cgroup containment is active while keeping RAM checks strict",
+  () => {
+    const h = makeHarness({
+      providers: [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 10 }),
+      ],
+      hostCpu: 0.88,
+      hostMemUsedRatio: 0.3,
+      linuxCgroupActive: true,
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const limits: SwarmLimits = {
+        compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+        providerQuotas: {
+          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        },
+        autoResumeOnReset: true,
+      };
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-cgroup"),
+        projectId: ProjectId.make("proj-cgroup"),
+        title: "Cgroup test",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      // Cgroup slice enforces CPU cap directly -> spawn is allowed at 88% host CPU
+      assert.isTrue(yield* monitor.canSpawnAny(swarm));
+      yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("codex"));
+
+      // Memory cap remains strict even under Linux cgroup
+      yield* Ref.set(h.hostRef, { cpuUtilization: 0.88, availableMemoryBytes: 1_500_000_000 });
+      assert.isFalse(yield* monitor.canSpawnAny(swarm));
+      const memExit = yield* Effect.exit(
+        monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("codex")),
+      );
+      assert.isTrue(Exit.isFailure(memExit));
+
+      // Non-cgroup host still enforces CPU cap
+      yield* Ref.set(h.hostRef, { cpuUtilization: 0.88, availableMemoryBytes: 12_000_000_000 });
+      yield* Ref.set(h.cgroupRef, false);
+      assert.isFalse(yield* monitor.canSpawnAny(swarm));
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect("wakes orchestrator when a non-paused enabled provider resets weekly quota", () => {
+  const h = makeHarness({
+    providers: [
+      makeProvider({
+        id: "codex",
+        driver: "codex",
+        label: "Codex",
+        weeklyPercent: 12,
+        resetsAt: "2026-01-10T00:00:00.000Z",
+      }),
+      makeProvider({
+        id: "claudeAgent",
+        driver: "claudeAgent",
+        label: "Claude",
+        weeklyPercent: 48,
+        resetsAt: "2026-01-05T00:00:00.000Z",
+      }),
+    ],
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* BoardStore;
+    const monitor = yield* SwarmQuotaMonitor;
+    const rootThreadId = ThreadId.make("root-reset-wake");
+    const limits: SwarmLimits = {
+      compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+      providerQuotas: {
+        codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+      },
+      autoResumeOnReset: true,
+    };
+    yield* store.createSwarm({
+      rootThreadId,
+      projectId: ProjectId.make("proj-reset"),
+      title: "Non-paused reset test",
+      limits,
+      heartbeatIntervalSec: 180,
+    });
+
+    yield* monitor.evaluateNow();
+    assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+    // Claude resets from 48% -> 0% with new resetsAt
+    yield* Ref.set(h.providersRef, [
+      makeProvider({
+        id: "codex",
+        driver: "codex",
+        label: "Codex",
+        weeklyPercent: 14,
+        resetsAt: "2026-01-10T00:00:00.000Z",
+      }),
+      makeProvider({
+        id: "claudeAgent",
+        driver: "claudeAgent",
+        label: "Claude",
+        weeklyPercent: 0,
+        resetsAt: "2026-01-12T00:00:00.000Z",
+      }),
+    ]);
+    yield* monitor.evaluateNow();
+
+    const sends = yield* Ref.get(h.sendsRef);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0]?.threadId, rootThreadId);
+    assert.include(sends[0]?.text ?? "", "[Swarm Quota Reset]");
+    assert.include(sends[0]?.text ?? "", "Claude");
+
+    // Re-evaluating with same post-reset numbers does not re-wake
+    yield* monitor.evaluateNow();
+    assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
+  }).pipe(Effect.provide(h.layer));
+});
+
+it.effect(
+  "sends 5-minute graceful wrap-up before halting running workers on hard cap (<99%), excludes dashboard thread, and halts >=99% immediately",
+  () => {
+    const runningChild = ThreadId.make("child-running-wrap");
+    const dashboardChild = ThreadId.make("child-dashboard-hidden");
+    const h = makeHarness({
+      providers: [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 72 }),
+      ],
+      childThreads: [
+        {
+          threadId: runningChild,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          queuedRunIds: [RunId.make("queued-w")],
+          activeRunId: RunId.make("active-w"),
+          status: "running",
+        },
+        {
+          threadId: dashboardChild,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          queuedRunIds: [],
+          activeRunId: RunId.make("active-dash"),
+          status: "running",
+          isDashboard: true,
+        },
+      ],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const rootThreadId = ThreadId.make("root-wrap-cap");
+      const limits: SwarmLimits = {
+        compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+        providerQuotas: {
+          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        },
+        autoResumeOnReset: true,
+      };
+      const { swarm, initialTask } = yield* store.createSwarm({
+        rootThreadId,
+        projectId: ProjectId.make("proj-wrap"),
+        title: "Grace wrap cap",
+        limits,
+        heartbeatIntervalSec: 180,
+        initialTaskTitle: "Long run",
+      });
+      yield* Ref.set(h.swarmTagByIdRef, swarmTagForId(swarm.id));
+      yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: initialTask!.id,
+        threadId: runningChild,
+      });
+
+      yield* monitor.evaluateNow();
+
+      // Queued run cancelled immediately; running child received wrap-up instead of immediate kill; dashboard untouched
+      const dispatches = yield* Ref.get(h.dispatchesRef);
+      assert.isTrue(
+        dispatches.some((d) => d.type === "queued-run.cancel" && d.runId === "queued-w"),
+      );
+      assert.deepEqual(yield* Ref.get(h.interruptsRef), []);
+      const sends = yield* Ref.get(h.sendsRef);
+      assert.isTrue(
+        sends.some((s) => s.threadId === runningChild && s.text.includes("[Swarm Wrap-Up]")),
+      );
+      assert.isFalse(sends.some((s) => s.threadId === dashboardChild));
+
+      // After 5m grace window, running child is halted and lease released (dashboard remains untouched)
+      yield* TestClock.adjust("5 minutes");
+      assert.deepEqual(yield* Ref.get(h.interruptsRef), [runningChild]);
+      const releasedTask = yield* store.getTask(swarm.id, initialTask!.id);
+      assert.equal(releasedTask.status, "open");
+      assert.equal(releasedTask.assigneeThreadId, null);
+
+      // Reset, then hit >= 99%: running child halts immediately with zero grace period
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "codex",
+          driver: "codex",
+          label: "Codex",
+          weeklyPercent: 0,
+          resetsAt: "2026-01-17T00:00:00.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      yield* Ref.set(h.interruptsRef, []);
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "codex",
+          driver: "codex",
+          label: "Codex",
+          weeklyPercent: 99,
+          resetsAt: "2026-01-17T00:00:00.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      assert.deepEqual(yield* Ref.get(h.interruptsRef), [runningChild]);
     }).pipe(Effect.provide(h.layer));
   },
 );

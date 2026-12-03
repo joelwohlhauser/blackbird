@@ -13,7 +13,8 @@ import { page } from "vite-plus/test/browser";
 import { resolveDraftSwarmLimits, useComposerDraftStore } from "~/composerDraftStore";
 import type { ProviderInstanceEntry } from "~/providerInstances";
 import { render } from "../../../test/render";
-import { SwarmOptionsPicker } from "./SwarmOptionsPicker";
+import { SwarmLimitsEditor, SwarmOptionsPicker } from "./SwarmOptionsPicker";
+import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
 function makeEntry(input: {
   readonly id: string;
@@ -146,4 +147,62 @@ it("tracks orchestrator model selection changes until providers are manually cus
     ProviderInstanceId.make("codex"),
   );
   expect(Object.keys(customized.providerQuotas).toSorted()).toEqual(["antigravity", "claude"]);
+});
+
+it("summarizes model policy buckets per provider and displays bucket hints inside SwarmLimitsEditor", async () => {
+  const hint = summarizeProviderModelBuckets(
+    [
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4-mini",
+        tier: "primary",
+        note: "Fast",
+      },
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        tier: "rare",
+        note: "Deep review",
+      },
+    ],
+    ProviderInstanceId.make("codex"),
+  );
+  expect(hint.configured).toBe(true);
+  expect(hint.summary).toBe("Primary: gpt-5.4-mini · Rare: gpt-5.4");
+  expect(summarizeProviderModelBuckets([], ProviderInstanceId.make("claude")).configured).toBe(
+    false,
+  );
+
+  const entries: ReadonlyArray<ProviderInstanceEntry> = [
+    makeEntry({ id: "codex", driver: "codex", name: "Codex" }),
+    makeEntry({ id: "claude", driver: "claudeAgent", name: "Claude" }),
+  ];
+
+  await using _screen = await render(
+    <SwarmLimitsEditor
+      limits={{
+        compute: { maxCpuPercent: 50, maxMemoryPercent: 60 },
+        providerQuotas: {
+          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 75 },
+          claude: { enabled: true, softLimitPercent: 65, hardLimitPercent: 75 },
+        },
+        autoResumeOnReset: true,
+      }}
+      providerInstanceEntries={entries}
+      orchestratorInstanceId={ProviderInstanceId.make("codex")}
+      modelBuckets={[
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4-mini",
+          tier: "primary",
+          note: "Default",
+        },
+      ]}
+      defaultSoft={65}
+      defaultHard={75}
+      onChange={() => {}}
+    />,
+  );
+
+  await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();
 });

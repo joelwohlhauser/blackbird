@@ -18,6 +18,7 @@ import {
   SwarmRequestError,
   ThreadTag,
   type UsageLimitSourceSnapshot,
+  hasSwarmDashboardTag,
   swarmTagForId,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -44,6 +45,25 @@ import { BoardStore } from "./BoardStore.ts";
 const POLL_INTERVAL = Duration.seconds(30);
 const MIN_SAMPLE_INTERVAL_MS = 15_000;
 const BURN_HISTORY_WINDOW_MS = 2 * 60 * 60 * 1000;
+export const SWARM_CONCLUDE_GRACE_MS = 5 * 60 * 1000;
+
+export function formatResetCountdown(resetsAt: string | null, nowMs: number): string | null {
+  if (!resetsAt) return null;
+  const targetMs = Date.parse(resetsAt);
+  if (!Number.isFinite(targetMs)) return null;
+  const diffMs = Math.max(0, targetMs - nowMs);
+  const totalMinutes = Math.round(diffMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m`;
+  }
+  const totalHours = Math.round(diffMs / 3_600_000);
+  if (totalHours < 48) {
+    return `${totalHours}h`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+}
 
 const DEFAULT_PROVIDER_POLICY: SwarmProviderQuotaPolicy = {
   enabled: false,
@@ -60,6 +80,7 @@ export class SwarmQuotaMonitor extends Context.Service<
       swarm: SwarmRecord,
     ) => Effect.Effect<ReadonlyArray<SwarmProviderLiveQuota>>;
     readonly getComputeState: (swarm: SwarmRecord) => Effect.Effect<SwarmComputeLiveState>;
+    readonly canSpawnAny: (swarm: SwarmRecord) => Effect.Effect<boolean>;
     readonly checkSpawnAdmission: (
       swarm: SwarmRecord,
       providerInstanceId: ProviderInstanceId,
@@ -171,6 +192,9 @@ const make = Effect.gen(function* () {
   );
   const lastSampleMsRef = yield* Ref.make(new Map<string, number>());
   const softLimitedNotifiedRef = yield* Ref.make(new Map<SwarmId, Set<string>>());
+  const lastWeeklyWindowRef = yield* Ref.make(
+    new Map<string, { readonly resetsAt: string | null; readonly usedPercent: number | null }>(),
+  );
 
   const updateBurnRate = Effect.fn("SwarmQuotaMonitor.updateBurnRate")(function* (
     providerInstanceId: ProviderInstanceId,
@@ -294,18 +318,70 @@ const make = Effect.gen(function* () {
       Effect.flatten,
       Effect.orElseSucceed(() => ({ threads: [] as OrchestrationV2ThreadShell[] })),
     );
-    return snapshot.threads.filter((thread) => thread.tags?.includes(tag));
+    return snapshot.threads.filter(
+      (thread) => thread.tags?.includes(tag) && !hasSwarmDashboardTag(thread.tags),
+    );
+  });
+
+  const haltSingleThread = Effect.fn("SwarmQuotaMonitor.haltSingleThread")(function* (
+    swarm: SwarmRecord,
+    thread: OrchestrationV2ThreadShell,
+    reason: string,
+    cancelQueuedRuns = true,
+  ) {
+    const targetProjectId = thread.projectId ?? swarm.projectId;
+    if (cancelQueuedRuns) {
+      const runsResult = yield* threads
+        .getProjectThreadRecords({ projectId: targetProjectId, threadId: thread.id }, ["runs"])
+        .pipe(Effect.option);
+      if (runsResult._tag === "Some") {
+        for (const run of runsResult.value.runs) {
+          if (run.status === "queued") {
+            const cancelCommandId = CommandId.make(
+              `swarm:hard-cap-cancel:${yield* random.uuidV4()}`,
+            );
+            yield* threads
+              .dispatch({
+                type: "queued-run.cancel",
+                commandId: cancelCommandId,
+                threadId: thread.id,
+                runId: run.id,
+              })
+              .pipe(Effect.ignore);
+          }
+        }
+      }
+    }
+    const interruptCommandId = CommandId.make(`swarm:hard-cap-interrupt:${yield* random.uuidV4()}`);
+    yield* threads
+      .interruptThread({
+        projectId: targetProjectId,
+        threadId: thread.id,
+        commandId: interruptCommandId,
+        reason,
+      })
+      .pipe(Effect.ignore);
+    yield* boardStore.releaseLeasesForThread({
+      swarmId: swarm.id,
+      threadId: thread.id,
+      resetStatusToOpen: true,
+    });
   });
 
   const haltProviderThreads = Effect.fn("SwarmQuotaMonitor.haltProviderThreads")(function* (
     swarm: SwarmRecord,
-    providerInstanceId: ProviderInstanceId,
+    quota: SwarmProviderLiveQuota,
     reason: string,
   ) {
+    const providerInstanceId = ProviderInstanceId.make(quota.providerInstanceId);
     const swarmThreads = yield* listSwarmThreads(swarm);
+    const allowGrace = quota.weeklyUsedPercent !== null && quota.weeklyUsedPercent < 99;
+    const graceThreads: Array<OrchestrationV2ThreadShell> = [];
+
     for (const thread of swarmThreads) {
       if (thread.id === swarm.rootThreadId) continue;
       if (thread.providerInstanceId !== providerInstanceId) continue;
+
       const targetProjectId = thread.projectId ?? swarm.projectId;
       const runsResult = yield* threads
         .getProjectThreadRecords({ projectId: targetProjectId, threadId: thread.id }, ["runs"])
@@ -327,22 +403,57 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const interruptCommandId = CommandId.make(
-        `swarm:hard-cap-interrupt:${yield* random.uuidV4()}`,
-      );
-      yield* threads
-        .interruptThread({
-          projectId: targetProjectId,
-          threadId: thread.id,
-          commandId: interruptCommandId,
-          reason,
-        })
-        .pipe(Effect.ignore);
-      yield* boardStore.releaseLeasesForThread({
-        swarmId: swarm.id,
-        threadId: thread.id,
-        resetStatusToOpen: true,
-      });
+
+      const isActive = thread.activeRunId != null || thread.status === "running";
+      if (allowGrace && isActive) {
+        const wrapCmdId = CommandId.make(`swarm:wrapup-cmd:${yield* random.uuidV4()}`);
+        const wrapMsgId = MessageId.make(`swarm:wrapup-msg:${yield* random.uuidV4()}`);
+        yield* threads
+          .sendToThread({
+            projectId: targetProjectId,
+            commandId: wrapCmdId,
+            threadId: thread.id,
+            messageId: wrapMsgId,
+            text: `[Swarm Wrap-Up] ${reason} Stop further exploration now. Persist your artifacts, record verified findings and ruled-out dead ends in workspace notes/ and the board, update your task status (done or blocked), and finish cleanly.`,
+            attachments: [],
+            mode: "auto",
+            createdBy: "system",
+            creationSource: "server",
+          })
+          .pipe(Effect.ignore);
+        graceThreads.push(thread);
+      } else {
+        yield* haltSingleThread(swarm, thread, reason, false);
+      }
+    }
+
+    if (graceThreads.length > 0) {
+      yield* Effect.gen(function* () {
+        yield* Effect.sleep(Duration.millis(SWARM_CONCLUDE_GRACE_MS));
+        const latestSwarmOpt = yield* boardStore.getSwarm(swarm.id);
+        if (
+          latestSwarmOpt._tag !== "Some" ||
+          latestSwarmOpt.value.pausedProviders[quota.providerInstanceId] === undefined
+        ) {
+          return;
+        }
+        const latestThreads = yield* listSwarmThreads(latestSwarmOpt.value);
+        const latestById = new Map(latestThreads.map((t) => [t.id, t]));
+        for (const thread of graceThreads) {
+          const current = latestById.get(thread.id);
+          if (!current) continue;
+          const stillActive = current.activeRunId != null || current.status === "running";
+          if (stillActive) {
+            yield* haltSingleThread(latestSwarmOpt.value, current, reason, true);
+          } else {
+            yield* boardStore.releaseLeasesForThread({
+              swarmId: latestSwarmOpt.value.id,
+              threadId: current.id,
+              resetStatusToOpen: true,
+            });
+          }
+        }
+      }).pipe(Effect.ignore, Effect.forkDetach);
     }
   });
 
@@ -497,12 +608,63 @@ const make = Effect.gen(function* () {
     for (const quota of newlyHardLimited) {
       yield* haltProviderThreads(
         swarm,
-        ProviderInstanceId.make(quota.providerInstanceId),
+        quota,
         `Weekly hard quota limit (${quota.hardLimitPercent}%) reached for ${quota.label}.`,
       );
       yield* postGeneralSystemNotice(
         swarm.id,
-        `Provider **${quota.label}** hit its weekly hard cap (${quota.weeklyUsedPercent?.toFixed(1) ?? "?"}% / ${quota.hardLimitPercent}%). Running chats on this provider were paused${quota.weeklyResetsAt ? ` until reset at ${quota.weeklyResetsAt}` : ""}.`,
+        `Provider **${quota.label}** hit its weekly hard cap (${quota.weeklyUsedPercent?.toFixed(1) ?? "?"}% / ${quota.hardLimitPercent}%). Running chats on this provider were asked to wrap up before pausing${quota.weeklyResetsAt ? ` until reset at ${quota.weeklyResetsAt}` : ""}.`,
+      );
+    }
+
+    const nonPausedResetProviders = yield* Ref.modify(lastWeeklyWindowRef, (current) => {
+      const next = new Map(current);
+      const resets: Array<SwarmProviderLiveQuota> = [];
+      for (const quota of quotas) {
+        const key = `${swarm.id}:${quota.providerInstanceId}`;
+        const prev = current.get(key);
+        const alreadyHandledByUnpause =
+          resumedProviders.some((r) => r.providerInstanceId === quota.providerInstanceId) ||
+          nextPaused[quota.providerInstanceId] !== undefined;
+        if (quota.enabled && !alreadyHandledByUnpause && prev) {
+          const resetTimestampAdvanced =
+            prev.resetsAt !== null &&
+            quota.weeklyResetsAt !== null &&
+            quota.weeklyResetsAt !== prev.resetsAt &&
+            (quota.weeklyUsedPercent === null ||
+              (prev.usedPercent !== null && quota.weeklyUsedPercent < prev.usedPercent));
+          const usageDroppedToZero =
+            prev.usedPercent !== null &&
+            prev.usedPercent >= 15 &&
+            quota.weeklyUsedPercent !== null &&
+            quota.weeklyUsedPercent <= 5;
+          if (resetTimestampAdvanced || usageDroppedToZero) {
+            resets.push(quota);
+          }
+        }
+        next.set(key, {
+          resetsAt: quota.weeklyResetsAt,
+          usedPercent: quota.weeklyUsedPercent,
+        });
+      }
+      return [resets, next];
+    });
+
+    if (swarm.status === "running" && nonPausedResetProviders.length > 0) {
+      const details = nonPausedResetProviders
+        .map((q) => {
+          const used = q.weeklyUsedPercent === null ? "n/a" : `${q.weeklyUsedPercent.toFixed(0)}%`;
+          const countdown = formatResetCountdown(q.weeklyResetsAt, nowMs);
+          return `${q.label} (${used}/${q.hardLimitPercent}%${countdown ? `, resets in ${countdown}` : ""})`;
+        })
+        .join(", ");
+      yield* postGeneralSystemNotice(
+        swarm.id,
+        `Weekly quota reset for **${details}**. Fresh capacity is available.`,
+      );
+      yield* wakeOrchestrator(
+        swarm,
+        `[Swarm Quota Reset] Weekly quota reset for ${details}. Consider deploying freshly reset capacity for ideation, critique, or parallel work.`,
       );
     }
 
@@ -638,6 +800,21 @@ const make = Effect.gen(function* () {
     return computeSnapshotFromHost(swarm, host, sliceStatus);
   });
 
+  const canSpawnAny = Effect.fn("SwarmQuotaMonitor.canSpawnAny")(function* (swarm: SwarmRecord) {
+    const [quotas, compute] = yield* Effect.all([getProviderQuotas(swarm), getComputeState(swarm)]);
+    if (compute.memoryPercent > swarm.limits.compute.maxMemoryPercent) {
+      return false;
+    }
+    if (
+      !compute.linuxCgroupActive &&
+      compute.cpuPercent !== null &&
+      compute.cpuPercent > swarm.limits.compute.maxCpuPercent
+    ) {
+      return false;
+    }
+    return quotas.some((q) => q.enabled && q.state === "ok");
+  });
+
   const checkSpawnAdmission = Effect.fn("SwarmQuotaMonitor.checkSpawnAdmission")(function* (
     swarm: SwarmRecord,
     providerInstanceId: ProviderInstanceId,
@@ -669,7 +846,11 @@ const make = Effect.gen(function* () {
         message: `Provider "${quota.label}" is at ${quota.weeklyUsedPercent?.toFixed(1) ?? "?"}% weekly usage (limit ${cap}%).`,
       });
     }
-    if (compute.cpuPercent !== null && compute.cpuPercent > swarm.limits.compute.maxCpuPercent) {
+    if (
+      !compute.linuxCgroupActive &&
+      compute.cpuPercent !== null &&
+      compute.cpuPercent > swarm.limits.compute.maxCpuPercent
+    ) {
       return yield* new SwarmRequestError({
         code: "budget_exceeded",
         message: `Host CPU usage (${compute.cpuPercent.toFixed(1)}%) exceeds swarm limit (${swarm.limits.compute.maxCpuPercent}%).`,
@@ -688,6 +869,7 @@ const make = Effect.gen(function* () {
     evaluateSwarmNow: evaluateOne,
     getProviderQuotas,
     getComputeState,
+    canSpawnAny,
     checkSpawnAdmission,
     start: Effect.fn("SwarmQuotaMonitor.start")(() =>
       forkParked(

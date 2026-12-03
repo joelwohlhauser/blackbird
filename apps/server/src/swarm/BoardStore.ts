@@ -103,6 +103,10 @@ interface SwarmRow {
   readonly paused_providers_json: string;
   readonly completion_summary: string | null;
   readonly next_task_seq: number;
+  readonly next_worker_seq?: number | undefined;
+  readonly dashboard_html?: string | null | undefined;
+  readonly dashboard_updated_at?: string | null | undefined;
+  readonly dashboard_update_count?: number | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -142,6 +146,9 @@ interface TaskRow {
   readonly claim_epoch: number;
   readonly branch_name: string | null;
   readonly worktree_path: string | null;
+  readonly soft_timeout_minutes?: number | null | undefined;
+  readonly claimed_at?: string | null | undefined;
+  readonly conclude_sent_at?: string | null | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -290,6 +297,10 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
     {},
   ),
   completionSummary: row.completion_summary,
+  dashboardHtml: row.dashboard_html ?? null,
+  dashboardUpdatedAt:
+    row.dashboard_updated_at == null ? null : IsoDateTime.make(row.dashboard_updated_at),
+  dashboardUpdateCount: Number(row.dashboard_update_count ?? 0),
   createdAt: IsoDateTime.make(row.created_at),
   updatedAt: IsoDateTime.make(row.updated_at),
 });
@@ -332,6 +343,13 @@ const decodeTaskRow = (row: TaskRow): BoardTask => {
     claimEpoch: Number(row.claim_epoch),
     branchName: row.branch_name,
     worktreePath: row.worktree_path,
+    ...(row.soft_timeout_minutes != null
+      ? { softTimeoutMinutes: Number(row.soft_timeout_minutes) }
+      : {}),
+    ...(row.claimed_at != null ? { claimedAt: IsoDateTime.make(row.claimed_at) } : {}),
+    ...(row.conclude_sent_at != null
+      ? { concludeSentAt: IsoDateTime.make(row.conclude_sent_at) }
+      : {}),
     createdAt: IsoDateTime.make(row.created_at),
     updatedAt: IsoDateTime.make(row.updated_at),
   };
@@ -434,6 +452,12 @@ export class BoardStore extends Context.Service<
       readonly swarmId: SwarmId;
       readonly brief: string;
     }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
+    readonly updateSwarmDashboard: (input: {
+      readonly swarmId: SwarmId;
+      readonly html: string;
+      readonly updatedAt?: IsoDateTime | undefined;
+    }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
+    readonly allocateWorkerKey: (swarmId: SwarmId) => Effect.Effect<string, SwarmRequestError>;
     readonly updateSwarmState: (input: {
       readonly swarmId: SwarmId;
       readonly status?: SwarmStatus | undefined;
@@ -486,6 +510,7 @@ export class BoardStore extends Context.Service<
       readonly priority?: BoardTaskPriority | undefined;
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly blockedBy?: ReadonlyArray<string> | undefined;
+      readonly softTimeoutMinutes?: number | null | undefined;
     }) => Effect.Effect<BoardTask, SwarmRequestError>;
     readonly getTask: (
       swarmId: SwarmId,
@@ -525,8 +550,14 @@ export class BoardStore extends Context.Service<
       readonly assigneeThreadId?: ThreadId | null | undefined;
       readonly branchName?: string | null | undefined;
       readonly worktreePath?: string | null | undefined;
+      readonly softTimeoutMinutes?: number | null | undefined;
       readonly expectedClaimEpoch?: number | undefined;
     }) => Effect.Effect<BoardTask, SwarmRequestError>;
+    readonly markTaskConcludeSent: (input: {
+      readonly swarmId: SwarmId;
+      readonly taskId: string;
+      readonly sentAt?: IsoDateTime | undefined;
+    }) => Effect.Effect<void>;
     readonly claimTask: (input: {
       readonly swarmId: SwarmId;
       readonly taskId: string;
@@ -972,6 +1003,9 @@ const make = Effect.gen(function* () {
                     claim_epoch,
                     branch_name,
                     worktree_path,
+                    soft_timeout_minutes,
+                    claimed_at,
+                    conclude_sent_at,
                     created_at,
                     updated_at
                   FROM board_tasks
@@ -1069,6 +1103,48 @@ const make = Effect.gen(function* () {
       );
       yield* emit({ swarmId: updated.id, kind: "swarm" });
       return updated;
+    }),
+
+    updateSwarmDashboard: Effect.fn("BoardStore.updateSwarmDashboard")(function* (input) {
+      const updatedAt = input.updatedAt ?? (yield* nowIso());
+      const updated = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireSwarmRow(input.swarmId);
+            const rows = yield* sql<SwarmRow>`
+              UPDATE swarms
+              SET dashboard_html = ${input.html},
+                  dashboard_updated_at = ${updatedAt},
+                  dashboard_update_count = dashboard_update_count + 1,
+                  updated_at = ${updatedAt}
+              WHERE swarm_id = ${input.swarmId}
+              RETURNING *
+            `;
+            return decodeSwarmRow(rows[0]!);
+          }),
+        ),
+      );
+      yield* emit({ swarmId: updated.id, kind: "swarm" });
+      return updated;
+    }),
+
+    allocateWorkerKey: Effect.fn("BoardStore.allocateWorkerKey")(function* (swarmId) {
+      const updatedAt = yield* nowIso();
+      return yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const swarmRow = yield* requireSwarmRow(swarmId);
+            const seq = Number(swarmRow.next_worker_seq ?? 1);
+            yield* sql`
+              UPDATE swarms
+              SET next_worker_seq = ${seq + 1},
+                  updated_at = ${updatedAt}
+              WHERE swarm_id = ${swarmId}
+            `;
+            return `W-${seq}`;
+          }),
+        ),
+      );
     }),
 
     updateSwarmState: Effect.fn("BoardStore.updateSwarmState")(function* (input) {
@@ -1340,12 +1416,25 @@ const make = Effect.gen(function* () {
           message: "Task title cannot be empty.",
         });
       }
+      if (
+        input.softTimeoutMinutes !== undefined &&
+        input.softTimeoutMinutes !== null &&
+        (!Number.isInteger(input.softTimeoutMinutes) ||
+          input.softTimeoutMinutes < 1 ||
+          input.softTimeoutMinutes > 1440)
+      ) {
+        return yield* new SwarmRequestError({
+          code: "invalid_input",
+          message: "Task softTimeoutMinutes must be an integer between 1 and 1440.",
+        });
+      }
       const createdAt = yield* nowIso();
       const taskId = yield* random.uuidV4();
       const status = input.status ?? "open";
       const priority = input.priority ?? "medium";
       const labelsJson = encodeUnknownJson(input.labels ?? []);
       const description = input.description ?? "";
+      const softTimeoutMinutes = input.softTimeoutMinutes ?? null;
 
       const task = yield* mapTxError(
         sql.withTransaction(
@@ -1376,6 +1465,9 @@ const make = Effect.gen(function* () {
                 claim_epoch,
                 branch_name,
                 worktree_path,
+                soft_timeout_minutes,
+                claimed_at,
+                conclude_sent_at,
                 created_at,
                 updated_at
               )
@@ -1392,6 +1484,9 @@ const make = Effect.gen(function* () {
                 NULL,
                 NULL,
                 0,
+                NULL,
+                NULL,
+                ${softTimeoutMinutes},
                 NULL,
                 NULL,
                 ${createdAt},
@@ -1564,6 +1659,18 @@ const make = Effect.gen(function* () {
           message: "Task title cannot be empty.",
         });
       }
+      if (
+        input.softTimeoutMinutes !== undefined &&
+        input.softTimeoutMinutes !== null &&
+        (!Number.isInteger(input.softTimeoutMinutes) ||
+          input.softTimeoutMinutes < 1 ||
+          input.softTimeoutMinutes > 1440)
+      ) {
+        return yield* new SwarmRequestError({
+          code: "invalid_input",
+          message: "Task softTimeoutMinutes must be an integer between 1 and 1440.",
+        });
+      }
       const updatedAt = yield* nowIso();
 
       const updated = yield* mapTxError(
@@ -1606,6 +1713,23 @@ const make = Effect.gen(function* () {
               nextStatus === "blocked" ||
               nextAssignee === null;
             const nextLease = shouldClearLease ? null : existing.leaseExpiresAt;
+            const nextSoftTimeoutMinutes =
+              input.softTimeoutMinutes === undefined
+                ? (existing.softTimeoutMinutes ?? null)
+                : input.softTimeoutMinutes;
+            const assigneeChanged = nextAssignee !== existing.assigneeThreadId;
+            const nextClaimedAt = shouldClearLease
+              ? null
+              : nextStatus === "in_progress"
+                ? assigneeChanged || !existing.claimedAt
+                  ? updatedAt
+                  : existing.claimedAt
+                : (existing.claimedAt ?? null);
+            const nextConcludeSentAt = shouldClearLease
+              ? null
+              : assigneeChanged
+                ? null
+                : (existing.concludeSentAt ?? null);
             const labelsJson = encodeUnknownJson(input.labels ?? existing.labels);
             const blockedByJson = encodeUnknownJson(
               input.blockedBy === undefined
@@ -1629,6 +1753,9 @@ const make = Effect.gen(function* () {
                   worktree_path = ${
                     input.worktreePath === undefined ? existing.worktreePath : input.worktreePath
                   },
+                  soft_timeout_minutes = ${nextSoftTimeoutMinutes},
+                  claimed_at = ${nextClaimedAt},
+                  conclude_sent_at = ${nextConcludeSentAt},
                   updated_at = ${updatedAt}
               WHERE swarm_id = ${input.swarmId}
                 AND task_id = ${existing.id}
@@ -1651,6 +1778,17 @@ const make = Effect.gen(function* () {
 
       yield* emit({ swarmId: input.swarmId, kind: "task" });
       return updated;
+    }),
+
+    markTaskConcludeSent: Effect.fn("BoardStore.markTaskConcludeSent")(function* (input) {
+      const sentAt = input.sentAt ?? (yield* nowIso());
+      yield* sql`
+        UPDATE board_tasks
+        SET conclude_sent_at = ${sentAt}
+        WHERE swarm_id = ${input.swarmId}
+          AND task_id = ${input.taskId}
+      `.pipe(Effect.orDie);
+      yield* emit({ swarmId: input.swarmId, kind: "task" });
     }),
 
     claimTask: Effect.fn("BoardStore.claimTask")(function* (input) {
@@ -1733,6 +1871,8 @@ const make = Effect.gen(function* () {
                   worktree_path = ${
                     input.worktreePath === undefined ? existing.worktreePath : input.worktreePath
                   },
+                  claimed_at = ${now},
+                  conclude_sent_at = NULL,
                   updated_at = ${now}
               WHERE swarm_id = ${input.swarmId}
                 AND task_id = ${existing.id}
@@ -1803,6 +1943,8 @@ const make = Effect.gen(function* () {
                 SET status = 'open',
                     assignee_thread_id = NULL,
                     lease_expires_at = NULL,
+                    claimed_at = NULL,
+                    conclude_sent_at = NULL,
                     claim_epoch = claim_epoch + 1,
                     updated_at = ${updatedAt}
                 WHERE swarm_id = ${input.swarmId}
@@ -1813,6 +1955,8 @@ const make = Effect.gen(function* () {
             : sql<TaskRow>`
                 UPDATE board_tasks
                 SET lease_expires_at = NULL,
+                    claimed_at = NULL,
+                    conclude_sent_at = NULL,
                     claim_epoch = claim_epoch + 1,
                     updated_at = ${updatedAt}
                 WHERE swarm_id = ${input.swarmId}
@@ -1837,6 +1981,8 @@ const make = Effect.gen(function* () {
         SET status = 'open',
             assignee_thread_id = NULL,
             lease_expires_at = NULL,
+            claimed_at = NULL,
+            conclude_sent_at = NULL,
             claim_epoch = claim_epoch + 1,
             updated_at = ${now}
         WHERE swarm_id = ${swarmId}

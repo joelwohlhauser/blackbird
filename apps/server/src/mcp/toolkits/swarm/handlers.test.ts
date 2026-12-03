@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as SwarmRuntimeService from "../../../swarm/SwarmRuntimeService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -70,7 +71,11 @@ const handlersWith = (
           issuedAt: 0,
           ...scope,
         }),
-        Layer.mock(SwarmRuntimeService.SwarmRuntimeService)(runtime),
+        Layer.mock(SwarmRuntimeService.SwarmRuntimeService)({
+          resolveSwarmChatThreadId: (_swarmId, identifier) =>
+            Effect.succeed(ThreadId.make(identifier)),
+          ...runtime,
+        }),
       ),
     ),
   );
@@ -134,6 +139,9 @@ it.effect(
                   nextHeartbeatAt: null,
                   pausedProviders: {},
                   completionSummary: null,
+                  dashboardHtml: null,
+                  dashboardUpdatedAt: null,
+                  dashboardUpdateCount: 0,
                   createdAt: "2026-01-03T12:00:00.000Z" as never,
                   updatedAt: "2026-01-03T12:00:00.000Z" as never,
                 },
@@ -161,6 +169,7 @@ it.effect(
                 spawnResultCalls.push(input);
                 return {
                   threadId: ThreadId.make("thread-child-mcp"),
+                  workerKey: "W-1",
                   title: input.title,
                   branch: "main",
                   worktreePath: null,
@@ -185,6 +194,9 @@ it.effect(
                     nextHeartbeatAt: null,
                     pausedProviders: {},
                     completionSummary: null,
+                    dashboardHtml: null,
+                    dashboardUpdatedAt: null,
+                    dashboardUpdateCount: 0,
                     createdAt: "2026-01-03T12:00:00.000Z" as never,
                     updatedAt: "2026-01-03T12:00:00.000Z" as never,
                   },
@@ -297,7 +309,7 @@ it.effect(
                     status: "in_progress",
                     priority: "medium",
                     labels: [],
-                    assigneeThreadId: input.threadId,
+                    assigneeThreadId: ThreadId.make(input.threadId),
                     leaseExpiresAt: "2026-01-03T12:05:00.000Z" as never,
                     claimEpoch: 1,
                     branchName: null,
@@ -356,6 +368,9 @@ it.effect(
         nextHeartbeatAt: null,
         pausedProviders: {},
         completionSummary: null,
+        dashboardHtml: null,
+        dashboardUpdatedAt: null,
+        dashboardUpdateCount: 0,
         createdAt: "2026-01-03T12:00:00.000Z" as never,
         updatedAt: "2026-01-03T12:00:00.000Z" as never,
       };
@@ -450,6 +465,7 @@ it.effect(
                 spawnCalls.push(input);
                 return {
                   threadId: ThreadId.make("thread-child-taskonly"),
+                  workerKey: "W-1",
                   title: input.title,
                   branch: null,
                   worktreePath: null,
@@ -585,6 +601,7 @@ it.effect(
                   coordSpawns.push(input);
                   return {
                     threadId: workerId,
+                    workerKey: "W-1",
                     title: input.title,
                     branch: null,
                     worktreePath: null,
@@ -605,7 +622,7 @@ it.effect(
                     status: "in_progress",
                     priority: "medium",
                     labels: [],
-                    assigneeThreadId: input.threadId,
+                    assigneeThreadId: ThreadId.make(input.threadId),
                     leaseExpiresAt: "2026-01-03T12:05:00.000Z" as never,
                     claimEpoch: 1,
                     branchName: null,
@@ -782,5 +799,231 @@ it.effect(
           }
         ).result.released,
       ).toBe(true);
+    }),
+);
+
+it.effect(
+  "exposes workerKey, filtered modelPolicy on status, softTimeoutMinutes on tasks, and resolves short worker IDs",
+  () =>
+    Effect.gen(function* () {
+      const workerId = ThreadId.make("thread-worker-short-1");
+      const createdInputs: Array<unknown> = [];
+      const updatedInputs: Array<unknown> = [];
+      const assignedInputs: Array<unknown> = [];
+      const baseSwarm = {
+        id: swarmId,
+        rootThreadId,
+        projectId: ProjectId.make("proj-1"),
+        title: "MCP Swarm v2.1",
+        brief: "",
+        status: "running" as const,
+        limits: {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          providerQuotas: {
+            codex: { enabled: true, softLimitPercent: 60, hardLimitPercent: 75 },
+            claude: { enabled: false, softLimitPercent: 60, hardLimitPercent: 75 },
+          },
+        },
+        heartbeatIntervalSec: 180,
+        nextHeartbeatAt: null,
+        pausedProviders: {},
+        completionSummary: null,
+        dashboardHtml: null,
+        dashboardUpdatedAt: null,
+        dashboardUpdateCount: 0,
+        createdAt: "2026-01-03T12:00:00.000Z" as never,
+        updatedAt: "2026-01-03T12:00:00.000Z" as never,
+      };
+
+      const res = yield* Effect.gen(function* () {
+        const toolkit = yield* SwarmToolkit;
+        const spawned = yield* toolkit
+          .handle("t3_swarm", {
+            action: "spawn_chat",
+            title: "Worker One",
+            prompt: "Run checks",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const status = yield* toolkit
+          .handle("t3_swarm", { action: "status" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        yield* toolkit
+          .handle("t3_board", {
+            action: "create_task",
+            title: "Timeboxed task",
+            softTimeoutMinutes: 15,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        yield* toolkit
+          .handle("t3_board", {
+            action: "update_task",
+            taskId: "SWM-1",
+            assigneeThreadId: "W-1",
+            softTimeoutMinutes: 25,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        yield* toolkit
+          .handle("t3_board", {
+            action: "assign_task",
+            taskId: "SWM-1",
+            assigneeThreadId: "W-1",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        return { spawned, status };
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlersWith({
+              resolveSwarmChatThreadId: (_id, identifier) =>
+                identifier === "W-1" ? Effect.succeed(workerId) : Effect.die("unexpected id"),
+              spawnSwarmChat: (input) =>
+                Effect.succeed({
+                  threadId: workerId,
+                  workerKey: "W-1",
+                  title: input.title,
+                  branch: null,
+                  worktreePath: null,
+                  taskKey: null,
+                  role: "worker" as const,
+                  depth: 1,
+                }),
+              getSnapshot: () =>
+                Effect.succeed({
+                  swarm: baseSwarm,
+                  channels: [],
+                  messages: [],
+                  tasks: [],
+                  comments: [],
+                  chats: [],
+                  quotas: [],
+                  compute: {
+                    cpuPercent: 10,
+                    memoryPercent: 20,
+                    cpuCount: 8,
+                    totalMemoryBytes: 16_000_000_000,
+                    availableMemoryBytes: 12_000_000_000,
+                    maxCpuPercent: 50,
+                    maxMemoryPercent: 50,
+                    sliceName: null,
+                    linuxCgroupActive: false,
+                  },
+                  samples: [],
+                }),
+              createTask: (input) =>
+                Effect.sync(() => {
+                  createdInputs.push(input);
+                  return {
+                    id: "task-1",
+                    swarmId: input.swarmId,
+                    key: "SWM-1",
+                    title: input.title,
+                    description: "",
+                    status: "open" as const,
+                    priority: "medium" as const,
+                    labels: [],
+                    assigneeThreadId: null,
+                    leaseExpiresAt: null,
+                    claimEpoch: 0,
+                    branchName: null,
+                    worktreePath: null,
+                    softTimeoutMinutes: input.softTimeoutMinutes ?? null,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                    updatedAt: "2026-01-03T12:00:00.000Z" as never,
+                  };
+                }),
+              updateTask: (input) =>
+                Effect.sync(() => {
+                  updatedInputs.push(input);
+                  return {
+                    id: "task-1",
+                    swarmId: input.swarmId,
+                    key: "SWM-1",
+                    title: "Timeboxed task",
+                    description: "",
+                    status: "open" as const,
+                    priority: "medium" as const,
+                    labels: [],
+                    assigneeThreadId: input.assigneeThreadId ?? null,
+                    leaseExpiresAt: null,
+                    claimEpoch: 0,
+                    branchName: null,
+                    worktreePath: null,
+                    softTimeoutMinutes: input.softTimeoutMinutes ?? null,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                    updatedAt: "2026-01-03T12:00:00.000Z" as never,
+                  };
+                }),
+              assignTask: (input) =>
+                Effect.sync(() => {
+                  assignedInputs.push(input);
+                  return {
+                    id: "task-1",
+                    swarmId: input.swarmId,
+                    key: "SWM-1",
+                    title: "Timeboxed task",
+                    description: "",
+                    status: "in_progress" as const,
+                    priority: "medium" as const,
+                    labels: [],
+                    assigneeThreadId: workerId,
+                    leaseExpiresAt: "2026-01-03T12:05:00.000Z" as never,
+                    claimEpoch: 1,
+                    branchName: null,
+                    worktreePath: null,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                    updatedAt: "2026-01-03T12:00:00.000Z" as never,
+                  };
+                }),
+            }),
+            ServerSettings.layerTest({
+              swarmDefaults: {
+                ...DEFAULT_SWARM_DEFAULTS,
+                modelBuckets: [
+                  {
+                    instanceId: ProviderInstanceId.make("codex"),
+                    model: "gpt-5.4-mini",
+                    tier: "primary",
+                    note: "Default worker",
+                  },
+                  {
+                    instanceId: ProviderInstanceId.make("claude"),
+                    model: "claude-opus",
+                    tier: "rare",
+                    note: "Disabled in this swarm",
+                  },
+                ],
+                modelPolicyNote: "Prefer primary for routine fixes.",
+              },
+            }),
+          ),
+        ),
+      );
+
+      const spawnOut = Array.from(res.spawned).at(-1) as {
+        readonly result: { readonly spawned?: { readonly workerKey?: string } };
+      };
+      expect(spawnOut.result.spawned?.workerKey).toBe("W-1");
+
+      const statusOut = Array.from(res.status).at(-1) as {
+        readonly result: {
+          readonly modelPolicy?: {
+            readonly buckets: ReadonlyArray<{
+              readonly instanceId: string;
+              readonly model: string;
+            }>;
+            readonly note: string;
+          };
+        };
+      };
+      expect(statusOut.result.modelPolicy?.buckets).toHaveLength(1);
+      expect(statusOut.result.modelPolicy?.buckets[0]?.instanceId).toBe("codex");
+      expect(statusOut.result.modelPolicy?.note).toBe("Prefer primary for routine fixes.");
+
+      expect(createdInputs[0]).toMatchObject({ softTimeoutMinutes: 15 });
+      expect(updatedInputs[0]).toMatchObject({
+        assigneeThreadId: workerId,
+        softTimeoutMinutes: 25,
+      });
+      expect(assignedInputs[0]).toMatchObject({ threadId: workerId });
     }),
 );

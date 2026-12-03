@@ -27,6 +27,10 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     paused_providers_json TEXT NOT NULL DEFAULT '{}',
     completion_summary TEXT,
     next_task_seq INTEGER NOT NULL DEFAULT 1,
+    next_worker_seq INTEGER NOT NULL DEFAULT 1,
+    dashboard_html TEXT,
+    dashboard_updated_at TEXT,
+    dashboard_update_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -69,6 +73,9 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     claim_epoch INTEGER NOT NULL DEFAULT 0,
     branch_name TEXT,
     worktree_path TEXT,
+    soft_timeout_minutes INTEGER,
+    claimed_at TEXT,
+    conclude_sent_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (swarm_id, task_key)
@@ -141,6 +148,20 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
   if (!swarmColumns.some((col) => col.name === "brief")) {
     yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN brief TEXT NOT NULL DEFAULT ''");
   }
+  if (!swarmColumns.some((col) => col.name === "next_worker_seq")) {
+    yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN next_worker_seq INTEGER NOT NULL DEFAULT 1");
+  }
+  if (!swarmColumns.some((col) => col.name === "dashboard_html")) {
+    yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN dashboard_html TEXT");
+  }
+  if (!swarmColumns.some((col) => col.name === "dashboard_updated_at")) {
+    yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN dashboard_updated_at TEXT");
+  }
+  if (!swarmColumns.some((col) => col.name === "dashboard_update_count")) {
+    yield* sql.unsafe(
+      "ALTER TABLE swarms ADD COLUMN dashboard_update_count INTEGER NOT NULL DEFAULT 0",
+    );
+  }
 
   const taskColumns = yield* sql.unsafe<{ readonly name: string }>(
     "PRAGMA table_info(board_tasks)",
@@ -149,6 +170,15 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
     yield* sql.unsafe(
       "ALTER TABLE board_tasks ADD COLUMN blocked_by_json TEXT NOT NULL DEFAULT '[]'",
     );
+  }
+  if (!taskColumns.some((col) => col.name === "soft_timeout_minutes")) {
+    yield* sql.unsafe("ALTER TABLE board_tasks ADD COLUMN soft_timeout_minutes INTEGER");
+  }
+  if (!taskColumns.some((col) => col.name === "claimed_at")) {
+    yield* sql.unsafe("ALTER TABLE board_tasks ADD COLUMN claimed_at TEXT");
+  }
+  if (!taskColumns.some((col) => col.name === "conclude_sent_at")) {
+    yield* sql.unsafe("ALTER TABLE board_tasks ADD COLUMN conclude_sent_at TEXT");
   }
 });
 

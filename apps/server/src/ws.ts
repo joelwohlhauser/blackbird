@@ -3538,6 +3538,8 @@ export const layerWsRpc = (
           withSwarmRuntime((runtime) => runtime.updateLimits(input)),
         [WS_METHODS.swarmUpdateBrief]: (input) =>
           withSwarmRuntime((runtime) => runtime.updateBrief(input)),
+        [WS_METHODS.swarmRefreshDashboard]: (input) =>
+          withSwarmRuntime((runtime) => runtime.refreshDashboard(input.swarmId, { force: true })),
         [WS_METHODS.swarmControl]: (input) => withSwarmRuntime((runtime) => runtime.control(input)),
         [WS_METHODS.swarmListDirtyWorktrees]: (input) =>
           withSwarmRuntime((runtime) => runtime.listDirtyWorktrees(input.rootThreadId)),

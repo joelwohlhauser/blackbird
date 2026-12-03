@@ -524,6 +524,7 @@ import {
   SwarmListDirtyWorktreesResult,
   SwarmListInput,
   SwarmListResult,
+  SwarmRefreshDashboardInput,
   SwarmRemoveWorktreesInput,
   SwarmRemoveWorktreesResult,
   SwarmRequestError,
@@ -712,6 +713,7 @@ export const WS_METHODS = {
   swarmList: "swarm.list",
   swarmUpdateLimits: "swarm.updateLimits",
   swarmUpdateBrief: "swarm.updateBrief",
+  swarmRefreshDashboard: "swarm.refreshDashboard",
   swarmControl: "swarm.control",
   swarmListDirtyWorktrees: "swarm.listDirtyWorktrees",
   swarmRemoveWorktrees: "swarm.removeWorktrees",
@@ -2579,6 +2581,12 @@ const WsSwarmUpdateBriefRpc = Rpc.make(WS_METHODS.swarmUpdateBrief, {
   error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsSwarmRefreshDashboardRpc = Rpc.make(WS_METHODS.swarmRefreshDashboard, {
+  payload: SwarmRefreshDashboardInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsSwarmControlRpc = Rpc.make(WS_METHODS.swarmControl, {
   payload: SwarmControlInput,
   success: SwarmSnapshot,
@@ -2830,6 +2838,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSwarmListRpc,
   WsSwarmUpdateLimitsRpc,
   WsSwarmUpdateBriefRpc,
+  WsSwarmRefreshDashboardRpc,
   WsSwarmControlRpc,
   WsSwarmListDirtyWorktreesRpc,
   WsSwarmRemoveWorktreesRpc,
