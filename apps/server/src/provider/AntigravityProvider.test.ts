@@ -1194,6 +1194,56 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* republished)?.usageLimits).toEqual(failed);
     }),
   );
+
+  it.effect("re-probes usage limits immediately when the Antigravity runtime version changes", () =>
+    Effect.gen(function* () {
+      const unsupported: ServerProviderUsageLimits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [],
+        unavailable: {
+          reason: "unsupported",
+          message: "Update Antigravity to 1.5.22 or newer to see limits.",
+        },
+      };
+      const limits: ServerProviderUsageLimits = {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini Models · 5-hour",
+            usedPercent: 10,
+          },
+        ],
+      };
+      const usage = yield* Ref.make<ServerProviderUsageLimits>(unsupported);
+      const reads = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.andThen(Ref.get(usage))),
+      });
+      const initialPublished = yield* harness.nextPublish(
+        (snapshot) => snapshot.usageLimits?.unavailable?.reason === "unsupported",
+      );
+      yield* harness.initialize;
+      expect((yield* initialPublished)?.usageLimits).toEqual(unsupported);
+      expect(yield* Ref.get(reads)).toBe(1);
+
+      yield* Ref.set(usage, limits);
+      yield* Ref.set(
+        harness.probe,
+        Effect.succeed({
+          ...initializeResult,
+          agentInfo: { ...initializeResult.agentInfo, name: "antigravity-acp", version: "1.5.23" },
+        }),
+      );
+      const updatedPublished = yield* harness.nextPublish(
+        (snapshot) => snapshot.usageLimits?.windows.length === 1,
+      );
+      yield* harness.provider.snapshot.refresh;
+      expect((yield* updatedPublished)?.usageLimits).toEqual(limits);
+      expect(yield* Ref.get(reads)).toBe(2);
+    }),
+  );
 });
 
 it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
