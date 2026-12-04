@@ -28,6 +28,9 @@ const AGENTS_PARENT_SLICE = "app-t3code.slice";
 // has those controllers: current systemd delegates cpu, rarely io. TasksMax keeps agents
 // below logind's 33% per-user task limit, leaving forks for the server.
 const AGENTS_PARENT_PROPERTIES = ["CPUWeight=10", "IOWeight=10", "TasksMax=25%"];
+const CGROUP_ROOT = "/sys/fs/cgroup";
+const GiB = 1024 ** 3;
+const SWARM_TASKS_MAX_CAP = 4096;
 
 export function ownedAgentSlice(stateDir: string): string {
   const hash = NodeCrypto.createHash("sha256").update(stateDir).digest("hex").slice(0, 12);
@@ -39,24 +42,105 @@ export function ownedSwarmSlice(stateDir: string): string {
   return `app-t3code-swarm-${hash}.slice`;
 }
 
-export function swarmSliceResourceProperties(
-  limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
-  cpuCount: number,
-  hasSwap: boolean,
+export function cgroupAncestorPaths(
+  procSelfCgroup: string,
+  options?: { readonly skipLeafUnit?: boolean },
 ): ReadonlyArray<string> {
-  const clampedCpu = Math.max(1, Math.min(100, limits.maxCpuPercent));
-  const clampedMem = Math.max(1, Math.min(100, limits.maxMemoryPercent));
-  const cpuQuotaPercent = Math.max(1, Math.round((clampedCpu / 100) * Math.max(1, cpuCount) * 100));
-  const memoryHigh = hasSwap ? `${Math.max(1, clampedMem - 5)}%` : "infinity";
-  return [
-    `CPUQuota=${cpuQuotaPercent}%`,
-    `MemoryHigh=${memoryHigh}`,
-    `MemoryMax=${clampedMem}%`,
-    "TasksMax=50%",
-  ];
+  const rawPath = /^0::(\/.*)$/m.exec(procSelfCgroup)?.[1];
+  if (rawPath === undefined) return [];
+  const normalized = rawPath.replace(/\/+$/, "");
+  let current = normalized.length === 0 ? CGROUP_ROOT : `${CGROUP_ROOT}${normalized}`;
+  // Skip the server's own leaf unit so unit-only limits do not shrink sibling agent slices,
+  // while parent user/container slices above it still bound everything under the user manager.
+  if (
+    options?.skipLeafUnit === true &&
+    current !== CGROUP_ROOT &&
+    (current.endsWith(".service") || current.endsWith(".scope"))
+  ) {
+    const parentIndex = current.lastIndexOf("/");
+    current = parentIndex <= CGROUP_ROOT.length ? CGROUP_ROOT : current.slice(0, parentIndex);
+  }
+  const paths: Array<string> = [];
+  while (current.length >= CGROUP_ROOT.length) {
+    paths.push(current);
+    if (current === CGROUP_ROOT) break;
+    const parentIndex = current.lastIndexOf("/");
+    current = parentIndex <= CGROUP_ROOT.length ? CGROUP_ROOT : current.slice(0, parentIndex);
+  }
+  return paths;
 }
 
-const GiB = 1024 ** 3;
+export function parseCpuListCount(statusText: string): number | null {
+  const list = /^Cpus_allowed_list:\s*(\S+)$/m.exec(statusText)?.[1];
+  if (!list) return null;
+  const cpus = new Set<number>();
+  for (const range of list.split(",")) {
+    const match = /^(\d+)(?:-(\d+))?$/.exec(range.trim());
+    if (!match) return null;
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (end < start) return null;
+    for (let cpu = start; cpu <= end; cpu++) cpus.add(cpu);
+  }
+  return cpus.size > 0 ? cpus.size : null;
+}
+
+export function swarmSliceMemoryMaxBytes(
+  maxMemoryPercent: number,
+  effectiveMemoryBytes: number,
+): number {
+  const clampedMem = Math.max(1, Math.min(100, maxMemoryPercent));
+  const totalBytes = Math.max(1, Math.floor(effectiveMemoryBytes));
+  // Reserve headroom below the effective ancestor ceiling so the server and sibling services
+  // are never forced into ancestor memory.high throttling or OOM kills.
+  const reserveBytes = Math.min(4 * GiB, Math.floor(totalBytes * 0.2));
+  const safetyCapBytes = Math.max(1, totalBytes - reserveBytes);
+  const requestedBytes = Math.max(1, Math.floor((totalBytes * clampedMem) / 100));
+  return Math.min(requestedBytes, safetyCapBytes);
+}
+
+export function parentAgentSliceMemoryBackstopBytes(effectiveMemoryBytes: number): number {
+  const totalBytes = Math.max(1, Math.floor(effectiveMemoryBytes));
+  const reserveBytes = Math.min(2 * GiB, Math.floor(totalBytes * 0.125));
+  return Math.max(1, totalBytes - reserveBytes);
+}
+
+function swarmSliceTasksMax(ancestorPidsMax: number | null | undefined): number {
+  if (ancestorPidsMax == null || !Number.isFinite(ancestorPidsMax) || ancestorPidsMax <= 0) {
+    return SWARM_TASKS_MAX_CAP;
+  }
+  const floored = Math.floor(ancestorPidsMax);
+  return Math.min(SWARM_TASKS_MAX_CAP, floored, Math.max(64, Math.floor(floored * 0.5)));
+}
+
+export function swarmSliceResourceProperties(
+  limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
+  context: {
+    readonly cpuCount: number;
+    readonly memoryLimitBytes: number;
+    readonly ancestorPidsMax?: number | null;
+  },
+): ReadonlyArray<string> {
+  const clampedCpu = Math.max(1, Math.min(100, limits.maxCpuPercent));
+  const effectiveCpuCount = Math.max(0.1, context.cpuCount);
+  const cpuQuotaPercent = Math.max(1, Math.round((clampedCpu / 100) * effectiveCpuCount * 100));
+  const memoryMaxBytes = swarmSliceMemoryMaxBytes(
+    limits.maxMemoryPercent,
+    context.memoryLimitBytes,
+  );
+  const tasksMax = swarmSliceTasksMax(context.ancestorPidsMax);
+  // Disabling swap keeps runaway workers from thrashing host disk I/O; with swap off,
+  // MemoryHigh=infinity lets MemoryMax cleanly OOM-kill the offending scope instead of stalling all workers.
+  return [
+    `CPUQuota=${cpuQuotaPercent}%`,
+    "CPUWeight=10",
+    "IOWeight=10",
+    "MemoryHigh=infinity",
+    `MemoryMax=${memoryMaxBytes}`,
+    "MemorySwapMax=0",
+    `TasksMax=${tasksMax}`,
+  ];
+}
 
 /**
  * Agents leave about 6 GB free before throttling and 4 GB before an OOM kill (at
@@ -240,20 +324,94 @@ export const make = Effect.gen(function* () {
         });
         return false;
       });
-      // VMs and containers can resize RAM live, so each launch re-checks the total
-      // the limits came from. A failed update is retried by the next launch.
+      // VMs and containers can resize RAM or cgroup limits live, so each launch re-checks
+      // the effective limit across host and ancestor cgroups. A failed update is retried next launch.
       // An unreadable meminfo keeps the throttle, as before swap was checked.
-      const readHasSwap = fileSystem.readFileString("/proc/meminfo").pipe(
+      const readFileOrEmpty = (filePath: string) =>
+        fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
+      const readPositiveCgroupInt = (filePath: string) =>
+        readFileOrEmpty(filePath).pipe(
+          Effect.map((text) => {
+            const value = /^(\d+)$/m.exec(text.trim())?.[1];
+            if (value === undefined) return null;
+            const parsed = Number(value);
+            return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+          }),
+        );
+      const readCgroupCpuCores = (filePath: string) =>
+        readFileOrEmpty(filePath).pipe(
+          Effect.map((text) => {
+            const match = /^(\d+) (\d+)$/.exec(text.trim());
+            if (!match) return null;
+            const quota = Number(match[1]);
+            const period = Number(match[2]);
+            if (!Number.isFinite(quota) || !Number.isFinite(period) || quota <= 0 || period <= 0) {
+              return null;
+            }
+            return quota / period;
+          }),
+        );
+      const readHasSwap = readFileOrEmpty("/proc/meminfo").pipe(
         Effect.map((text) => /^SwapTotal:\s*0 kB$/m.exec(text) === null),
         Effect.orElseSucceed(() => true),
       );
+      const readEffectiveHostLimits = Effect.gen(function* () {
+        const [procSelfCgroup, procSelfStatus, hostHasSwap] = yield* Effect.all([
+          readFileOrEmpty("/proc/self/cgroup"),
+          readFileOrEmpty("/proc/self/status"),
+          readHasSwap,
+        ]);
+        const ancestors = cgroupAncestorPaths(procSelfCgroup, { skipLeafUnit: true });
+        let ancestorMemoryBytes = Number.POSITIVE_INFINITY;
+        let ancestorCpuCores = Number.POSITIVE_INFINITY;
+        let ancestorPidsMax = Number.POSITIVE_INFINITY;
+        let ancestorAllowsSwap = true;
+        for (const ancestor of ancestors) {
+          const [memMax, memHigh, memSwapMax, cpuCores, pidsMax] = yield* Effect.all([
+            readPositiveCgroupInt(path.join(ancestor, "memory.max")),
+            readPositiveCgroupInt(path.join(ancestor, "memory.high")),
+            readPositiveCgroupInt(path.join(ancestor, "memory.swap.max")),
+            readCgroupCpuCores(path.join(ancestor, "cpu.max")),
+            readPositiveCgroupInt(path.join(ancestor, "pids.max")),
+          ]);
+          if (memMax !== null && memMax > 0) {
+            ancestorMemoryBytes = Math.min(ancestorMemoryBytes, memMax);
+          }
+          if (memHigh !== null && memHigh > 0) {
+            ancestorMemoryBytes = Math.min(ancestorMemoryBytes, memHigh);
+          }
+          if (memSwapMax === 0) {
+            ancestorAllowsSwap = false;
+          }
+          if (cpuCores !== null && cpuCores > 0) {
+            ancestorCpuCores = Math.min(ancestorCpuCores, cpuCores);
+          }
+          if (pidsMax !== null && pidsMax > 0) {
+            ancestorPidsMax = Math.min(ancestorPidsMax, pidsMax);
+          }
+        }
+        const hostCpuCount = parseCpuListCount(procSelfStatus) ?? Math.max(1, NodeOS.cpus().length);
+        return {
+          memoryBytes: Math.min(NodeOS.totalmem(), ancestorMemoryBytes),
+          cpuCount: Math.max(0.1, Math.min(hostCpuCount, ancestorCpuCores)),
+          hasSwap: hostHasSwap && ancestorAllowsSwap,
+          ancestorPidsMax: Number.isFinite(ancestorPidsMax) ? ancestorPidsMax : null,
+        };
+      });
+      const setSwarmProperties = Effect.fn("agentScope.setSwarmProperties")(function* (
+        properties: ReadonlyArray<string>,
+      ) {
+        if (yield* setProperties(swarmSlice, properties)) return true;
+        const withoutSwapMax = properties.filter((prop) => !prop.startsWith("MemorySwapMax="));
+        if (withoutSwapMax.length === properties.length) return false;
+        return yield* setProperties(swarmSlice, withoutSwapMax);
+      });
       let appliedTotal: number | undefined;
       let appliedHasSwap: boolean | undefined;
       const memoryLimitsLock = yield* Semaphore.make(1);
       const applyMemoryLimits = memoryLimitsLock.withPermits(1)(
         Effect.gen(function* () {
-          const total = NodeOS.totalmem();
-          const hasSwap = yield* readHasSwap;
+          const { memoryBytes: total, hasSwap } = yield* readEffectiveHostLimits;
           if (total === appliedTotal && hasSwap === appliedHasSwap) return;
           const limits = agentSliceMemoryLimits(total, hasSwap);
           const applied = yield* setProperties(AGENT_SLICE, [
@@ -274,6 +432,7 @@ export const make = Effect.gen(function* () {
         }),
       );
       let appliedSwarmKey: string | undefined;
+      let appliedParentBackstop: number | undefined;
       const swarmLimitsLock = yield* Semaphore.make(1);
       const applySwarmSliceLimits = (
         limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
@@ -281,14 +440,24 @@ export const make = Effect.gen(function* () {
       ) =>
         swarmLimitsLock.withPermits(1)(
           Effect.gen(function* () {
-            const hasSwap = yield* readHasSwap;
-            const cpuCount = Math.max(1, NodeOS.cpus().length);
-            const key = `${limits.maxCpuPercent}:${limits.maxMemoryPercent}:${cpuCount}:${hasSwap}`;
+            const hostLimits = yield* readEffectiveHostLimits;
+            const key = `${limits.maxCpuPercent}:${limits.maxMemoryPercent}:${hostLimits.cpuCount}:${hostLimits.memoryBytes}:${hostLimits.ancestorPidsMax ?? "none"}`;
             if (!force && key === appliedSwarmKey) return;
-            const applied = yield* setProperties(
-              swarmSlice,
-              swarmSliceResourceProperties(limits, cpuCount, hasSwap),
-            );
+            const parentBackstop = parentAgentSliceMemoryBackstopBytes(hostLimits.memoryBytes);
+            if (force || parentBackstop !== appliedParentBackstop) {
+              const parentApplied = yield* setProperties(AGENTS_PARENT_SLICE, [
+                `MemoryMax=${parentBackstop}`,
+              ]);
+              if (parentApplied) {
+                appliedParentBackstop = parentBackstop;
+              }
+            }
+            const props = swarmSliceResourceProperties(limits, {
+              cpuCount: hostLimits.cpuCount,
+              memoryLimitBytes: hostLimits.memoryBytes,
+              ancestorPidsMax: hostLimits.ancestorPidsMax,
+            });
+            const applied = yield* setSwarmProperties(props);
             if (applied) {
               appliedSwarmKey = key;
             }
@@ -296,9 +465,10 @@ export const make = Effect.gen(function* () {
         );
       yield* applyMemoryLimits;
       yield* setProperties(AGENTS_PARENT_SLICE, AGENTS_PARENT_PROPERTIES);
+      const startupHostLimits = yield* readEffectiveHostLimits;
       yield* Effect.logInfo("Agent scopes are on", {
         slice: AGENT_SLICE,
-        ...agentSliceMemoryLimits(NodeOS.totalmem(), yield* readHasSwap),
+        ...agentSliceMemoryLimits(startupHostLimits.memoryBytes, startupHostLimits.hasSwap),
         oomPolicy: supportsOomPolicy,
       });
       return {
@@ -478,39 +648,56 @@ export const make = Effect.gen(function* () {
   });
 
   let sliceControlGroup: string | undefined;
+  let swarmSliceControlGroup: string | undefined;
+  const readSliceControlGroup = Effect.fn("agentScope.readSliceControlGroup")(function* (
+    systemctl: string,
+    sliceName: string,
+  ) {
+    const shown = yield* run(systemctl, ["--user", "show", sliceName, "--property=ControlGroup"]);
+    const controlGroup =
+      shown._tag === "Some" ? parseKeyValues(shown.value.stdout).get("ControlGroup") : undefined;
+    return controlGroup !== undefined && controlGroup.length > 0 ? controlGroup : undefined;
+  });
   const controlGroups: AgentScopeShape["controlGroups"] = Effect.gen(function* () {
     const scope = yield* systemd;
     if (scope === undefined) return undefined;
     if (sliceControlGroup === undefined) {
-      const shown = yield* run(scope.systemctl, [
-        "--user",
-        "show",
-        AGENT_SLICE,
-        "--property=ControlGroup",
-      ]);
-      const controlGroup =
-        shown._tag === "Some" ? parseKeyValues(shown.value.stdout).get("ControlGroup") : undefined;
-      // Empty until the first agent starts the slice.
-      if (controlGroup === undefined || controlGroup.length === 0) return undefined;
-      sliceControlGroup = controlGroup;
+      sliceControlGroup = yield* readSliceControlGroup(scope.systemctl, AGENT_SLICE);
     }
-    const ownedControlGroup = path.join(sliceControlGroup, ownedSlice);
-    const entries = yield* fileSystem
-      .readDirectory(path.join("/sys/fs/cgroup", ownedControlGroup))
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    if (swarmSliceControlGroup === undefined) {
+      swarmSliceControlGroup = yield* readSliceControlGroup(scope.systemctl, swarmSlice);
+    }
+    // Empty until the first agent or swarm worker starts a slice.
+    const primarySlice = sliceControlGroup ?? swarmSliceControlGroup;
+    if (primarySlice === undefined) return undefined;
+    const directories = [
+      ...(sliceControlGroup === undefined ? [] : [path.join(sliceControlGroup, ownedSlice)]),
+      ...(swarmSliceControlGroup === undefined ? [] : [swarmSliceControlGroup]),
+    ];
     const threadByUnit = new Map(
       [...scopeByThread].flatMap(([threadId, tracked]) =>
         tracked.shared ? [] : [[tracked.unit, threadId] as const],
       ),
     );
-    return {
-      slice: sliceControlGroup,
-      scopes: entries.flatMap((unit) => {
+    const scopes: Array<AgentControlGroups["scopes"][number]> = [];
+    for (const directory of directories) {
+      const entries = yield* fileSystem
+        .readDirectory(path.join("/sys/fs/cgroup", directory))
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      for (const unit of entries) {
         const agent = /^t3code-(.+)-[0-9a-f]{8}\.scope$/.exec(unit)?.[1];
-        return agent === undefined
-          ? []
-          : [{ path: path.join(ownedControlGroup, unit), threadId: threadByUnit.get(unit), agent }];
-      }),
+        if (agent !== undefined) {
+          scopes.push({
+            path: path.join(directory, unit),
+            threadId: threadByUnit.get(unit),
+            agent,
+          });
+        }
+      }
+    }
+    return {
+      slice: primarySlice,
+      scopes,
     } satisfies AgentControlGroups;
   });
 

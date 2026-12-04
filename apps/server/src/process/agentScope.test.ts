@@ -20,10 +20,14 @@ import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/Cod
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import {
+  cgroupAncestorPaths,
   classifyScope,
   make,
   ownedAgentSlice,
   ownedSwarmSlice,
+  parentAgentSliceMemoryBackstopBytes,
+  parseCpuListCount,
+  swarmSliceMemoryMaxBytes,
   swarmSliceResourceProperties,
   type ScopeState,
 } from "./agentScope.ts";
@@ -78,6 +82,9 @@ const withFakeSystemd = <A, E>(
     noBinSh = false,
     noScopes = false,
     relativePath = false,
+    procSelfCgroup = "",
+    procSelfStatus = "",
+    rejectSwapMax = false,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
@@ -86,6 +93,9 @@ const withFakeSystemd = <A, E>(
     readonly noBinSh?: boolean;
     readonly noScopes?: boolean;
     readonly relativePath?: boolean;
+    readonly procSelfCgroup?: string;
+    readonly procSelfStatus?: string;
+    readonly rejectSwapMax?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -113,6 +123,9 @@ const withFakeSystemd = <A, E>(
         Effect.sync(() => {
           calls.push(args);
           if (!oomPolicy && args.some((arg) => arg.startsWith("--property=OOMPolicy="))) {
+            return output("", 1);
+          }
+          if (rejectSwapMax && args.some((arg) => arg.startsWith("MemorySwapMax="))) {
             return output("", 1);
           }
           const [, verb, unit = ""] = args;
@@ -152,10 +165,16 @@ const withFakeSystemd = <A, E>(
         ...fileSystem,
         exists: (path) =>
           noBinSh && path === "/bin/sh" ? Effect.succeed(false) : fileSystem.exists(path),
-        readFileString: (path, encoding) =>
-          path === "/proc/meminfo"
-            ? Effect.sync(() => `MemTotal:       16384 kB\nSwapTotal:      ${memory.swapKb} kB\n`)
-            : fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding),
+        readFileString: (path, encoding) => {
+          if (path === "/proc/meminfo") {
+            return Effect.sync(
+              () => `MemTotal:       16384 kB\nSwapTotal:      ${memory.swapKb} kB\n`,
+            );
+          }
+          if (path === "/proc/self/cgroup") return Effect.succeed(procSelfCgroup);
+          if (path === "/proc/self/status") return Effect.succeed(procSelfStatus);
+          return fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding);
+        },
         readDirectory: (path, options) =>
           fileSystem.readDirectory(path.replace("/sys/fs/cgroup", cgroupRoot), options),
         writeFileString: (path, data, options) =>
@@ -605,19 +624,61 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it("computes per-core CPUQuota and swap-gated MemoryHigh for swarm slices", () => {
+  it("computes byte-capped MemoryMax, disabled swap, bounded TasksMax, and per-core CPUQuota for swarm slices", () => {
     expect(
-      swarmSliceResourceProperties({ maxCpuPercent: 50, maxMemoryPercent: 60 }, 8, true),
-    ).toEqual(["CPUQuota=400%", "MemoryHigh=55%", "MemoryMax=60%", "TasksMax=50%"]);
+      swarmSliceResourceProperties(
+        { maxCpuPercent: 50, maxMemoryPercent: 60 },
+        { cpuCount: 8, memoryLimitBytes: 16 * GiB, ancestorPidsMax: 65536 },
+      ),
+    ).toEqual([
+      "CPUQuota=400%",
+      "CPUWeight=10",
+      "IOWeight=10",
+      "MemoryHigh=infinity",
+      `MemoryMax=${Math.floor(16 * GiB * 0.6)}`,
+      "MemorySwapMax=0",
+      "TasksMax=4096",
+    ]);
+    // High requests reserve headroom below the effective ancestor ceiling.
     expect(
-      swarmSliceResourceProperties({ maxCpuPercent: 25, maxMemoryPercent: 40 }, 4, false),
-    ).toEqual(["CPUQuota=100%", "MemoryHigh=infinity", "MemoryMax=40%", "TasksMax=50%"]);
+      swarmSliceResourceProperties(
+        { maxCpuPercent: 25, maxMemoryPercent: 90 },
+        { cpuCount: 4, memoryLimitBytes: 16 * GiB, ancestorPidsMax: 1000 },
+      ),
+    ).toEqual([
+      "CPUQuota=100%",
+      "CPUWeight=10",
+      "IOWeight=10",
+      "MemoryHigh=infinity",
+      `MemoryMax=${16 * GiB - Math.floor(16 * GiB * 0.2)}`,
+      "MemorySwapMax=0",
+      "TasksMax=500",
+    ]);
+  });
+
+  it("walks ancestor cgroups while skipping leaf unit limits and parses CPU lists", () => {
+    expect(
+      cgroupAncestorPaths(
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/server.service\n",
+        { skipLeafUnit: true },
+      ),
+    ).toEqual([
+      "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice",
+      "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service",
+      "/sys/fs/cgroup/user.slice/user-1000.slice",
+      "/sys/fs/cgroup/user.slice",
+      "/sys/fs/cgroup",
+    ]);
+    expect(cgroupAncestorPaths("0::/\n", { skipLeafUnit: true })).toEqual(["/sys/fs/cgroup"]);
+    expect(parseCpuListCount("Cpus_allowed_list:\t0-3,8,10-11\n")).toBe(7);
+    expect(parseCpuListCount("")).toBeNull();
   });
 
   it.effect(
     "routes swarm threads and sliceClass=swarm into the sibling swarm slice and updates limits live",
-    () =>
-      withFakeSystemd(({ scope, calls, stateDir }) =>
+    () => {
+      memory.total = 16 * GiB;
+      return withFakeSystemd(({ scope, calls, stateDir }) =>
         Effect.gen(function* () {
           const expectedSwarmSlice = ownedSwarmSlice(stateDir);
           const normal = yield* scope.wrap({
@@ -658,13 +719,154 @@ describe("AgentScope service", () => {
           );
           expect(setPropCalls.length).toBeGreaterThanOrEqual(2);
           const lastCall = setPropCalls.at(-1)!;
-          expect(lastCall).toContain("MemoryMax=45%");
-          expect(lastCall).toContain("TasksMax=50%");
+          expect(lastCall).toContain(`MemoryMax=${swarmSliceMemoryMaxBytes(45, 16 * GiB)}`);
+          expect(lastCall).toContain("MemoryHigh=infinity");
+          expect(lastCall).toContain("MemorySwapMax=0");
+          expect(lastCall).toContain("TasksMax=4096");
+
+          const parentBackstops = calls.filter(
+            (args) =>
+              args[1] === "set-property" &&
+              args[3] === "app-t3code.slice" &&
+              args.includes(`MemoryMax=${parentAgentSliceMemoryBackstopBytes(16 * GiB)}`),
+          );
+          expect(parentBackstops.length).toBeGreaterThanOrEqual(1);
 
           const status = yield* scope.swarmSliceStatus!();
           expect(status).toEqual({ sliceName: expectedSwarmSlice, linuxCgroupActive: true });
         }),
-      ),
+      );
+    },
+  );
+
+  it.effect("clamps agent and swarm slices to ancestor cgroup limits rather than host RAM", () => {
+    memory.total = 32 * GiB;
+    memory.swapKb = 2 * 1024 ** 2;
+    const procSelfCgroup =
+      "0::/user.slice/user-1000.slice/user@1000.service/app.slice/server.service\n";
+    return withFakeSystemd(
+      ({ scope, calls, cgroupRoot, stateDir }) =>
+        Effect.gen(function* () {
+          const userSliceDir = NodePath.join(cgroupRoot, "user.slice/user-1000.slice");
+          const serverUnitDir = NodePath.join(
+            userSliceDir,
+            "user@1000.service/app.slice/server.service",
+          );
+          NodeFS.mkdirSync(serverUnitDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(userSliceDir, "memory.high"), `${16 * GiB}\n`);
+          NodeFS.writeFileSync(NodePath.join(userSliceDir, "memory.max"), `${18 * GiB}\n`);
+          NodeFS.writeFileSync(NodePath.join(userSliceDir, "memory.swap.max"), `${2 * GiB}\n`);
+          NodeFS.writeFileSync(NodePath.join(userSliceDir, "cpu.max"), "400000 100000\n");
+          NodeFS.writeFileSync(NodePath.join(userSliceDir, "pids.max"), "10000\n");
+          // A unit-only cap on the server's own .service must not shrink sibling agent slices.
+          NodeFS.writeFileSync(NodePath.join(serverUnitDir, "memory.max"), `${1 * GiB}\n`);
+
+          yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a1" });
+          const agentSliceCalls = calls.filter(
+            (args) => args[1] === "set-property" && args[3] === "app-t3code-agents.slice",
+          );
+          expect(agentSliceCalls.at(-1)).toEqual([
+            "--user",
+            "set-property",
+            "--runtime",
+            "app-t3code-agents.slice",
+            `MemoryHigh=${10 * GiB}`,
+            `MemoryMax=${12 * GiB}`,
+          ]);
+
+          yield* scope.updateSwarmLimits!({ maxCpuPercent: 90, maxMemoryPercent: 90 });
+          const expectedSwarmSlice = ownedSwarmSlice(stateDir);
+          const swarmSliceCalls = calls.filter(
+            (args) => args[1] === "set-property" && args[3] === expectedSwarmSlice,
+          );
+          expect(swarmSliceCalls.at(-1)).toEqual([
+            "--user",
+            "set-property",
+            "--runtime",
+            expectedSwarmSlice,
+            "CPUQuota=360%",
+            "CPUWeight=10",
+            "IOWeight=10",
+            "MemoryHigh=infinity",
+            `MemoryMax=${swarmSliceMemoryMaxBytes(90, 16 * GiB)}`,
+            "MemorySwapMax=0",
+            "TasksMax=4096",
+          ]);
+        }),
+      { procSelfCgroup },
+    );
+  });
+
+  it.effect("falls back cleanly when systemctl rejects MemorySwapMax on swarm slice", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(
+      ({ scope, calls, stateDir }) =>
+        Effect.gen(function* () {
+          const expectedSwarmSlice = ownedSwarmSlice(stateDir);
+          yield* scope.updateSwarmLimits!({ maxCpuPercent: 50, maxMemoryPercent: 50 });
+          const swarmCalls = calls.filter(
+            (args) => args[1] === "set-property" && args[3] === expectedSwarmSlice,
+          );
+          expect(swarmCalls).toHaveLength(2);
+          expect(swarmCalls[0]).toContain("MemorySwapMax=0");
+          expect(swarmCalls[1]).not.toContain("MemorySwapMax=0");
+          expect(swarmCalls[1]).toContain(`MemoryMax=${swarmSliceMemoryMaxBytes(50, 16 * GiB)}`);
+          expect(swarmCalls[1]).toContain("TasksMax=4096");
+        }),
+      { rejectSwapMax: true },
+    );
+  });
+
+  it.effect("reports live swarm scopes in controlGroups alongside regular agent scopes", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+      Effect.gen(function* () {
+        units.set("app-t3code-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/agents",
+        });
+        units.set(ownedSwarmSlice(stateDir), {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/swarm",
+        });
+        const agent = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "claude",
+          threadId: "normal-1",
+        });
+        yield* scope.registerSwarmThread!("swarm-1");
+        const swarmAgent = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "codex",
+          threadId: "swarm-1",
+        });
+        const ownedAgentsDir = NodePath.join("/agents", ownedAgentSlice(stateDir));
+        NodeFS.mkdirSync(NodePath.join(cgroupRoot, ownedAgentsDir, unitOf(agent)), {
+          recursive: true,
+        });
+        NodeFS.mkdirSync(NodePath.join(cgroupRoot, "/swarm", unitOf(swarmAgent)), {
+          recursive: true,
+        });
+
+        const groups = yield* scope.controlGroups;
+        expect(groups?.slice).toBe("/agents");
+        expect(groups?.scopes.toSorted((a, b) => a.agent.localeCompare(b.agent))).toEqual([
+          {
+            path: NodePath.join(ownedAgentsDir, unitOf(agent)),
+            threadId: "normal-1",
+            agent: "claude",
+          },
+          {
+            path: NodePath.join("/swarm", unitOf(swarmAgent)),
+            threadId: "swarm-1",
+            agent: "codex",
+          },
+        ]);
+      }),
+    ),
   );
 
   it.effect("stops leftover processes in both agent and swarm slices on boot", () => {
@@ -728,10 +930,15 @@ describe("AgentScope service", () => {
         }),
         Effect.provideService(FileSystem.FileSystem, {
           ...fileSystem,
-          readFileString: (path, encoding) =>
-            path === "/proc/meminfo"
-              ? Effect.succeed("MemTotal:       16384 kB\nSwapTotal:      0 kB\n")
-              : fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding),
+          readFileString: (path, encoding) => {
+            if (path === "/proc/meminfo") {
+              return Effect.succeed("MemTotal:       16384 kB\nSwapTotal:      0 kB\n");
+            }
+            if (path === "/proc/self/cgroup" || path === "/proc/self/status") {
+              return Effect.succeed("");
+            }
+            return fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding);
+          },
         }),
       );
 

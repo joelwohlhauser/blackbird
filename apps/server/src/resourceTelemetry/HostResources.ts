@@ -609,9 +609,9 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const sample = Effect.fn("HostResources.sample")(function* () {
     const cgroup = yield* serverCgroup;
-    const previousCpu = yield* readServerCpu(cgroup);
+    const previousCpu = yield* readServerCpu(cgroup, { ancestors: true });
     yield* Effect.sleep("200 millis");
-    const cpu = yield* readServerCpu(cgroup);
+    const cpu = yield* readServerCpu(cgroup, { ancestors: true });
     const elapsedMicros = (cpu.at - previousCpu.at) * 1000;
     const totalDelta = cpu.total - previousCpu.total;
     const idleDelta = cpu.idle - previousCpu.idle;
@@ -621,19 +621,35 @@ const make = Effect.fn("makeHostResources")(function* () {
         ? Math.min(1, Math.max(0, 1 - idleDelta / totalDelta))
         : null;
     let cpuUtilization = hostUtilization;
-    if (cpu.quota !== null) {
-      const capacity = Math.min(cpu.quota, cpu.count);
+    const activeCpuLimits: Array<{
+      readonly before: CpuLimit | undefined;
+      readonly after: CpuLimit;
+    }> = [
+      ...(cpu.quota === null ? [] : [{ before: previousCpu, after: cpu }]),
+      ...Array.from(cpu.ancestors, ([path, limit]) => ({
+        before: previousCpu.ancestors.get(path),
+        after: limit,
+      })),
+    ];
+    if (activeCpuLimits.length > 0) {
+      const capacity = Math.min(cpu.count, ...activeCpuLimits.map((limit) => limit.after.quota!));
       cpuCount = Math.max(1, Math.floor(capacity));
-      const cgroupIdle =
-        previousCpu.usage !== null && cpu.usage !== null && elapsedMicros > 0
-          ? capacity - (cpu.usage - previousCpu.usage) / elapsedMicros
-          : null;
-      // Agents can run in sibling cgroups (agentScope.ts), so a busy host still counts.
+      // Agents can run in sibling cgroups (agentScope.ts), while ancestor cpu.max caps everything underneath.
       const hostIdle = hostUtilization === null ? null : cpu.count * (1 - hostUtilization);
-      const idle =
-        cgroupIdle === null || hostIdle === null
-          ? (cgroupIdle ?? hostIdle)
-          : Math.min(cgroupIdle, hostIdle);
+      const limitIdles: Array<number> = hostIdle === null ? [] : [hostIdle];
+      for (const { before, after } of activeCpuLimits) {
+        if (
+          before?.usage !== null &&
+          before?.usage !== undefined &&
+          after.usage !== null &&
+          elapsedMicros > 0
+        ) {
+          limitIdles.push(
+            Math.min(after.quota!, cpu.count) - (after.usage - before.usage) / elapsedMicros,
+          );
+        }
+      }
+      const idle = limitIdles.length === 0 ? null : Math.min(...limitIdles);
       cpuUtilization = idle === null ? null : Math.min(1, Math.max(0, 1 - idle / capacity));
     }
 
@@ -653,23 +669,31 @@ const make = Effect.fn("makeHostResources")(function* () {
         );
       availableMemoryBytes = darwinAvailableMemory(output) ?? availableMemoryBytes;
     }
-    const memoryMax = cgroup
-      ? cgroupNumber(yield* readFile(`${cgroup}/memory.max`), /^(\d+)$/m)
-      : null;
-    const memoryCurrent =
-      memoryMax === null
-        ? null
-        : cgroupNumber(yield* readFile(`${cgroup}/memory.current`), /^(\d+)$/m);
-    // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
-    if (memoryMax !== null && memoryCurrent !== null) {
-      totalMemoryBytes = Math.min(totalMemoryBytes, memoryMax);
-      // inactive_file is page cache the kernel reclaims before hitting memory.max.
-      const stat = yield* readFile(`${cgroup}/memory.stat`);
-      const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
-      availableMemoryBytes = Math.min(
-        availableMemoryBytes,
-        memoryMax - (memoryCurrent - reclaimable),
-      );
+    if (cgroup !== null) {
+      for (
+        let dir = cgroup;
+        dir.length >= CGROUP_ROOT.length;
+        dir = dir.slice(0, dir.lastIndexOf("/"))
+      ) {
+        const memoryMax = cgroupNumber(yield* readFile(`${dir}/memory.max`), /^(\d+)$/m);
+        const memoryHigh = cgroupNumber(yield* readFile(`${dir}/memory.high`), /^(\d+)$/m);
+        const limitCandidates = [memoryMax, memoryHigh].filter(
+          (value): value is number => value !== null && value > 0,
+        );
+        if (limitCandidates.length === 0) continue;
+        const limit = Math.min(...limitCandidates);
+        const memoryCurrent = cgroupNumber(yield* readFile(`${dir}/memory.current`), /^(\d+)$/m);
+        // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
+        if (memoryCurrent === null) continue;
+        // inactive_file is page cache the kernel reclaims before hitting the cgroup limit.
+        const stat = yield* readFile(`${dir}/memory.stat`);
+        const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
+        totalMemoryBytes = Math.min(totalMemoryBytes, limit);
+        availableMemoryBytes = Math.min(
+          availableMemoryBytes,
+          limit - (memoryCurrent - reclaimable),
+        );
+      }
     }
     const disk = yield* diskSpace;
     return {

@@ -4,6 +4,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  isSwarmThreadTag,
   ModelSelection,
   type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
@@ -3485,6 +3486,12 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
+              const openingThread = yield* projectionStore
+                .getThread(input.threadId)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (openingThread?.tags?.some(isSwarmThreadTag)) {
+                yield* agentScope.registerSwarmThread?.(input.threadId) ?? Effect.void;
+              }
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,

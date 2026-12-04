@@ -23,6 +23,7 @@ import {
   type ProviderSessionId,
   RunId,
   ThreadId,
+  ThreadTag,
   TurnItemId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -311,6 +312,7 @@ function makeThreadCreatedEvent(input: {
   readonly now: DateTime.Utc;
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
+  readonly tags?: ReadonlyArray<ThreadTag>;
   readonly toolOverrides?: ThreadToolOverrides;
 }) {
   return Effect.gen(function* () {
@@ -352,6 +354,7 @@ function makeThreadCreatedEvent(input: {
       settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
+      ...(input.tags === undefined ? {} : { tags: input.tags }),
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
     };
     return {
@@ -6894,4 +6897,56 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
     });
     assert.isTrue(child?.capabilities?.has("device"));
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 registers swarm-tagged threads with AgentScope before opening a session",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const threadId = ThreadId.make("thread-swarm-tagged-open");
+      const events: Array<string> = [];
+      const agentScope = {
+        ...AgentScope.defaultValue(),
+        registerSwarmThread: (id: string) =>
+          Effect.sync(() => {
+            events.push(`register:${id}`);
+          }),
+      };
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              now: yield* DateTime.now,
+              tags: [ThreadTag.make("swarm:swarm-1")],
+            }),
+          ],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: () =>
+              Effect.sync(() => {
+                events.push("openSession");
+              }),
+          }),
+        ),
+        Effect.provideService(AgentScope, agentScope),
+      );
+
+      assert.deepEqual(events, [`register:${threadId}`, "openSession"]);
+    }),
 );

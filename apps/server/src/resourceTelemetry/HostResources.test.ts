@@ -263,6 +263,71 @@ describe("HostResources.layer", () => {
       ),
     ),
   );
+
+  it.effect(
+    "reports memory against an ancestor cgroup's memory.high and memory.max when the server's cgroup is unlimited",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const snapshot = yield* read;
+
+        assert.strictEqual(snapshot.totalMemoryBytes, 2 * GiB);
+        // 1700 MiB charged on ancestor slice, of which 200 MiB is reclaimable page cache.
+        assert.strictEqual(snapshot.availableMemoryBytes, 2 * GiB - 1500 * MiB);
+      }).pipe(
+        Effect.provide(
+          linuxHost({
+            ...unlimitedCgroup,
+            "/sys/fs/cgroup/t3.slice/memory.high": [`${2 * GiB}\n`],
+            "/sys/fs/cgroup/t3.slice/memory.max": [`${3 * GiB}\n`],
+            "/sys/fs/cgroup/t3.slice/memory.current": [`${1700 * MiB}\n`],
+            "/sys/fs/cgroup/t3.slice/memory.stat": [`inactive_file ${200 * MiB}\n`],
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "clamps availableMemoryBytes to zero when ancestor cgroup usage exceeds memory.high",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const snapshot = yield* read;
+
+        assert.strictEqual(snapshot.totalMemoryBytes, 2 * GiB);
+        assert.strictEqual(snapshot.availableMemoryBytes, 0);
+      }).pipe(
+        Effect.provide(
+          linuxHost({
+            ...unlimitedCgroup,
+            "/sys/fs/cgroup/t3.slice/memory.high": [`${2 * GiB}\n`],
+            "/sys/fs/cgroup/t3.slice/memory.current": [`${2300 * MiB}\n`],
+            "/sys/fs/cgroup/t3.slice/memory.stat": [`inactive_file ${100 * MiB}\n`],
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "reports the CPU quota and usage of an ancestor cgroup when the server's own cgroup has none",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const snapshot = yield* read;
+
+        assert.strictEqual(snapshot.cpuCount, 2);
+        // 2-CPU quota on ancestor, 300 ms used during the 200 ms sample (75% utilization).
+        assert.strictEqual(snapshot.cpuUtilization, 0.75);
+      }).pipe(
+        Effect.provide(
+          linuxHost({
+            ...unlimitedCgroup,
+            "/sys/fs/cgroup/t3.slice/cpu.max": ["200000 100000\n"],
+            "/sys/fs/cgroup/t3.slice/cpu.stat": ["usage_usec 1000000\n", "usage_usec 1300000\n"],
+          }),
+        ),
+      ),
+  );
 });
 
 const quiet: HostResources.PressureSample = {
