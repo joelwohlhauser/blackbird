@@ -78,7 +78,11 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
           "keep me",
         );
       }
-      assert.deepStrictEqual(yield* link(), { linked: 6, removed: 0, conflicts: [] });
+      assert.deepStrictEqual(yield* link(), {
+        linked: 2 * SKILL_CLIENT_DIRECTORIES.length,
+        removed: 0,
+        conflicts: [],
+      });
       assert.deepStrictEqual(yield* link(), { linked: 0, removed: 0, conflicts: [] });
       for (const client of SKILL_CLIENT_DIRECTORIES) {
         assert.strictEqual(yield* readLink(client, "autopilot-build"), autopilot);
@@ -113,7 +117,7 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
       assert.strictEqual(yield* readLink(".claude", "moving"), before);
       const after = yield* skill(bundled, "moving");
       const result = yield* link();
-      assert.strictEqual(result.linked, 3);
+      assert.strictEqual(result.linked, SKILL_CLIENT_DIRECTORIES.length);
       assert.strictEqual(yield* readLink(".claude", "moving"), after);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -143,7 +147,11 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
         const destination = path.join(home, ".codex", "skills");
         yield* fileSystem.symlink("/missing/unrelated-skill", path.join(destination, "unrelated"));
         yield* fileSystem.remove(old, { recursive: true });
-        assert.deepStrictEqual(yield* link(), { linked: 0, removed: 3, conflicts: [] });
+        assert.deepStrictEqual(yield* link(), {
+          linked: 0,
+          removed: SKILL_CLIENT_DIRECTORIES.length,
+          conflicts: [],
+        });
         assert.strictEqual(yield* readLink(".codex", "unrelated"), "/missing/unrelated-skill");
         assert.isFalse(yield* fileSystem.exists(path.join(destination, "unfinished")));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -158,7 +166,11 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
       yield* fileSystem.symlink(sentry, alias);
       yield* link();
       yield* fileSystem.remove(sentry, { recursive: true });
-      assert.deepStrictEqual(yield* link(), { linked: 0, removed: 3, conflicts: [] });
+      assert.deepStrictEqual(yield* link(), {
+        linked: 0,
+        removed: SKILL_CLIENT_DIRECTORIES.length,
+        conflicts: [],
+      });
       assert.strictEqual(yield* fileSystem.readLink(alias), sentry);
       assert.isTrue(Option.isNone(yield* readLink(".codex", "sentry-cli").pipe(Effect.option)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -186,7 +198,7 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
       yield* link();
       assert.deepStrictEqual(yield* link({ disabled: ["pausing"] }), {
         linked: 0,
-        removed: 3,
+        removed: SKILL_CLIENT_DIRECTORIES.length,
         conflicts: [],
       });
       assert.isFalse(yield* fileSystem.exists(path.join(home, ".agents", "skills", "pausing")));
@@ -199,12 +211,20 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
       const { fileSystem, path, directory, bundled, home, skill, link } = yield* fixture;
       yield* skill(bundled, "local");
       const shared = path.join(directory, "elsewhere", "skills");
+      const sharedGemini = path.join(directory, "elsewhere", "gemini");
       yield* fileSystem.makeDirectory(shared, { recursive: true });
+      yield* fileSystem.makeDirectory(path.join(sharedGemini, "config", "skills"), {
+        recursive: true,
+      });
       yield* fileSystem.makeDirectory(path.join(home, ".claude"));
       yield* fileSystem.symlink(shared, path.join(home, ".claude", "skills"));
+      yield* fileSystem.symlink(sharedGemini, path.join(home, ".gemini"));
       const result = yield* link();
-      assert.strictEqual(result.conflicts.length, 1);
+      assert.strictEqual(result.conflicts.length, 2);
       assert.isFalse(yield* fileSystem.exists(path.join(shared, "local")));
+      assert.isFalse(
+        yield* fileSystem.exists(path.join(sharedGemini, "config", "skills", "local")),
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -226,7 +246,7 @@ describe.skipIf(!symlinksSupported)("linkSkills", () => {
       yield* skill(team, "gone");
       yield* linkSources([{ label: "team", skills: yield* readSkillDirectory(team), owns: team }]);
       const result = yield* linkSources([]);
-      assert.strictEqual(result.removed, 3);
+      assert.strictEqual(result.removed, SKILL_CLIENT_DIRECTORIES.length);
       assert.isTrue(Option.isNone(yield* readLink(".codex", "gone").pipe(Effect.option)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

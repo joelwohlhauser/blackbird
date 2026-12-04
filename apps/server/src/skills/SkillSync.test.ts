@@ -84,7 +84,17 @@ describe.skipIf(!symlinksSupported)("runSkillSyncPass", () => {
         path.join(personal, "skills", "pr-review"),
       );
       assert.strictEqual(
+        yield* fileSystem.readLink(
+          path.join(home, ".gemini", "config", "skills", "autopilot-build"),
+        ),
+        path.join(t3Home, "skills", "bundled", "autopilot-build"),
+      );
+      assert.strictEqual(
         yield* fileSystem.readLink(path.join(home, ".agents", "AGENTS.md")),
+        path.join(personal, "AGENTS.md"),
+      );
+      assert.strictEqual(
+        yield* fileSystem.readLink(path.join(home, ".gemini", "AGENTS.md")),
         path.join(personal, "AGENTS.md"),
       );
       assert.isFalse(yield* fileSystem.exists(path.join(home, ".claude", "CLAUDE.md")));
@@ -107,7 +117,11 @@ describe.skipIf(!symlinksSupported)("runSkillSyncPass", () => {
       const removed = yield* pass([]);
       assert.deepStrictEqual(removed.conflicts, []);
       assert.isFalse(yield* fileSystem.exists(path.join(home, ".codex", "skills", "pr-review")));
+      assert.isFalse(
+        yield* fileSystem.exists(path.join(home, ".gemini", "config", "skills", "pr-review")),
+      );
       assert.isFalse(yield* fileSystem.exists(path.join(home, ".agents", "AGENTS.md")));
+      assert.isFalse(yield* fileSystem.exists(path.join(home, ".gemini", "AGENTS.md")));
       assert.isTrue(
         yield* fileSystem.exists(path.join(home, ".codex", "skills", "autopilot-build")),
       );
@@ -177,7 +191,7 @@ describe.skipIf(!symlinksSupported)("runSkillSyncPass", () => {
           path.join(team, "skills", "sentry-cli", "SKILL.md"),
           "---\nname: sentry-cli\n---\n",
         );
-        // ~/.codex is linked last; a folder it can't write into fails the pass there.
+        // Making ~/.codex read-only fails the pass after ~/.agents and ~/.claude are linked.
         const codex = path.join(home, ".codex");
         yield* fileSystem.makeDirectory(codex);
         yield* fileSystem.chmod(codex, 0o500);

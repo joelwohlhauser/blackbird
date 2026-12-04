@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-export const SKILL_CLIENT_DIRECTORIES = [".agents", ".claude", ".codex"] as const;
+export const SKILL_CLIENT_DIRECTORIES = [".agents", ".claude", ".codex", ".gemini/config"] as const;
 
 export interface SkillLinkSource {
   readonly label: string;
@@ -179,10 +179,11 @@ export const linkSkills = Effect.fn("skillLinks.linkSkills")(function* (input: S
   let linked = 0;
   let removed = 0;
   for (const client of SKILL_CLIENT_DIRECTORIES) {
-    const clientDirectory = path.join(home, client);
-    const destination = path.join(clientDirectory, "skills");
+    const segments = [...client.split("/"), "skills"];
+    const ancestors = segments.map((_, index) => path.join(home, ...segments.slice(0, index + 1)));
+    const destination = ancestors.at(-1)!;
     // A redirected skill directory could point into another repository.
-    const kinds = [yield* entryKind(clientDirectory), yield* entryKind(destination)];
+    const kinds = yield* Effect.forEach(ancestors, entryKind);
     if (kinds.some((kind) => kind === "symlink" || kind === "file")) {
       conflicts.push(`${destination} is redirected; left untouched`);
       continue;

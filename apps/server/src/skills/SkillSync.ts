@@ -410,6 +410,7 @@ export const runSkillSyncPass = Effect.fn("SkillSync.runPass")(function* (input:
         { linkPath: path.join(realHome, ".agents", "AGENTS.md"), target: agentsTarget },
         { linkPath: path.join(realHome, ".codex", "AGENTS.md"), target: agentsTarget },
         { linkPath: path.join(realHome, ".claude", "CLAUDE.md"), target: claudeTarget },
+        { linkPath: path.join(realHome, ".gemini", "AGENTS.md"), target: agentsTarget },
       ],
       records,
     );
