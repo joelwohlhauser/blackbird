@@ -89,6 +89,37 @@ export class SwarmQuotaMonitor extends Context.Service<
   }
 >()("t3/swarm/SwarmQuotaMonitor") {}
 
+function selectUsageWindow(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+  kind: "weekly" | "session",
+): ServerProviderUsageWindow | null {
+  const candidates = windows.filter((window) => window.kind === kind);
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0]!;
+  if (kind === "weekly") {
+    // Keep the account-wide aggregate weekly window ahead of model-scoped sub-buckets.
+    const aggregate = candidates.find(
+      (window) => window.id === "seven_day" || window.id === "weekly" || window.id === "secondary",
+    );
+    if (aggregate !== undefined) return aggregate;
+  }
+  let best = candidates[0]!;
+  for (const candidate of candidates.slice(1)) {
+    if (candidate.usedPercent > best.usedPercent) {
+      best = candidate;
+      continue;
+    }
+    if (
+      candidate.usedPercent === best.usedPercent &&
+      Boolean(candidate.resetsAt) &&
+      !best.resetsAt
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 function findUsageWindows(
   provider: ServerProvider,
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,
@@ -99,8 +130,8 @@ function findUsageWindows(
   const directWindows = provider.usageLimits?.unavailable
     ? []
     : (provider.usageLimits?.windows ?? []);
-  const directWeekly = directWindows.find((w) => w.kind === "weekly") ?? null;
-  const directSession = directWindows.find((w) => w.kind === "session") ?? null;
+  const directWeekly = selectUsageWindow(directWindows, "weekly");
+  const directSession = selectUsageWindow(directWindows, "session");
   if (directWeekly !== null) {
     return { weekly: directWeekly, session: directSession };
   }
@@ -120,8 +151,8 @@ function findUsageWindows(
 
   const sourceWindows = preferred?.usageLimits.windows ?? [];
   return {
-    weekly: sourceWindows.find((w) => w.kind === "weekly") ?? null,
-    session: directSession ?? sourceWindows.find((w) => w.kind === "session") ?? null,
+    weekly: selectUsageWindow(sourceWindows, "weekly"),
+    session: directSession ?? selectUsageWindow(sourceWindows, "session"),
   };
 }
 

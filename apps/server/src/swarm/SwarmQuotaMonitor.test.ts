@@ -771,3 +771,113 @@ it.effect(
     }).pipe(Effect.provide(h.layer));
   },
 );
+
+it.effect(
+  "selects the highest-used sibling group bucket while keeping aggregate seven_day windows authoritative",
+  () => {
+    const siblingProvider: ServerProvider = {
+      ...makeProvider({
+        id: "antigravity",
+        driver: "antigravity",
+        label: "Antigravity",
+        weeklyPercent: null,
+      }),
+      usageLimits: {
+        checkedAt: "2026-01-03T12:00:00.000Z",
+        windows: [
+          {
+            id: "group-a-session",
+            kind: "session",
+            label: "Group A · 5-hour",
+            usedPercent: 0,
+          },
+          {
+            id: "group-b-session",
+            kind: "session",
+            label: "Group B · 5-hour",
+            usedPercent: 12,
+            resetsAt: "2026-01-03T16:00:00.000Z",
+          },
+          {
+            id: "group-a-weekly",
+            kind: "weekly",
+            label: "Group A · Weekly",
+            usedPercent: 0,
+          },
+          {
+            id: "group-b-weekly",
+            kind: "weekly",
+            label: "Group B · Weekly",
+            usedPercent: 69,
+            resetsAt: "2026-01-07T03:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const scopedProvider: ServerProvider = {
+      ...makeProvider({
+        id: "claudeAgent",
+        driver: "claudeAgent",
+        label: "Claude",
+        weeklyPercent: null,
+      }),
+      usageLimits: {
+        checkedAt: "2026-01-03T12:00:00.000Z",
+        windows: [
+          {
+            id: "seven_day_sonnet",
+            kind: "weekly",
+            label: "Weekly · Sonnet",
+            usedPercent: 95,
+            resetsAt: "2026-01-07T03:00:00.000Z",
+          },
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 40,
+            resetsAt: "2026-01-08T00:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const h = makeHarness({ providers: [siblingProvider, scopedProvider] });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const limits: SwarmLimits = {
+        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        providerQuotas: {
+          antigravity: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        },
+      };
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-multi-bucket"),
+        projectId: ProjectId.make("proj-multi-bucket"),
+        title: "Multi-bucket quota",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const quotas = yield* monitor.getProviderQuotas(swarm);
+      const sibling = quotas.find((q) => q.providerInstanceId === "antigravity");
+      const scoped = quotas.find((q) => q.providerInstanceId === "claudeAgent");
+
+      assert.equal(sibling?.weeklyUsedPercent, 69);
+      assert.equal(sibling?.weeklyResetsAt, "2026-01-07T03:00:00.000Z");
+      assert.equal(sibling?.sessionUsedPercent, 12);
+      assert.equal(sibling?.state, "soft_limited");
+
+      const blockedExit = yield* Effect.exit(
+        monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("antigravity")),
+      );
+      assert.isTrue(Exit.isFailure(blockedExit));
+
+      assert.equal(scoped?.weeklyUsedPercent, 40);
+      assert.equal(scoped?.state, "ok");
+      yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("claudeAgent"));
+    }).pipe(Effect.provide(h.layer));
+  },
+);
