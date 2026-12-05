@@ -89,8 +89,9 @@ describe.skipIf(!symlinksSupported)("runSkillSyncPass", () => {
         ),
         path.join(t3Home, "skills", "bundled", "autopilot-build"),
       );
+      assert.isFalse(yield* fileSystem.exists(path.join(home, ".agents", "AGENTS.md")));
       assert.strictEqual(
-        yield* fileSystem.readLink(path.join(home, ".agents", "AGENTS.md")),
+        yield* fileSystem.readLink(path.join(home, ".codex", "AGENTS.md")),
         path.join(personal, "AGENTS.md"),
       );
       assert.strictEqual(
@@ -120,7 +121,7 @@ describe.skipIf(!symlinksSupported)("runSkillSyncPass", () => {
       assert.isFalse(
         yield* fileSystem.exists(path.join(home, ".gemini", "config", "skills", "pr-review")),
       );
-      assert.isFalse(yield* fileSystem.exists(path.join(home, ".agents", "AGENTS.md")));
+      assert.isFalse(yield* fileSystem.exists(path.join(home, ".codex", "AGENTS.md")));
       assert.isFalse(yield* fileSystem.exists(path.join(home, ".gemini", "AGENTS.md")));
       assert.isTrue(
         yield* fileSystem.exists(path.join(home, ".codex", "skills", "autopilot-build")),
@@ -164,6 +165,38 @@ describe.skipIf(!symlinksSupported)("runSkillSyncPass", () => {
         "Only one source can provide global instructions; two is ignored",
       ]);
     }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "retires a previously recorded ~/.agents/AGENTS.md link without touching unrecorded ones",
+    () =>
+      Effect.gen(function* () {
+        const { fileSystem, path, directory, home, t3Home, write, pass } = yield* fixture;
+        const personal = path.join(directory, "personal");
+        const target = path.join(personal, "AGENTS.md");
+        yield* write(target, "Be brief.");
+
+        const realHome = yield* fileSystem.realPath(home);
+        const recordedLink = path.join(realHome, ".agents", "AGENTS.md");
+        yield* fileSystem.makeDirectory(path.dirname(recordedLink), { recursive: true });
+        yield* fileSystem.symlink(target, recordedLink);
+        yield* write(
+          path.join(t3Home, "skills", "state.json"),
+          JSON.stringify({ links: { [recordedLink]: target } }),
+        );
+
+        const configured = [
+          source({ id: "personal", label: "Personal", path: personal, instructions: "link" }),
+        ];
+        const retired = yield* pass(configured);
+        assert.deepStrictEqual(retired.conflicts, []);
+        assert.isFalse(yield* fileSystem.exists(recordedLink));
+
+        yield* fileSystem.symlink(target, recordedLink);
+        const preserved = yield* pass(configured);
+        assert.deepStrictEqual(preserved.conflicts, []);
+        assert.strictEqual(yield* fileSystem.readLink(recordedLink), target);
+      }).pipe(Effect.scoped, Effect.provide(TestLayer)),
   );
 
   it.effect("leaves an existing instructions link into a source that doesn't provide them", () =>

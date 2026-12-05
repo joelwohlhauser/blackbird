@@ -407,7 +407,10 @@ export const runSkillSyncPass = Effect.fn("SkillSync.runPass")(function* (input:
     const realHome = yield* fileSystem.realPath(home);
     const instructions = yield* linkInstructionFiles(
       [
-        { linkPath: path.join(realHome, ".agents", "AGENTS.md"), target: agentsTarget },
+        // Antigravity loads <cwd>/.agents/AGENTS.md as a workspace rule without
+        // deduplicating it against ~/.gemini/AGENTS.md, so a link there injects the
+        // global instructions twice whenever a session runs in the home directory.
+        { linkPath: path.join(realHome, ".agents", "AGENTS.md"), target: null },
         { linkPath: path.join(realHome, ".codex", "AGENTS.md"), target: agentsTarget },
         { linkPath: path.join(realHome, ".claude", "CLAUDE.md"), target: claudeTarget },
         { linkPath: path.join(realHome, ".gemini", "AGENTS.md"), target: agentsTarget },
