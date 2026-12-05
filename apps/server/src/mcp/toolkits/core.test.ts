@@ -13,7 +13,6 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ProviderSessionId,
   RunId,
   ScheduledTaskError,
   ScheduledTask,
@@ -297,129 +296,6 @@ it.effect("a pending question read keeps option previews", () => {
                     questions,
                   },
                 ],
-              }),
-          }),
-        ),
-      ),
-    ),
-  );
-});
-
-it.effect("pending_request dismiss cancels a non-blocking question and rejects live ones", () => {
-  const shell = McpToolAccessTestkit.liveThreadShell(threadId);
-  const messageRequestId = RuntimeRequestId.make("dismissible-question");
-  const liveRequestId = RuntimeRequestId.make("blocking-question");
-  const projection = McpToolAccessTestkit.idleThreadProjection(shell);
-  const dispatched: Array<unknown> = [];
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const dismiss = (requestId: RuntimeRequestId) =>
-      server
-        .callTool({ name: "pending_request", arguments: { action: "dismiss", requestId } })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-    const result = yield* dismiss(messageRequestId);
-    expect(result.isError).not.toBe(true);
-    expect(result.structuredContent).toEqual({ sequence: 42 });
-    expect(dispatched).toEqual([
-      expect.objectContaining({
-        type: "thread.user-input.dismiss",
-        threadId,
-        requestId: messageRequestId,
-      }),
-    ]);
-
-    expect(declaredFailure(yield* dismiss(liveRequestId))).toMatchObject({
-      code: "invalid_request",
-      message: expect.stringContaining('action "respond"'),
-    });
-    expect(dispatched).toHaveLength(1);
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: () => Effect.succeed(shell),
-            getProjectThreadRecords: () =>
-              Effect.succeed({
-                ...projection,
-                runtimeRequests: [
-                  {
-                    id: messageRequestId,
-                    nodeId: NodeId.make("root"),
-                    providerTurnId: null,
-                    nativeRequestRef: null,
-                    kind: "user_input",
-                    status: "pending",
-                    responseCapability: { type: "message" },
-                    createdAt: shell.createdAt,
-                    resolvedAt: null,
-                  },
-                  {
-                    id: liveRequestId,
-                    nodeId: NodeId.make("root"),
-                    providerTurnId: null,
-                    nativeRequestRef: null,
-                    kind: "user_input",
-                    status: "pending",
-                    responseCapability: {
-                      type: "live",
-                      providerSessionId: ProviderSessionId.make("session-live"),
-                      supportsFeedback: false,
-                    },
-                    createdAt: shell.createdAt,
-                    resolvedAt: null,
-                  },
-                ],
-                turnItems: [
-                  {
-                    id: TurnItemId.make("dismissible-question-item"),
-                    threadId,
-                    runId: null,
-                    nodeId: null,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
-                    ordinal: 0,
-                    status: "running",
-                    title: null,
-                    startedAt: shell.createdAt,
-                    completedAt: null,
-                    updatedAt: shell.updatedAt,
-                    type: "user_input_request",
-                    requestId: messageRequestId,
-                    questions: [],
-                  },
-                  {
-                    id: TurnItemId.make("blocking-question-item"),
-                    threadId,
-                    runId: null,
-                    nodeId: null,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
-                    ordinal: 1,
-                    status: "running",
-                    title: null,
-                    startedAt: shell.createdAt,
-                    completedAt: null,
-                    updatedAt: shell.updatedAt,
-                    type: "user_input_request",
-                    requestId: liveRequestId,
-                    questions: [],
-                  },
-                ],
-              }),
-            dispatch: (cmd) =>
-              Effect.sync(() => {
-                dispatched.push(cmd);
-                return { sequence: 42 } as never;
               }),
           }),
         ),

@@ -297,8 +297,6 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "resets in Xh");
   assert.include(rootPrompt, "gardener/librarian");
   assert.include(rootPrompt, "3-line map");
-  assert.include(rootPrompt, "[Swarm Worker Question]");
-  assert.include(rootPrompt, 'pending_request(action="respond"');
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),

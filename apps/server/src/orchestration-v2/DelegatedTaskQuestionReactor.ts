@@ -55,11 +55,10 @@ const make = Effect.gen(function* () {
       isSwarmParent &&
       parentThread.tags?.includes(SWARM_ROOT_TAG) === true &&
       parentThread.lineage.parentThreadId === null;
-    const dismissNote = isNonBlocking ? " (or action dismiss if obsolete)" : "";
     const guidance = isSwarmParent
       ? isSwarmRootParent
-        ? `Answer it with action respond from the swarm brief, workspace, or task context${dismissNote}; only ask the user if a genuine human decision is required.`
-        : `Answer it with action respond when the answer follows from your assignment or workspace${dismissNote}; otherwise coordinate with the swarm orchestrator via the swarm board (#general or marking your task blocked) instead of asking the user.`
+        ? "Answer it with action respond from the swarm brief, workspace, or task context; only ask the user if a genuine human decision is required."
+        : "Answer it with action respond when the answer follows from your assignment or workspace; otherwise coordinate with the swarm orchestrator via the swarm board (#general or marking your task blocked) instead of asking the user."
       : "Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it.";
     yield* engine.dispatch({
       type: "message.dispatch",

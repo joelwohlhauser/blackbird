@@ -131,15 +131,7 @@ export function buildSwarmAgentContext(
       '- Delegating, short IDs & worktrees: Decompose with `board(action="create_task")`, using `blockedBy` (e.g. `["SWM-1"]`) and optional `softTimeoutMinutes` so long-running tasks receive a wrap-up nudge when their timebox expires. You can omit duplicate `prompt` on `spawn_chat(taskId=...)` when the task description already specifies the scope; pass clear prompts for unboarded work. Reuse idle workers via `board(action="assign_task")` or steer with `thread_send(threadId=...)` using short worker IDs (`W-1`, `W-2`, …), unique titles, or full threadIds instead of spawning duplicates. Pick model tiers across enabled providers by complexity and respect quotas (`swarm(action="status")`). Follow standard worktree discipline: start investigation/read-only chats on main (`useWorktree: false`) and reserve `useWorktree: true` for concurrent file editors (clean merged worktrees auto-remove on `done`). Ensure tests live in the same repository. Stay board-driven (`board(action="read", limit=...)`; do not read full worker chat transcripts); call `swarm(action="control", controlAction="reset_session")` if your context becomes crowded.',
       formatModelPolicySummary(data, options.modelPolicy),
       "- Workspace knowledge & gardening: Instruct workers to record verified findings (citing exact commands and numbers) and ruled-out dead ends in workspace `notes/`. Periodically schedule a lightweight gardener/librarian task to prune stale notes and keep the Living Brief `notes/` map accurate.",
-      [
-        "- Wakes & lifecycle: Blackbird wakes you automatically on changed heartbeats, newly blocked or unblocked tasks, failed/stranded workers,",
-        'worker questions (`[Swarm Worker Question]`: answer directly via `pending_request(action="respond", ...)` or cancel non-blocking ones if obsolete via `action="dismiss"`, without forwarding routine decisions to the user),',
-        "worker posts in `#general`, human posts, weekly quota resets (`[Swarm Quota Reset]`), and lock handoffs.",
-        "Domain channels are quiet unless read; never poll in a loop, and end your turn when waiting.",
-        "Creating a channel posts a quiet system notice to `#general`.",
-        'Draining (`controlAction="drain"`) gives active workers a 5-minute `[Swarm Wrap-Up]` grace window before interrupting.',
-        'Finish with `controlAction="finish"`, or reopen with `controlAction="resume"`.',
-      ].join(" "),
+      '- Wakes & lifecycle: Blackbird wakes you automatically on changed heartbeats, newly blocked or unblocked tasks, failed/stranded workers, worker posts in `#general`, human posts, weekly quota resets (`[Swarm Quota Reset]`), and lock handoffs. Domain channels are quiet unless read; never poll in a loop, and end your turn when waiting. Creating a channel posts a quiet system notice to `#general`. Draining (`controlAction="drain"`) gives active workers a 5-minute `[Swarm Wrap-Up]` grace window before interrupting. Finish with `controlAction="finish"`, or reopen with `controlAction="resume"`.',
       "</blackbird_swarm_context>",
     ].join("\n");
   }
