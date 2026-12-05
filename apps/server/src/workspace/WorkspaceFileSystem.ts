@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
@@ -239,6 +240,51 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  const isEnvFilePath = (checkedPath: string) =>
+    checkedPath.split(/[\\/]/).some((segment) => {
+      const lower = segment.toLowerCase();
+      return lower === ".env" || lower.startsWith(".env.");
+    });
+
+  const resolveRealScopeRoot = Effect.fn("WorkspaceFileSystem.resolveRealScopeRoot")(
+    function* (input: {
+      readonly cwd: string;
+      readonly relativePath: string;
+      readonly scopeDir: string;
+      readonly realWorkspaceRoot: string;
+    }) {
+      const normalizedScope = input.scopeDir.trim();
+      const scopeAbsolutePath =
+        normalizedScope === "."
+          ? input.realWorkspaceRoot
+          : (yield* workspacePaths.resolveRelativePathWithinRoot({
+              workspaceRoot: input.cwd,
+              relativePath: normalizedScope,
+            })).absolutePath;
+      const realScopeRoot = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(scopeAbsolutePath),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: scopeAbsolutePath,
+            operationPath: scopeAbsolutePath,
+            operation: "realpath-target",
+            cause,
+          }),
+      });
+      if (!isInsideRealRoot(input.realWorkspaceRoot, realScopeRoot)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedWorkspaceRoot: input.realWorkspaceRoot,
+          resolvedPath: realScopeRoot,
+        });
+      }
+      return realScopeRoot;
+    },
+  );
+
   // Reject Git folders, including renamed bare repos whose config/hooks can execute; paths must be normalized.
   // Stop at linked worktrees' .git files since worktrees can sit inside bare repos.
   const isInGitFolder = async (absolutePath: string) => {
@@ -283,6 +329,12 @@ export const make = Effect.gen(function* () {
       });
     }
     if (path.isAbsolute(hostPath)) {
+      if (input.scopeDir !== undefined) {
+        return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+        });
+      }
       // Native realpath hands Windows a `\\?\` path as written, `..` included,
       // so a network path must be the resolved one the check above approved.
       // Others keep POSIX `link/..` semantics, which resolving first would change.
@@ -377,7 +429,41 @@ export const make = Effect.gen(function* () {
     });
     // A link out of the workspace reads like an absolute path would; writes still refuse it.
     const outsideRoot = !isInsideRealRoot(realWorkspaceRoot, resolved.realTargetPath);
-    if (outsideRoot && isNetworkPath(resolved.realTargetPath)) {
+    if (input.scopeDir !== undefined) {
+      const realScopeRoot = yield* resolveRealScopeRoot({
+        cwd: input.cwd,
+        relativePath: input.relativePath,
+        scopeDir: input.scopeDir,
+        realWorkspaceRoot,
+      });
+      const inGit = yield* Effect.tryPromise({
+        try: async () =>
+          (await isInGitFolder(resolved.realTargetPath)) ||
+          (await isInGitFolder(target.absolutePath)),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: resolved.realTargetPath,
+            operationPath: resolved.realTargetPath,
+            operation: "stat",
+            cause,
+          }),
+      });
+      if (
+        !isInsideRealRoot(realScopeRoot, resolved.realTargetPath) ||
+        inGit ||
+        isEnvFilePath(target.relativePath) ||
+        isEnvFilePath(path.relative(realScopeRoot, resolved.realTargetPath))
+      ) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedWorkspaceRoot: realScopeRoot,
+          resolvedPath: resolved.realTargetPath,
+        });
+      }
+    } else if (outsideRoot && isNetworkPath(resolved.realTargetPath)) {
       return yield* new WorkspaceFilePathEscapeError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,
@@ -599,6 +685,26 @@ export const make = Effect.gen(function* () {
         resolvedPath: realTargetPath,
       });
     }
+    if (input.scopeDir !== undefined) {
+      const realScopeRoot = yield* resolveRealScopeRoot({
+        cwd: input.cwd,
+        relativePath: input.relativePath,
+        scopeDir: input.scopeDir,
+        realWorkspaceRoot,
+      });
+      if (
+        !isInsideRealRoot(realScopeRoot, realTargetPath) ||
+        isEnvFilePath(target.relativePath) ||
+        isEnvFilePath(path.relative(realScopeRoot, realTargetPath))
+      ) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedWorkspaceRoot: realScopeRoot,
+          resolvedPath: realTargetPath,
+        });
+      }
+    }
     return { relativePath: target.relativePath, realTargetPath };
   });
 
@@ -632,15 +738,56 @@ export const make = Effect.gen(function* () {
       ),
     );
     yield* Effect.tryPromise({
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-      try: () =>
-        NodeFSP.writeFile(realTargetPath, contents, {
-          flag:
-            NodeFS.constants.O_WRONLY |
-            NodeFS.constants.O_CREAT |
-            NodeFS.constants.O_TRUNC |
-            (NodeFS.constants.O_NOFOLLOW ?? 0),
-        }),
+      try: async () => {
+        if (input.scopeDir === undefined) {
+          // Reject a symlink swapped in after resolution, including dangling links.
+          await NodeFSP.writeFile(realTargetPath, contents, {
+            flag:
+              NodeFS.constants.O_WRONLY |
+              NodeFS.constants.O_CREAT |
+              NodeFS.constants.O_TRUNC |
+              (NodeFS.constants.O_NOFOLLOW ?? 0),
+          });
+          return;
+        }
+        // Scoped bridge writes replace atomically so concurrent agents never read a half-written file.
+        let existingMode: number | undefined;
+        try {
+          const existing = await NodeFSP.lstat(realTargetPath);
+          if (!existing.isFile()) {
+            const code = existing.isSymbolicLink()
+              ? "ELOOP"
+              : existing.isDirectory()
+                ? "EISDIR"
+                : "EINVAL";
+            const error = new Error(
+              `${code}: target is not a regular file`,
+            ) as NodeJS.ErrnoException;
+            error.code = code;
+            throw error;
+          }
+          existingMode = existing.mode & 0o777;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const tmpPath = path.join(
+          path.dirname(realTargetPath),
+          `.blackbird-tmp-${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}`,
+        );
+        try {
+          await NodeFSP.writeFile(tmpPath, contents, {
+            flag: NodeFS.constants.O_WRONLY | NodeFS.constants.O_CREAT | NodeFS.constants.O_EXCL,
+            ...(existingMode !== undefined ? { mode: existingMode } : {}),
+          });
+          if (existingMode !== undefined) {
+            await NodeFSP.chmod(tmpPath, existingMode);
+          }
+          await NodeFSP.rename(tmpPath, realTargetPath);
+        } catch (error) {
+          await NodeFSP.unlink(tmpPath).catch(() => undefined);
+          throw error;
+        }
+      },
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,

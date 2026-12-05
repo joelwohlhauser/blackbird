@@ -658,6 +658,9 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarSharedProjects: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  htmlFileAccessGrants: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   shortcutTipsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
@@ -2355,6 +2358,7 @@ export const ClientSettingsPatch = Schema.Struct({
     Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
   ),
   sidebarSharedProjects: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  htmlFileAccessGrants: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   shortcutTipsEnabled: Schema.optionalKey(Schema.Boolean),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   voiceMicrophone: Schema.optionalKey(Schema.String),

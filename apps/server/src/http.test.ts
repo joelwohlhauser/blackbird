@@ -38,8 +38,8 @@ import {
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import {
-  FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_TEXT_SELECTION_SCRIPT,
+  injectFilePreviewBridge,
 } from "@t3tools/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
@@ -114,7 +114,7 @@ describe("MCP app asset responses", () => {
 });
 
 describe("workspace page preview responses", () => {
-  it.effect("append the scroll script only to inline HTML previews", () =>
+  it.effect("injects the file preview bridge only into inline HTML previews", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -133,7 +133,7 @@ describe("workspace page preview responses", () => {
       const response = HttpServerResponse.toWeb(
         yield* assetFileResponse({ path: page, renderIntent: "file-preview" }, "bytes=0-1"),
       );
-      const expected = html + FILE_PREVIEW_SCROLL_SCRIPT;
+      const expected = injectFilePreviewBridge(html);
       expect(response.status).toBe(200);
       expect(response.headers.get("content-length")).toBe(
         String(new TextEncoder().encode(expected).byteLength),

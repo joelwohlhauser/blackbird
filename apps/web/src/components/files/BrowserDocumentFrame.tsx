@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  type EnvironmentId,
   type KeybindingCommand,
   type KeybindingShortcut,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
@@ -7,11 +10,18 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
 import {
+  type FilePreviewFileRequest,
   type FilePreviewScroll,
+  filePreviewFileChangedMessage,
+  filePreviewFileError,
+  filePreviewFileResult,
   filePreviewRestoreScrollMessage,
   isFilePreviewScrollRestored,
+  readFilePreviewFileRequest,
   readFilePreviewScroll,
+  readFilePreviewUnwatch,
   type HtmlRenderShortcut,
+  type HtmlRenderTheme,
   htmlRenderShortcutsMessage,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
@@ -28,6 +38,8 @@ import {
   matchesKeybindingShortcut,
   normalizeEventKey,
 } from "@t3tools/shared/keybindings";
+import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import { useNavigate } from "@tanstack/react-router";
 import {
   lazy,
   type ReactNode,
@@ -41,6 +53,7 @@ import {
 import { msg } from "gt-react";
 import { isElectron } from "~/env";
 import { m } from "~/i18n/messages";
+import { Button } from "~/components/ui/button";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { PdfViewState } from "./PdfViewer";
 
@@ -52,12 +65,17 @@ import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { readLocalApi } from "~/localApi";
 import { cn, newMessageId } from "~/lib/utils";
 import { readThreadShell } from "~/state/entities";
+import { projectEnvironment } from "~/state/projects";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 
 /**
  * The page reports the keys, and a page script can report any key it likes,
@@ -152,6 +170,121 @@ function PdfDocumentRevision(props: {
   );
 }
 
+function parseInAppThreadLink(
+  url: string,
+  defaultEnvironmentId: EnvironmentId | undefined,
+): ScopedThreadRef | null {
+  const parsed = parseThreadLinkHref(url);
+  if (parsed === null) return null;
+  if (defaultEnvironmentId !== undefined) {
+    return threadLinkCandidates(parsed, defaultEnvironmentId)[0] ?? null;
+  }
+  return parsed.environmentId === null
+    ? null
+    : { environmentId: parsed.environmentId, threadId: parsed.threadId };
+}
+
+function useHtmlFrameLinkOpener(threadRef: ScopedThreadRef | undefined) {
+  const navigate = useNavigate();
+  const openChangeRequestLink = useOpenChangeRequestLink(threadRef);
+  const openIssueLink = useOpenIssueLink(threadRef);
+  const openLink = useOpenLink(threadRef);
+  return useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
+    const targetThread = parseInAppThreadLink(url, threadRef?.environmentId);
+    if (targetThread !== null) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(
+          resolveThreadOpenRoute(targetThread, readThreadShell(targetThread)),
+        ),
+      });
+      return;
+    }
+    if (modifiers.metaKey || modifiers.ctrlKey) {
+      void readLocalApi()
+        ?.shell.openExternal(url)
+        .catch((cause: unknown) => console.error(cause));
+      return;
+    }
+    const event = {
+      ...modifiers,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    };
+    if (
+      threadRef !== undefined &&
+      (openChangeRequestLink(event, url, undefined, threadRef.environmentId) ||
+        openIssueLink(event, url, threadRef.environmentId))
+    ) {
+      return;
+    }
+    void openLink(url, { event: modifiers }).catch((cause: unknown) => console.error(cause));
+  });
+}
+
+export interface FilePreviewBridge {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly htmlRelativePath: string;
+  readonly canWriteFiles: boolean;
+  readonly granted: boolean;
+  readonly onGrant: () => void;
+  readonly watchPollMs?: number | undefined;
+}
+
+const FILE_PREVIEW_WATCH_POLL_MS = 2_000;
+const FILE_PREVIEW_MAX_PENDING_REQUESTS = 64;
+
+function htmlFileScopeDir(htmlRelativePath: string): string {
+  const normalized = htmlRelativePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const slash = normalized.lastIndexOf("/");
+  return slash <= 0 ? "." : normalized.slice(0, slash);
+}
+
+function htmlFileName(htmlRelativePath: string): string {
+  const normalized = htmlRelativePath.replace(/\\/g, "/");
+  return normalized.slice(normalized.lastIndexOf("/") + 1) || htmlRelativePath;
+}
+
+function resolveScopedBridgePath(
+  htmlRelativePath: string,
+  requestedPath: string,
+): { readonly scopeDir: string; readonly relativePath: string } | null {
+  if (
+    requestedPath.length === 0 ||
+    requestedPath.includes("\0") ||
+    requestedPath.includes("\\") ||
+    requestedPath.startsWith("/") ||
+    requestedPath.startsWith("~/") ||
+    /^[a-zA-Z]:/.test(requestedPath)
+  ) {
+    return null;
+  }
+  const resolved: string[] = [];
+  for (const segment of requestedPath.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (resolved.length === 0) return null;
+      resolved.pop();
+      continue;
+    }
+    const lower = segment.toLowerCase();
+    if (lower === ".git" || lower === ".env" || lower.startsWith(".env.")) return null;
+    resolved.push(segment);
+  }
+  if (resolved.length === 0) return null;
+  const scopeDir = htmlFileScopeDir(htmlRelativePath);
+  const relativeTarget = resolved.join("/");
+  return {
+    scopeDir,
+    relativePath: scopeDir === "." ? relativeTarget : `${scopeDir}/${relativeTarget}`,
+  };
+}
+
+function withThemeFragment(url: string, theme: HtmlRenderTheme): string {
+  return url.includes("#") ? url : `${url}${htmlRenderThemeFragment(theme)}`;
+}
+
 /**
  * HTML runs in a sandboxed frame with an opaque origin, so a page cannot reach
  * the app's session or storage. PDFs use a native viewer or the lazy PDF.js fallback.
@@ -168,6 +301,8 @@ export function BrowserDocumentFrame(props: {
   readonly documentId?: string | undefined;
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
+  /** Scoped folder file bridge for workspace HTML files opened in the Files Viewer. */
+  readonly fileBridge?: FilePreviewBridge | undefined;
 }) {
   const key = props.documentKey ?? props.src;
   return props.pdf ? (
@@ -193,6 +328,8 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
+      threadRef={props.threadRef}
+      fileBridge={props.fileBridge}
     />
   );
 }
@@ -216,6 +353,17 @@ const showRevision =
 // A page whose load never fires (a stalled subresource) must not pin the previous revision.
 const FILE_DOCUMENT_SWAP_TIMEOUT_MS = 5_000;
 
+interface PendingFilePreviewRequest {
+  readonly source: Window;
+  readonly request: FilePreviewFileRequest;
+}
+
+interface WatchedFilePreviewEntry {
+  readonly scopeDir: string;
+  readonly relativePath: string;
+  lastSnapshot: string | null;
+}
+
 // URL renewals keep a revision's first URL, so they do not discard form input or scroll. A new
 // revision loads beneath the page on screen, takes its scroll position and replaces it once
 // painted, so no blank frame shows and the reader keeps their place.
@@ -223,41 +371,401 @@ function FileDocument(props: {
   readonly documentKey: string;
   readonly src: string;
   readonly title: string;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly fileBridge?: FilePreviewBridge | undefined;
 }) {
+  const theme = useHtmlRenderTheme();
+  const openLink = useHtmlFrameLinkOpener(props.threadRef);
+  const readProjectFile = useAtomQueryRunner(projectEnvironment.readFile, {
+    reportFailure: false,
+    refresh: true,
+  });
+  const writeProjectFile = useAtomCommand(projectEnvironment.writeFile, {
+    reportFailure: false,
+  });
   const [frames, setFrames] = useState<FileDocumentFrames>(() => ({
-    shown: { key: props.documentKey, src: props.src },
+    shown: { key: props.documentKey, src: withThemeFragment(props.src, theme) },
     next: null,
   }));
   if ((frames.next ?? frames.shown).key !== props.documentKey) {
     setFrames({
       shown: frames.shown,
       next:
-        frames.shown.key === props.documentKey ? null : { key: props.documentKey, src: props.src },
+        frames.shown.key === props.documentKey
+          ? null
+          : { key: props.documentKey, src: withThemeFragment(props.src, theme) },
     });
   }
   const { next } = frames;
   const shownFrame = useRef<HTMLIFrameElement>(null);
   const nextFrame = useRef<HTMLIFrameElement>(null);
+  const [accessPromptOpen, setAccessPromptOpen] = useState(false);
+  const pendingRequestsRef = useRef<PendingFilePreviewRequest[]>([]);
+  const watchersRef = useRef<Map<Window, Map<string, WatchedFilePreviewEntry>>>(new Map());
+  const writeSeqByTargetRef = useRef<Map<string, number>>(new Map());
+  const [watcherCount, setWatcherCount] = useState(0);
   // The page reports its scroll position (see FILE_PREVIEW_SCROLL_SCRIPT); the next revision
   // scrolls there before it is uncovered.
   const scroll = useRef<FilePreviewScroll | null>(null);
   // Two frames let the browser paint the incoming page before it is uncovered.
   const reveal = (revision: FileDocumentRevision) =>
     requestAnimationFrame(() => requestAnimationFrame(() => setFrames(showRevision(revision))));
+
+  const activeFrameForSource = (source: MessageEventSource | null): HTMLIFrameElement | null => {
+    if (source === null) return null;
+    if (source === shownFrame.current?.contentWindow) return shownFrame.current;
+    if (source === nextFrame.current?.contentWindow) return nextFrame.current;
+    return null;
+  };
+
+  const isSourceActive = (source: Window): boolean =>
+    source === shownFrame.current?.contentWindow || source === nextFrame.current?.contentWindow;
+
+  const postToWindow = (source: Window, message: unknown) => {
+    if (!isSourceActive(source)) return;
+    source.postMessage(message, "*");
+  };
+
+  const syncWatcherCount = () => {
+    let total = 0;
+    for (const entries of watchersRef.current.values()) {
+      total += entries.size;
+    }
+    setWatcherCount(total);
+  };
+
+  const pruneInactiveWindows = useEffectEvent(() => {
+    const shownWindow = shownFrame.current?.contentWindow ?? null;
+    const nextWindow = nextFrame.current?.contentWindow ?? null;
+    const isActive = (win: Window) => win === shownWindow || win === nextWindow;
+    for (const win of watchersRef.current.keys()) {
+      if (!isActive(win)) {
+        watchersRef.current.delete(win);
+      }
+    }
+    pendingRequestsRef.current = pendingRequestsRef.current.filter((entry) =>
+      isActive(entry.source),
+    );
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to active preview frames
+  useEffect(() => {
+    const message = htmlRenderThemeMessage(theme);
+    shownFrame.current?.contentWindow?.postMessage(message, "*");
+    nextFrame.current?.contentWindow?.postMessage(message, "*");
+  }, [theme]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops watchers and queued requests belonging to a swapped-out frame
+  useEffect(() => {
+    pruneInactiveWindows();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- frame key changes indicate a swapped iframe whose old window must be pruned
+  }, [frames.shown.key, frames.next?.key]);
+
+  const executeFileRequest = useEffectEvent(
+    async (source: Window, request: FilePreviewFileRequest) => {
+      const bridge = props.fileBridge;
+      if (!bridge) {
+        postToWindow(
+          source,
+          filePreviewFileError(request.id, "File access is not available for this preview."),
+        );
+        return;
+      }
+      if (!bridge.granted) {
+        postToWindow(source, filePreviewFileError(request.id, "Folder access denied by user."));
+        return;
+      }
+      const target = resolveScopedBridgePath(bridge.htmlRelativePath, request.path);
+      if (target === null) {
+        postToWindow(
+          source,
+          filePreviewFileError(
+            request.id,
+            `Path '${request.path}' is outside this page's allowed folder.`,
+          ),
+        );
+        return;
+      }
+
+      if (request.kind === "read") {
+        const result = await readProjectFile({
+          environmentId: bridge.environmentId,
+          input: {
+            cwd: bridge.cwd,
+            relativePath: target.relativePath,
+            allowMissing: true,
+            scopeDir: target.scopeDir,
+          },
+        });
+        if (result._tag !== "Success") {
+          const message =
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? "Unable to read file.";
+          postToWindow(source, filePreviewFileError(request.id, message));
+          return;
+        }
+        if (result.value.truncated) {
+          postToWindow(
+            source,
+            filePreviewFileError(request.id, "File exceeds the 1 MB size limit."),
+          );
+          return;
+        }
+        const exists = result.value.exists !== false;
+        postToWindow(
+          source,
+          filePreviewFileResult(request.id, {
+            exists,
+            contents: exists ? result.value.contents : "",
+          }),
+        );
+        return;
+      }
+
+      if (request.kind === "write") {
+        if (!bridge.canWriteFiles) {
+          postToWindow(
+            source,
+            filePreviewFileError(request.id, "This connection does not have file write access."),
+          );
+          return;
+        }
+        const targetKey = `${target.scopeDir}\0${target.relativePath}`;
+        writeSeqByTargetRef.current.set(
+          targetKey,
+          (writeSeqByTargetRef.current.get(targetKey) ?? 0) + 1,
+        );
+        const result = await writeProjectFile({
+          environmentId: bridge.environmentId,
+          input: {
+            cwd: bridge.cwd,
+            relativePath: target.relativePath,
+            contents: request.contents,
+            scopeDir: target.scopeDir,
+          },
+        });
+        writeSeqByTargetRef.current.set(
+          targetKey,
+          (writeSeqByTargetRef.current.get(targetKey) ?? 0) + 1,
+        );
+        if (result._tag !== "Success") {
+          const message =
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? "Unable to write file.";
+          postToWindow(source, filePreviewFileError(request.id, message));
+          return;
+        }
+        // Keep this frame's own watcher in sync so its own write does not echo back via onChange.
+        const windowWatchers = watchersRef.current.get(source);
+        if (windowWatchers) {
+          for (const watched of windowWatchers.values()) {
+            if (watched.relativePath === target.relativePath) {
+              watched.lastSnapshot = request.contents;
+            }
+          }
+        }
+        postToWindow(source, filePreviewFileResult(request.id, {}));
+        return;
+      }
+
+      const initial = await readProjectFile({
+        environmentId: bridge.environmentId,
+        input: {
+          cwd: bridge.cwd,
+          relativePath: target.relativePath,
+          allowMissing: true,
+          scopeDir: target.scopeDir,
+        },
+      });
+      if (initial._tag !== "Success") {
+        const message =
+          thrownErrorMessage(squashAtomCommandFailure(initial), m) ?? "Unable to watch file.";
+        postToWindow(source, filePreviewFileError(request.id, message));
+        return;
+      }
+      if (initial.value.truncated) {
+        postToWindow(source, filePreviewFileError(request.id, "File exceeds the 1 MB size limit."));
+        return;
+      }
+      if (!isSourceActive(source) || !props.fileBridge?.granted) {
+        postToWindow(source, filePreviewFileError(request.id, "Watcher cancelled."));
+        return;
+      }
+      let windowWatchers = watchersRef.current.get(source);
+      if (!windowWatchers) {
+        windowWatchers = new Map();
+        watchersRef.current.set(source, windowWatchers);
+      }
+      windowWatchers.set(request.path, {
+        scopeDir: target.scopeDir,
+        relativePath: target.relativePath,
+        lastSnapshot: initial.value.exists === false ? null : initial.value.contents,
+      });
+      syncWatcherCount();
+      postToWindow(source, filePreviewFileResult(request.id, {}));
+    },
+  );
+
+  const fileBridgeGranted = props.fileBridge?.granted === true;
+
+  const flushQueuedFileRequests = useEffectEvent(() => {
+    const queued = pendingRequestsRef.current.splice(0);
+    for (const entry of queued) {
+      if (isSourceActive(entry.source)) {
+        void executeFileRequest(entry.source, entry.request);
+      }
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes queued requests once the user grants folder access
+  useEffect(() => {
+    if (!fileBridgeGranted) return;
+    flushQueuedFileRequests();
+  }, [fileBridgeGranted]);
+
+  const pollWatchedFiles = useEffectEvent(async () => {
+    const bridge = props.fileBridge;
+    if (!bridge?.granted || document.hidden) return;
+    pruneInactiveWindows();
+    const targets = new Map<string, { readonly scopeDir: string; readonly relativePath: string }>();
+    for (const entries of watchersRef.current.values()) {
+      for (const entry of entries.values()) {
+        targets.set(`${entry.scopeDir}\0${entry.relativePath}`, {
+          scopeDir: entry.scopeDir,
+          relativePath: entry.relativePath,
+        });
+      }
+    }
+    if (targets.size === 0) return;
+
+    const startSeqByTarget = new Map<string, number>();
+    for (const key of targets.keys()) {
+      startSeqByTarget.set(key, writeSeqByTargetRef.current.get(key) ?? 0);
+    }
+
+    const snapshots = new Map<string, string | null>();
+    await Promise.all(
+      [...targets.entries()].map(async ([key, target]) => {
+        const result = await readProjectFile({
+          environmentId: bridge.environmentId,
+          input: {
+            cwd: bridge.cwd,
+            relativePath: target.relativePath,
+            allowMissing: true,
+            scopeDir: target.scopeDir,
+          },
+        });
+        if (result._tag !== "Success" || result.value.truncated) return;
+        // Drop a read that raced with a page write so stale contents never overwrite the newer edit.
+        if ((writeSeqByTargetRef.current.get(key) ?? 0) !== startSeqByTarget.get(key)) return;
+        snapshots.set(key, result.value.exists === false ? null : result.value.contents);
+      }),
+    );
+
+    if (!props.fileBridge?.granted) return;
+    for (const [win, entries] of watchersRef.current.entries()) {
+      if (!isSourceActive(win)) continue;
+      for (const [requestedPath, entry] of entries.entries()) {
+        const key = `${entry.scopeDir}\0${entry.relativePath}`;
+        if (!snapshots.has(key)) continue;
+        if ((writeSeqByTargetRef.current.get(key) ?? 0) !== startSeqByTarget.get(key)) continue;
+        const nextSnapshot = snapshots.get(key) ?? null;
+        if (nextSnapshot === entry.lastSnapshot) continue;
+        entry.lastSnapshot = nextSnapshot;
+        postToWindow(
+          win,
+          filePreviewFileChangedMessage(requestedPath, nextSnapshot !== null, nextSnapshot ?? ""),
+        );
+      }
+    }
+  });
+
+  const watchPollMs = props.fileBridge?.watchPollMs ?? FILE_PREVIEW_WATCH_POLL_MS;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls watched files while the page is visible so external writes reach onChange
+  useEffect(() => {
+    if (!fileBridgeGranted || watcherCount === 0) return;
+    let inFlight = false;
+    const tick = () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      void pollWatchedFiles().finally(() => {
+        inFlight = false;
+      });
+    };
+    const interval = setInterval(tick, watchPollMs);
+    const onVisibilityChange = () => {
+      if (!document.hidden) tick();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [fileBridgeGranted, watcherCount, watchPollMs]);
+
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
       if (event.source === shownFrame.current?.contentWindow) scroll.current = position;
-    } else if (
+      return;
+    }
+    if (
       next !== null &&
       event.source === nextFrame.current?.contentWindow &&
       isFilePreviewScrollRestored(event.data)
     ) {
       reveal(next);
+      return;
     }
+    const frame = activeFrameForSource(event.source);
+    if (frame === null) return;
+    const sourceWindow = frame.contentWindow;
+    if (sourceWindow === null) return;
+
+    const linkRequest = readHtmlRenderLinkRequest(event.data);
+    if (linkRequest !== undefined) {
+      if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;
+      openLink(linkRequest.url, linkRequest);
+      sourceWindow.postMessage(htmlRenderResult(linkRequest.id), "*");
+      return;
+    }
+
+    const unwatch = readFilePreviewUnwatch(event.data);
+    if (unwatch !== undefined) {
+      const windowWatchers = watchersRef.current.get(sourceWindow);
+      if (windowWatchers?.delete(unwatch.path)) {
+        if (windowWatchers.size === 0) watchersRef.current.delete(sourceWindow);
+        syncWatcherCount();
+      }
+      return;
+    }
+
+    const fileRequest = readFilePreviewFileRequest(event.data);
+    if (fileRequest === undefined) return;
+    if (!props.fileBridge) {
+      postToWindow(
+        sourceWindow,
+        filePreviewFileError(fileRequest.id, "File access is not available for this preview."),
+      );
+      return;
+    }
+    if (!props.fileBridge.granted) {
+      if (pendingRequestsRef.current.length >= FILE_PREVIEW_MAX_PENDING_REQUESTS) {
+        postToWindow(
+          sourceWindow,
+          filePreviewFileError(fileRequest.id, "Too many pending file access requests."),
+        );
+        return;
+      }
+      pendingRequestsRef.current.push({ source: sourceWindow, request: fileRequest });
+      setAccessPromptOpen(true);
+      return;
+    }
+    void executeFileRequest(sourceWindow, fileRequest);
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll reports
-  useEffect(() => {
+
+  // Attach at commit because a fast page may call window.blackbird.files before passive effects run.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll, link, and file bridge messages
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => onFrameMessage(event);
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -268,38 +776,85 @@ function FileDocument(props: {
     const timer = setTimeout(() => setFrames(showRevision(next)), FILE_DOCUMENT_SWAP_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [next]);
+
+  const denyAccess = () => {
+    setAccessPromptOpen(false);
+    const queued = pendingRequestsRef.current.splice(0);
+    for (const entry of queued) {
+      postToWindow(
+        entry.source,
+        filePreviewFileError(entry.request.id, "Folder access denied by user."),
+      );
+    }
+  };
+
+  const allowAccess = () => {
+    setAccessPromptOpen(false);
+    props.fileBridge?.onGrant();
+  };
+
+  const scopeFolderLabel =
+    props.fileBridge === undefined
+      ? ""
+      : (() => {
+          const dir = htmlFileScopeDir(props.fileBridge.htmlRelativePath);
+          return dir === "." ? m(msg("this workspace folder")) : `${dir}/`;
+        })();
+
   // The shown frame stays last so it paints on top and is never moved, which would reload it.
   return (
-    <div className="relative min-h-0 flex-1">
-      {[next, frames.shown].map((revision) =>
-        revision === null ? null : (
-          <iframe
-            key={revision.key}
-            ref={revision === next ? nextFrame : shownFrame}
-            src={revision.src}
-            title={props.title}
-            className="absolute inset-0 size-full border-0"
-            style={{ backgroundColor: "Canvas" }}
-            sandbox="allow-scripts allow-forms allow-popups allow-downloads"
-            inert={revision === next}
-            aria-hidden={revision === next ? true : undefined}
-            onLoad={
-              revision === next
-                ? (event) => {
-                    if (scroll.current === null) {
-                      reveal(revision);
-                      return;
-                    }
-                    event.currentTarget.contentWindow?.postMessage(
-                      filePreviewRestoreScrollMessage(scroll.current),
-                      "*",
-                    );
-                  }
-                : undefined
-            }
-          />
-        ),
-      )}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {accessPromptOpen && props.fileBridge && !props.fileBridge.granted ? (
+        <div
+          role="region"
+          aria-label={m(msg("Folder access request"))}
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-xs text-foreground"
+        >
+          <span className="min-w-0 truncate">
+            {m(msg("Allow {file} to read and write files in {folder}?"), {
+              file: htmlFileName(props.fileBridge.htmlRelativePath),
+              folder: scopeFolderLabel,
+            })}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button size="xs" variant="ghost" onClick={denyAccess}>
+              {m(msg("Deny"))}
+            </Button>
+            <Button size="xs" variant="default" onClick={allowAccess}>
+              {m(msg("Allow"))}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <div className="relative min-h-0 flex-1">
+        {[next, frames.shown].map((revision) =>
+          revision === null ? null : (
+            <iframe
+              key={revision.key}
+              ref={revision === next ? nextFrame : shownFrame}
+              src={revision.src}
+              title={props.title}
+              className="absolute inset-0 size-full border-0"
+              style={{ backgroundColor: "Canvas" }}
+              sandbox="allow-scripts allow-forms allow-popups allow-downloads"
+              inert={revision === next}
+              aria-hidden={revision === next ? true : undefined}
+              onLoad={(event) => {
+                event.currentTarget.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
+                if (revision !== next) return;
+                if (scroll.current === null) {
+                  reveal(revision);
+                  return;
+                }
+                event.currentTarget.contentWindow?.postMessage(
+                  filePreviewRestoreScrollMessage(scroll.current),
+                  "*",
+                );
+              }}
+            />
+          ),
+        )}
+      </div>
     </div>
   );
 }
@@ -380,30 +935,7 @@ export function HtmlRenderDocument(props: {
       );
     },
   );
-  const openChangeRequestLink = useOpenChangeRequestLink(props.threadRef);
-  const openIssueLink = useOpenIssueLink(props.threadRef);
-  const openLink = useOpenLink(props.threadRef);
-  const open = useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
-    if (modifiers.metaKey || modifiers.ctrlKey) {
-      void readLocalApi()
-        ?.shell.openExternal(url)
-        .catch((cause: unknown) => console.error(cause));
-      return;
-    }
-    const event = {
-      ...modifiers,
-      preventDefault: () => undefined,
-      stopPropagation: () => undefined,
-    };
-    if (
-      props.threadRef !== undefined &&
-      (openChangeRequestLink(event, url, undefined, props.threadRef.environmentId) ||
-        openIssueLink(event, url, props.threadRef.environmentId))
-    ) {
-      return;
-    }
-    void openLink(url, { event: modifiers }).catch((cause: unknown) => console.error(cause));
-  });
+  const open = useHtmlFrameLinkOpener(props.threadRef);
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const sendingRef = useRef(false);
   const fillComposer = useEffectEvent((text: string, unsent: boolean) => {

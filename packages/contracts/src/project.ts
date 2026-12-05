@@ -482,6 +482,10 @@ export const ProjectReadFileInput = Schema.Struct({
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
   // Optional files can be absent without failing the read.
   allowMissing: Schema.optional(Schema.Boolean),
+  // Confines reads to one workspace-relative directory and rejects absolute paths, .git, and .env files.
+  scopeDir: Schema.optional(
+    Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
+  ),
 });
 export type ProjectReadFileInput = typeof ProjectReadFileInput.Type;
 
@@ -558,6 +562,10 @@ export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
   contents: Schema.String,
+  // Confines writes to one workspace-relative directory and rejects .env files.
+  scopeDir: Schema.optional(
+    Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
+  ),
 });
 export type ProjectWriteFileInput = typeof ProjectWriteFileInput.Type;
 

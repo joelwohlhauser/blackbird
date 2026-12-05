@@ -1,5 +1,6 @@
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
+  injectFilePreviewBridge,
   injectHtmlRenderBootstrap,
   readFilePreviewScroll,
 } from "@t3tools/shared/htmlRender";
@@ -18,11 +19,21 @@ const links = vi.hoisted(() => ({
   openChangeRequestLink: vi.fn(() => false),
   openIssueLink: vi.fn(() => true),
 }));
+const bridgeRpc = vi.hoisted(() => ({
+  readFile: vi.fn(),
+  writeFile: vi.fn(),
+}));
 vi.mock("~/browser/useOpenLink", () => ({ useOpenLink: () => links.openLink }));
 vi.mock("~/lib/openPullRequestLink", () => ({
   useOpenChangeRequestLink: () => links.openChangeRequestLink,
 }));
 vi.mock("~/lib/openIssueLink", () => ({ useOpenIssueLink: () => links.openIssueLink }));
+vi.mock("~/state/use-atom-query-runner", () => ({
+  useAtomQueryRunner: () => bridgeRpc.readFile,
+}));
+vi.mock("~/state/use-atom-command", () => ({
+  useAtomCommand: () => bridgeRpc.writeFile,
+}));
 
 const sizeChanged = (height: number) => ({
   jsonrpc: "2.0",
@@ -380,11 +391,12 @@ describe("BrowserDocumentFrame", () => {
       </div>
     );
     await using screen = await render(frame("1", first));
-    const srcs = () => Array.from(screen.container.querySelectorAll("iframe"), (f) => f.src);
+    const srcs = () =>
+      Array.from(screen.container.querySelectorAll("iframe"), (f) => f.src.split("#", 1)[0] ?? "");
     const onScreen = () => {
       const box = screen.container.getBoundingClientRect();
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + 10);
-      return hit instanceof HTMLIFrameElement ? hit.src : null;
+      return hit instanceof HTMLIFrameElement ? (hit.src.split("#", 1)[0] ?? null) : null;
     };
     await vi.waitFor(() => expect(onScreen()).toBe(first));
 
@@ -445,11 +457,385 @@ describe("BrowserDocumentFrame", () => {
     await vi.waitFor(() => expect(reports.map((report) => report.y)).toContain(1200));
 
     await screen.rerender(frame("2", second));
-    await vi.waitFor(() => expect(iframes().map((element) => element.src)).toEqual([second]));
+    await vi.waitFor(() =>
+      expect(iframes().map((element) => element.src.split("#", 1)[0])).toEqual([second]),
+    );
     const shown = iframes()[0]!.contentWindow;
     expect(
       reports.filter((report) => report.source === shown).map((report) => report.y),
       "the next revision was uncovered before it took the reader's position",
     ).toContain(1200);
+  });
+
+  it("gates read, write, and watch on the folder grant and supports allow, deny, and revoke", async () => {
+    bridgeRpc.readFile.mockReset();
+    bridgeRpc.writeFile.mockReset();
+    const disk = new Map<string, string>([["focus/data.json", '{"count":1}']]);
+    bridgeRpc.readFile.mockImplementation(
+      async (req: { input: { relativePath: string; scopeDir?: string } }) => {
+        const contents = disk.get(req.input.relativePath);
+        return {
+          _tag: "Success",
+          value: {
+            relativePath: req.input.relativePath,
+            contents: contents ?? "",
+            byteLength: contents?.length ?? 0,
+            truncated: false,
+            exists: contents !== undefined,
+          },
+        };
+      },
+    );
+    bridgeRpc.writeFile.mockImplementation(
+      async (req: { input: { relativePath: string; contents: string; scopeDir?: string } }) => {
+        disk.set(req.input.relativePath, req.input.contents);
+        return { _tag: "Success", value: { relativePath: req.input.relativePath } };
+      },
+    );
+
+    const html =
+      injectFilePreviewBridge(`<!doctype html><html><head><title>Focus</title></head><body>
+      <button id="read">Read</button>
+      <button id="write">Write</button>
+      <button id="watch">Watch</button>
+      <pre id="out"></pre>
+      <script>
+        var out = document.getElementById("out");
+        var events = [];
+        function emit(ev) { events.push(ev); out.textContent = JSON.stringify(events); parent.postMessage({ type: "test-event", ev: ev }, "*"); }
+        document.getElementById("read").addEventListener("click", function() {
+          window.blackbird.files.read("data.json").then(
+            function(v) { emit({ ok: "read", v: v }); },
+            function(e) { emit({ err: "read", m: e.message }); }
+          );
+        });
+        document.getElementById("write").addEventListener("click", function() {
+          window.blackbird.files.write("data.json", '{"count":2}').then(
+            function() { emit({ ok: "write" }); },
+            function(e) { emit({ err: "write", m: e.message }); }
+          );
+        });
+        document.getElementById("watch").addEventListener("click", function() {
+          window.blackbird.files.onChange("data.json", function(v) {
+            emit({ ok: "change", v: v });
+          });
+        });
+      </script>
+    </body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    const received: Array<Record<string, unknown>> = [];
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "test-event") received.push(event.data.ev);
+    };
+    window.addEventListener("message", onMessage);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
+
+    const environmentId = EnvironmentId.make("local");
+    let granted = false;
+    const renderFrame = () => (
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Focus"
+          pdf={false}
+          documentKey="focus:1"
+          documentId="focus"
+          fileBridge={{
+            environmentId,
+            cwd: "/workspace",
+            htmlRelativePath: "focus/index.html",
+            canWriteFiles: true,
+            granted,
+            onGrant: () => {
+              granted = true;
+            },
+            watchPollMs: 40,
+          }}
+        />
+      </div>
+    );
+
+    await using screen = await render(renderFrame());
+    const iframe = page.frameLocator(screen.getByTitle("Focus"));
+
+    // First read triggers the inline banner; Deny rejects the promise and never reads disk.
+    await iframe.getByRole("button", { name: "Read" }).click();
+    await expect
+      .element(screen.getByText("Allow index.html to read and write files in focus/?"))
+      .toBeVisible();
+    await screen.getByRole("button", { name: "Deny" }).click();
+    await vi.waitFor(() =>
+      expect(received).toContainEqual(expect.objectContaining({ err: "read" })),
+    );
+    expect(bridgeRpc.readFile).not.toHaveBeenCalled();
+
+    // Next read shows the banner again; Allow grants access and resolves with scoped read.
+    await iframe.getByRole("button", { name: "Read" }).click();
+    await screen.getByRole("button", { name: "Allow" }).click();
+    await screen.rerender(renderFrame());
+    await vi.waitFor(() => expect(received).toContainEqual({ ok: "read", v: '{"count":1}' }));
+    expect(bridgeRpc.readFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        input: expect.objectContaining({
+          cwd: "/workspace",
+          relativePath: "focus/data.json",
+          scopeDir: "focus",
+          allowMissing: true,
+        }),
+      }),
+    );
+
+    // Watch + self-write should NOT echo back, while external disk change fires onChange.
+    await iframe.getByRole("button", { name: "Watch" }).click();
+    await vi.waitFor(() => expect(bridgeRpc.readFile).toHaveBeenCalledTimes(2));
+
+    await iframe.getByRole("button", { name: "Write" }).click();
+    await vi.waitFor(() => expect(received).toContainEqual({ ok: "write" }));
+    expect(disk.get("focus/data.json")).toBe('{"count":2}');
+    expect(received.filter((ev) => ev.ok === "change")).toEqual([]);
+
+    // External update on disk reaches onChange without reloading the iframe.
+    disk.set("focus/data.json", '{"count":3}');
+    await vi.waitFor(() => expect(received).toContainEqual({ ok: "change", v: '{"count":3}' }));
+
+    // Revoking pauses watchers and requires re-approval for subsequent file access.
+    granted = false;
+    await screen.rerender(renderFrame());
+    bridgeRpc.readFile.mockClear();
+    disk.set("focus/data.json", '{"count":4}');
+    document.dispatchEvent(new Event("visibilitychange"));
+    await iframe.getByRole("button", { name: "Read" }).click();
+    await expect
+      .element(screen.getByText("Allow index.html to read and write files in focus/?"))
+      .toBeVisible();
+    expect(bridgeRpc.readFile).not.toHaveBeenCalled();
+
+    // Re-granting resumes existing onChange watchers and delivers updates that landed while revoked.
+    await screen.getByRole("button", { name: "Allow" }).click();
+    await screen.rerender(renderFrame());
+    await vi.waitFor(() => expect(received).toContainEqual({ ok: "change", v: '{"count":4}' }));
+  });
+
+  it("rejects truncated reads so a page cannot write back partial contents", async () => {
+    bridgeRpc.readFile.mockReset();
+    bridgeRpc.writeFile.mockReset();
+    bridgeRpc.readFile.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        relativePath: "focus/huge.json",
+        contents: "partial",
+        byteLength: 2 * 1024 * 1024,
+        truncated: true,
+        exists: true,
+      },
+    });
+    const html = injectFilePreviewBridge(`<!doctype html><html><head></head><body>
+      <script>
+        window.blackbird.files.read("huge.json").then(
+          function(v) { parent.postMessage({ type: "trunc-res", ok: true, v: v }, "*"); },
+          function(e) { parent.postMessage({ type: "trunc-res", ok: false, m: e.message }, "*"); }
+        );
+      </script>
+    </body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    let result: { ok: boolean; m?: string } | null = null;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "trunc-res") result = event.data;
+    };
+    window.addEventListener("message", onMessage);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
+
+    await using _screen = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Huge"
+          pdf={false}
+          documentKey="huge:1"
+          documentId="huge"
+          fileBridge={{
+            environmentId: EnvironmentId.make("local"),
+            cwd: "/workspace",
+            htmlRelativePath: "focus/index.html",
+            canWriteFiles: true,
+            granted: true,
+            onGrant: () => undefined,
+          }}
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => expect(result).not.toBeNull());
+    expect(result).toEqual({
+      type: "trunc-res",
+      ok: false,
+      m: "File exceeds the 1 MB size limit.",
+    });
+  });
+
+  it("drops stale poll results that raced with a page write", async () => {
+    bridgeRpc.readFile.mockReset();
+    bridgeRpc.writeFile.mockReset();
+    let releaseStalePoll: (() => void) | null = null;
+    let pollReads = 0;
+    bridgeRpc.readFile.mockImplementation(async () => {
+      pollReads += 1;
+      if (pollReads === 1) {
+        return {
+          _tag: "Success",
+          value: {
+            relativePath: "focus/data.json",
+            contents: '{"v":1}',
+            byteLength: 7,
+            truncated: false,
+            exists: true,
+          },
+        };
+      }
+      if (pollReads === 2) {
+        await new Promise<void>((resolve) => {
+          releaseStalePoll = resolve;
+        });
+        return {
+          _tag: "Success",
+          value: {
+            relativePath: "focus/data.json",
+            contents: '{"v":1}',
+            byteLength: 7,
+            truncated: false,
+            exists: true,
+          },
+        };
+      }
+      return {
+        _tag: "Success",
+        value: {
+          relativePath: "focus/data.json",
+          contents: '{"v":2}',
+          byteLength: 7,
+          truncated: false,
+          exists: true,
+        },
+      };
+    });
+    bridgeRpc.writeFile.mockResolvedValue({
+      _tag: "Success",
+      value: { relativePath: "focus/data.json" },
+    });
+
+    const html = injectFilePreviewBridge(`<!doctype html><html><head></head><body>
+      <button id="write">Write</button>
+      <script>
+        window.blackbird.files.onChange("data.json", function(v) {
+          parent.postMessage({ type: "race-event", kind: "change", v: v }, "*");
+        });
+        document.getElementById("write").addEventListener("click", function() {
+          window.blackbird.files.write("data.json", '{"v":2}').then(function() {
+            parent.postMessage({ type: "race-event", kind: "written" }, "*");
+          });
+        });
+      </script>
+    </body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const events: Array<{ kind: string; v?: string | null }> = [];
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "race-event") events.push(event.data);
+    };
+    window.addEventListener("message", onMessage);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
+
+    await using screen = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Race"
+          pdf={false}
+          documentKey="race:1"
+          documentId="race"
+          fileBridge={{
+            environmentId: EnvironmentId.make("local"),
+            cwd: "/workspace",
+            htmlRelativePath: "focus/index.html",
+            canWriteFiles: true,
+            granted: true,
+            onGrant: () => undefined,
+            watchPollMs: 25,
+          }}
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => expect(releaseStalePoll).not.toBeNull());
+    await page
+      .frameLocator(screen.getByTitle("Race"))
+      .getByRole("button", { name: "Write" })
+      .click();
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(expect.objectContaining({ kind: "written" })),
+    );
+    releaseStalePoll!();
+    await vi.waitFor(() => expect(pollReads).toBeGreaterThanOrEqual(3));
+    expect(events.filter((event) => event.kind === "change")).toEqual([]);
+  });
+
+  it("injects layered theme CSS variables and opens in-app thread links from FileDocument", async () => {
+    links.openLink.mockClear();
+    const html = injectFilePreviewBridge(`<!doctype html><html><head><title>Themed</title><style>
+      html { --border: rgb(9, 8, 7); }
+    </style></head><body>
+      <a href="t3-thread://v2/local/thread-42">Open thread</a>
+      <script>
+        parent.postMessage({
+          type: "theme-probe",
+          bg: getComputedStyle(document.documentElement).getPropertyValue("--background").trim(),
+          border: getComputedStyle(document.documentElement).getPropertyValue("--border").trim(),
+          scheme: document.documentElement.dataset.t3Theme
+        }, "*");
+      </script>
+    </body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    let probe: { bg: string; border: string; scheme: string } | null = null;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "theme-probe") probe = event.data;
+    };
+    window.addEventListener("message", onMessage);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
+
+    const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread-1"));
+    await using screen = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Themed"
+          pdf={false}
+          documentKey="themed:1"
+          documentId="themed"
+          threadRef={threadRef}
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => expect(probe).not.toBeNull());
+    expect(probe!.bg.length).toBeGreaterThan(0);
+    expect(probe!.border).toBe("rgb(9, 8, 7)");
+    expect(["light", "dark"]).toContain(probe!.scheme);
+
+    const navigateSpy = vi.spyOn(screen.router!, "navigate");
+    await page.frameLocator(screen.getByTitle("Themed")).getByRole("link").click();
+    await vi.waitFor(() => expect(navigateSpy).toHaveBeenCalled());
+    expect(navigateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "/$environmentId/$threadId",
+        params: expect.objectContaining({ environmentId: "local", threadId: "thread-42" }),
+      }),
+    );
+    expect(links.openLink).not.toHaveBeenCalled();
   });
 });

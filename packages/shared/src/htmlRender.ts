@@ -320,7 +320,7 @@ export function readHtmlRenderLinkRequest(data: unknown):
   if (typeof id !== "string" && typeof id !== "number") return undefined;
   if (typeof params !== "object" || params === null) return undefined;
   const { url, metaKey, ctrlKey } = params as Record<string, unknown>;
-  return typeof url === "string" && /^https?:\/\//i.test(url)
+  return typeof url === "string" && /^(?:https?:\/\/|t3-thread:\/\/)/i.test(url)
     ? { id, url, metaKey: metaKey === true, ctrlKey: ctrlKey === true }
     : undefined;
 }
@@ -639,11 +639,28 @@ export function injectHtmlRenderBootstrap(html: string): string {
 const FILE_PREVIEW_SCROLL_METHOD = "t3/notifications/file-preview-scroll";
 const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "t3/file-preview/restore-scroll";
 const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "t3/notifications/file-preview-scroll-restored";
+const FILE_PREVIEW_READ_METHOD = "t3/file-preview/read";
+const FILE_PREVIEW_WRITE_METHOD = "t3/file-preview/write";
+const FILE_PREVIEW_WATCH_METHOD = "t3/file-preview/watch";
+const FILE_PREVIEW_UNWATCH_METHOD = "t3/file-preview/unwatch";
+const FILE_PREVIEW_CHANGED_METHOD = "t3/notifications/file-preview-changed";
+const MAX_FILE_PREVIEW_PATH_LENGTH = 512;
+const MAX_FILE_PREVIEW_WRITE_CHARS = 1024 * 1024;
 
 export interface FilePreviewScroll {
   readonly x: number;
   readonly y: number;
 }
+
+export type FilePreviewFileRequest =
+  | { readonly id: string | number; readonly kind: "read"; readonly path: string }
+  | {
+      readonly id: string | number;
+      readonly kind: "write";
+      readonly path: string;
+      readonly contents: string;
+    }
+  | { readonly id: string | number; readonly kind: "watch"; readonly path: string };
 
 /**
  * Appended after a served workspace page so it lands at the end of the body without changing
@@ -651,6 +668,30 @@ export interface FilePreviewScroll {
  * scroll position across the reload that follows each workspace change.
  */
 export const FILE_PREVIEW_SCROLL_SCRIPT = `<script>(function(){var p=window.parent,f=0;if(p===window)return;addEventListener("scroll",function(){if(!f)f=requestAnimationFrame(function(){f=0;p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_SCROLL_METHOD)},params:{x:scrollX,y:scrollY}},"*");});},{passive:true});addEventListener("message",function(e){var d=e.data,q=d&&d.params;if(e.source!==p||!d||d.jsonrpc!=="2.0"||d.method!==${JSON.stringify(FILE_PREVIEW_RESTORE_SCROLL_METHOD)}||!q||typeof q.x!=="number"||typeof q.y!=="number")return;scrollTo({left:q.x,top:q.y,behavior:"instant"});p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_SCROLL_RESTORED_METHOD)}},"*");});})();</script>`;
+
+const FILE_PREVIEW_BRIDGE_INNER = `(function(){var p=window.parent,f=0,n=0,S=document.getElementById("t3-file-preview-theme"),P=new Map(),W=new Map();function applyTheme(t){if(!S||!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var a=t.appearance==="light"?"light":"dark";document.documentElement.dataset.t3Theme=a;var c="@layer t3-theme{:root{--color-scheme:"+a+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}S.textContent=c+"}}";}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){applyTheme(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}if(p===window)return;function rpc(method,params){return new Promise(function(resolve,reject){var id="t3-fp-"+(++n);P.set(id,{resolve:resolve,reject:reject});p.postMessage({jsonrpc:"2.0",id:id,method:method,params:params},"*");});}addEventListener("scroll",function(){if(!f)f=requestAnimationFrame(function(){f=0;p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_SCROLL_METHOD)},params:{x:scrollX,y:scrollY}},"*");});},{passive:true});addEventListener("message",function(e){var d=e.data,q=d&&d.params;if(e.source!==p||!d||d.jsonrpc!=="2.0")return;if(d.id!==undefined&&P.has(d.id)){var h=P.get(d.id);P.delete(d.id);if(d.error)h.reject(new Error(String(d.error.message||"Request failed")));else h.resolve(d.result);return;}if(d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&q&&q.styles){applyTheme({appearance:q.theme,variables:q.styles.variables});return;}if(d.method===${JSON.stringify(FILE_PREVIEW_RESTORE_SCROLL_METHOD)}&&q&&typeof q.x==="number"&&typeof q.y==="number"){scrollTo({left:q.x,top:q.y,behavior:"instant"});p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_SCROLL_RESTORED_METHOD)}},"*");return;}if(d.method===${JSON.stringify(FILE_PREVIEW_CHANGED_METHOD)}&&q&&typeof q.path==="string"){var ls=W.get(q.path);if(ls){var v=q.exists?String(q.contents||""):null;ls.forEach(function(cb){try{cb(v);}catch(err){console.error(err);}});}}});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,raw,u;if(!l)return;raw=l.getAttribute("href");if(!raw||raw[0]==="#")return;try{u=new URL(raw,document.baseURI);}catch(x){return;}if(!/^(?:https?:|t3-thread:)$/i.test(u.protocol))return;if(/^https?:$/i.test(u.protocol)&&u.protocol===location.protocol&&u.host===location.host)return;e.preventDefault();p.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");},true);var files=Object.freeze({read:function(path){return rpc(${JSON.stringify(FILE_PREVIEW_READ_METHOD)},{path:String(path)}).then(function(r){return r&&r.exists?String(r.contents||""):null;});},write:function(path,contents){return rpc(${JSON.stringify(FILE_PREVIEW_WRITE_METHOD)},{path:String(path),contents:String(contents)}).then(function(){});},onChange:function(path,cb){var k=String(path);if(typeof cb!=="function")return function(){};var set=W.get(k);if(!set){set=new Set();W.set(k,set);rpc(${JSON.stringify(FILE_PREVIEW_WATCH_METHOD)},{path:k}).catch(function(){if(W.get(k)===set)W.delete(k);});}set.add(cb);return function(){var cur=W.get(k);if(!cur)return;cur.delete(cb);if(cur.size===0){W.delete(k);p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_UNWATCH_METHOD)},params:{path:k}},"*");}};}});Object.defineProperty(window,"blackbird",{value:Object.freeze({files:files}),configurable:false,enumerable:true,writable:false});})();`;
+
+export const FILE_PREVIEW_BRIDGE_MARKUP = `<style id="t3-file-preview-theme"></style><script>${FILE_PREVIEW_BRIDGE_INNER}</script>`;
+
+export function injectFilePreviewBridge(html: string): string {
+  const scan = blankNonMarkup(html);
+  const headOpen = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
+  if (headOpen) {
+    const at = headOpen.index + headOpen[0].length;
+    return html.slice(0, at) + FILE_PREVIEW_BRIDGE_MARKUP + html.slice(at);
+  }
+  const htmlOpen = /<html(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
+  if (htmlOpen) {
+    const at = htmlOpen.index + htmlOpen[0].length;
+    return `${html.slice(0, at)}<head>${FILE_PREVIEW_BRIDGE_MARKUP}</head>${html.slice(at)}`;
+  }
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  if (doctype) {
+    const at = doctype[0].length;
+    return `${html.slice(0, at)}<head>${FILE_PREVIEW_BRIDGE_MARKUP}</head>${html.slice(at)}`;
+  }
+  return `${FILE_PREVIEW_BRIDGE_MARKUP}${html}`;
+}
 
 export function readFilePreviewScroll(data: unknown): FilePreviewScroll | undefined {
   if (typeof data !== "object" || data === null) return undefined;
@@ -677,5 +718,61 @@ export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
     jsonrpc: "2.0",
     method: FILE_PREVIEW_RESTORE_SCROLL_METHOD,
     params: { x: scroll.x, y: scroll.y },
+  } as const;
+}
+
+function isValidRelativeFilePreviewPath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= MAX_FILE_PREVIEW_PATH_LENGTH
+  );
+}
+
+export function readFilePreviewFileRequest(data: unknown): FilePreviewFileRequest | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || (typeof id !== "string" && typeof id !== "number")) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { path: targetPath, contents } = params as Record<string, unknown>;
+  if (!isValidRelativeFilePreviewPath(targetPath)) return undefined;
+  if (method === FILE_PREVIEW_READ_METHOD) {
+    return { id, kind: "read", path: targetPath };
+  }
+  if (method === FILE_PREVIEW_WATCH_METHOD) {
+    return { id, kind: "watch", path: targetPath };
+  }
+  if (
+    method === FILE_PREVIEW_WRITE_METHOD &&
+    typeof contents === "string" &&
+    contents.length <= MAX_FILE_PREVIEW_WRITE_CHARS
+  ) {
+    return { id, kind: "write", path: targetPath, contents };
+  }
+  return undefined;
+}
+
+export function readFilePreviewUnwatch(data: unknown): { readonly path: string } | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== FILE_PREVIEW_UNWATCH_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { path: targetPath } = params as Record<string, unknown>;
+  return isValidRelativeFilePreviewPath(targetPath) ? { path: targetPath } : undefined;
+}
+
+export function filePreviewFileResult(id: string | number, result: Record<string, unknown> = {}) {
+  return { jsonrpc: "2.0", id, result } as const;
+}
+
+export function filePreviewFileError(id: string | number, message: string) {
+  return { jsonrpc: "2.0", id, error: { code: -32000, message } } as const;
+}
+
+export function filePreviewFileChangedMessage(path: string, exists: boolean, contents: string) {
+  return {
+    jsonrpc: "2.0",
+    method: FILE_PREVIEW_CHANGED_METHOD,
+    params: { path, exists, contents },
   } as const;
 }

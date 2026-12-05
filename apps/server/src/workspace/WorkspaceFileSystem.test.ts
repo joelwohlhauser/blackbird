@@ -993,6 +993,115 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }
       }),
     );
+
+    it.effect(
+      "confines scoped reads and writes to scopeDir and blocks .git, .env, and absolute paths",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "focus/data.json", '{"ok":true}\n');
+          yield* writeTextFile(cwd, "focus/sub/notes.txt", "nested\n");
+          yield* writeTextFile(cwd, "focus/.env", "SECRET=1\n");
+          yield* writeTextFile(cwd, "focus/.env.local", "SECRET=2\n");
+          yield* writeTextFile(cwd, "sibling/secret.txt", "nope\n");
+          yield* writeTextFile(cwd, ".git/config", "[core]\n");
+          if (symlinksSupported) {
+            yield* fileSystem.symlink(
+              path.join(cwd, "sibling/secret.txt"),
+              path.join(cwd, "focus/escaped.txt"),
+            );
+          }
+
+          // Allowed inside scopeDir (including subfolders and missing files with allowMissing)
+          const data = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "focus/data.json",
+            scopeDir: "focus",
+          });
+          expect(data.contents).toBe('{"ok":true}\n');
+          const nested = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "focus/sub/notes.txt",
+            scopeDir: "focus",
+          });
+          expect(nested.contents).toBe("nested\n");
+          const missing = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "focus/missing.json",
+            allowMissing: true,
+            scopeDir: "focus",
+          });
+          expect(missing.exists).toBe(false);
+
+          yield* workspaceFileSystem.writeFile({
+            cwd,
+            relativePath: "focus/data.json",
+            contents: '{"ok":2}\n',
+            scopeDir: "focus",
+          });
+          expect(yield* fileSystem.readFileString(path.join(cwd, "focus/data.json"))).toBe(
+            '{"ok":2}\n',
+          );
+          // Atomic write leaves no temporary files behind.
+          const focusEntries = yield* fileSystem.readDirectory(path.join(cwd, "focus"));
+          expect(focusEntries.some((entry) => entry.startsWith(".blackbird-tmp-"))).toBe(false);
+
+          // Root scopeDir "." allows files at the workspace root.
+          yield* workspaceFileSystem.writeFile({
+            cwd,
+            relativePath: "root-data.json",
+            contents: "{}\n",
+            scopeDir: ".",
+          });
+          expect(
+            (yield* workspaceFileSystem.readFile({
+              cwd,
+              relativePath: "root-data.json",
+              scopeDir: ".",
+            })).contents,
+          ).toBe("{}\n");
+
+          // Blocked reads: outside scopeDir, symlink escape, .env*, .git, and absolute host paths.
+          for (const relativePath of [
+            "sibling/secret.txt",
+            "focus/.env",
+            "focus/.env.local",
+            ".git/config",
+            ...(symlinksSupported ? ["focus/escaped.txt"] : []),
+          ]) {
+            const readError = yield* workspaceFileSystem
+              .readFile({ cwd, relativePath, allowMissing: true, scopeDir: "focus" })
+              .pipe(Effect.flip);
+            expect(readError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+          }
+
+          const absReadError = yield* workspaceFileSystem
+            .readFile({
+              cwd,
+              relativePath: path.join(cwd, "focus/data.json"),
+              scopeDir: "focus",
+            })
+            .pipe(Effect.flip);
+          expect(absReadError).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+
+          // Blocked writes: outside scopeDir, symlink escape, .env*, .git.
+          for (const relativePath of [
+            "sibling/new.txt",
+            "focus/.env",
+            "focus/.env.production",
+            ".git/config",
+            ...(symlinksSupported ? ["focus/escaped.txt"] : []),
+          ]) {
+            const writeError = yield* workspaceFileSystem
+              .writeFile({ cwd, relativePath, contents: "blocked\n", scopeDir: "focus" })
+              .pipe(Effect.flip);
+            expect(writeError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+          }
+        }),
+    );
   });
 
   describe("createEntry", () => {

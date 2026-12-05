@@ -11,7 +11,7 @@ import {
   injectMcpAppThemeBootstrap,
 } from "@t3tools/shared/mcpApp";
 import {
-  FILE_PREVIEW_SCROLL_SCRIPT,
+  injectFilePreviewBridge,
   HTML_RENDER_TEXT_SELECTION_SCRIPT,
 } from "@t3tools/shared/htmlRender";
 import { hostPreviewMimeTypeFromExtension } from "@t3tools/shared/filePreview";
@@ -228,12 +228,11 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     headers["Content-Type"] === "text/html; charset=utf-8"
   ) {
     const bytes = yield* readMcpAppHtml(asset.path);
-    // A page too large to buffer is served as is, without scroll restoration.
+    // A page too large to buffer is served as is, without bridge injection.
     if (bytes !== null) {
-      const script = new TextEncoder().encode(FILE_PREVIEW_SCROLL_SCRIPT);
-      const body = new Uint8Array(bytes.byteLength + script.byteLength);
-      body.set(bytes);
-      body.set(script, bytes.byteLength);
+      const body = new TextEncoder().encode(
+        injectFilePreviewBridge(new TextDecoder().decode(bytes)),
+      );
       headers["Content-Length"] = String(body.byteLength);
       return method === "HEAD"
         ? HttpServerResponse.empty({ status: 200, headers })

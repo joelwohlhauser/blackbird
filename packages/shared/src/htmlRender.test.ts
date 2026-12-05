@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  FILE_PREVIEW_BRIDGE_MARKUP,
+  filePreviewFileChangedMessage,
+  filePreviewFileError,
+  filePreviewFileResult,
   htmlRenderClearSelectionMessage,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderHighlightSelectionMessage,
+  injectFilePreviewBridge,
   injectHtmlRenderBootstrap,
   isHtmlRenderSelectionDismiss,
+  readFilePreviewFileRequest,
+  readFilePreviewUnwatch,
   readHtmlRenderMessage,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
@@ -365,5 +372,109 @@ describe("htmlRenderTheme", () => {
     for (const name of ["--chart-1", "--accent"]) {
       expect(contrastRatio(variables[name]!, variables["--background"]!)).toBeGreaterThanOrEqual(3);
     }
+  });
+});
+
+describe("file preview bridge helpers", () => {
+  it("injects the bridge into <head> and keeps inert <template>/<script> tags untouched", () => {
+    const withHead = injectFilePreviewBridge(
+      "<!doctype html><html><head><title>App</title></head><body>Hi</body></html>",
+    );
+    expect(withHead).toBe(
+      `<!doctype html><html><head>${FILE_PREVIEW_BRIDGE_MARKUP}<title>App</title></head><body>Hi</body></html>`,
+    );
+
+    const withoutHead = injectFilePreviewBridge("<!doctype html><html><body>Hi</body></html>");
+    expect(withoutHead).toBe(
+      `<!doctype html><html><head>${FILE_PREVIEW_BRIDGE_MARKUP}</head><body>Hi</body></html>`,
+    );
+
+    const commentedHead = injectFilePreviewBridge(
+      "<!doctype html><!-- <head> --><html><head></head><body>Hi</body></html>",
+    );
+    expect(commentedHead).toBe(
+      `<!doctype html><!-- <head> --><html><head>${FILE_PREVIEW_BRIDGE_MARKUP}</head><body>Hi</body></html>`,
+    );
+  });
+
+  it("parses file preview bridge requests, unwatch notifications, and thread link requests", () => {
+    expect(
+      readFilePreviewFileRequest({
+        jsonrpc: "2.0",
+        id: "r1",
+        method: "t3/file-preview/read",
+        params: { path: "data.json" },
+      }),
+    ).toEqual({ id: "r1", kind: "read", path: "data.json" });
+
+    expect(
+      readFilePreviewFileRequest({
+        jsonrpc: "2.0",
+        id: "w1",
+        method: "t3/file-preview/write",
+        params: { path: "data.json", contents: "{}" },
+      }),
+    ).toEqual({ id: "w1", kind: "write", path: "data.json", contents: "{}" });
+
+    expect(
+      readFilePreviewFileRequest({
+        jsonrpc: "2.0",
+        id: "watch-1",
+        method: "t3/file-preview/watch",
+        params: { path: "data.json" },
+      }),
+    ).toEqual({ id: "watch-1", kind: "watch", path: "data.json" });
+
+    expect(
+      readFilePreviewFileRequest({
+        jsonrpc: "2.0",
+        id: "bad-write",
+        method: "t3/file-preview/write",
+        params: { path: "data.json", contents: 123 },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      readFilePreviewUnwatch({
+        jsonrpc: "2.0",
+        method: "t3/file-preview/unwatch",
+        params: { path: "data.json" },
+      }),
+    ).toEqual({ path: "data.json" });
+
+    expect(filePreviewFileResult("r1", { exists: true, contents: "{}" })).toEqual({
+      jsonrpc: "2.0",
+      id: "r1",
+      result: { exists: true, contents: "{}" },
+    });
+    expect(filePreviewFileError("r1", "Denied")).toEqual({
+      jsonrpc: "2.0",
+      id: "r1",
+      error: { code: -32000, message: "Denied" },
+    });
+    expect(filePreviewFileChangedMessage("data.json", true, "{}")).toEqual({
+      jsonrpc: "2.0",
+      method: "t3/notifications/file-preview-changed",
+      params: { path: "data.json", exists: true, contents: "{}" },
+    });
+
+    for (const url of ["https://example.com", "t3-thread://v2/env-1/thread-1"]) {
+      expect(
+        readHtmlRenderLinkRequest({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ui/open-link",
+          params: { url },
+        }),
+      ).toEqual({ id: 1, url, metaKey: false, ctrlKey: false });
+    }
+    expect(
+      readHtmlRenderLinkRequest({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "ui/open-link",
+        params: { url: "javascript:alert(1)" },
+      }),
+    ).toBeUndefined();
   });
 });

@@ -1,5 +1,13 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { DownloadIcon, CopyIcon, CheckIcon, Code2Icon, EyeIcon, Table2Icon } from "lucide-react";
+import {
+  DownloadIcon,
+  CopyIcon,
+  CheckIcon,
+  Code2Icon,
+  EyeIcon,
+  ShieldOffIcon,
+  Table2Icon,
+} from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
@@ -69,7 +77,7 @@ import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { MediaActions, type MediaActionSource } from "~/components/media/MediaActions";
 import { useRemoteOpenState } from "~/remoteOpen";
-import { useClientSettings } from "~/hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
@@ -97,7 +105,11 @@ import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import { AudioPreview, browserCanPlayAudio } from "./AudioPreview";
-import { BrowserDocumentFrame, isPdfPreviewFile } from "./BrowserDocumentFrame";
+import {
+  BrowserDocumentFrame,
+  type FilePreviewBridge,
+  isPdfPreviewFile,
+} from "./BrowserDocumentFrame";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import { PreviewImage } from "./PreviewImage";
 import FileBrowserPanel from "./FileBrowserPanel";
@@ -399,6 +411,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly title: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision?: number;
+  readonly fileBridge?: FilePreviewBridge | undefined;
 }) {
   const pdf = isPdfPreviewFile(props.absolutePath);
   const resource = workspaceAssetResource({
@@ -478,6 +491,7 @@ export function WorkspaceBrowserPreview(props: {
       title={props.title}
       pdf={pdf}
       threadRef={props.threadRef}
+      fileBridge={pdf ? undefined : props.fileBridge}
       pdfActions={
         <WorkspacePdfSaveAction
           environmentId={props.environmentId}
@@ -1420,6 +1434,7 @@ function FilePreviewPanelContent({
   const m = useMessages();
   const { resolvedTheme } = useTheme();
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
+  const htmlFileAccessGrants = useClientSettings((settings) => settings.htmlFileAccessGrants);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
@@ -1672,6 +1687,24 @@ function FilePreviewPanelContent({
       : relativePath && attachment === undefined
         ? resolvePathLinkTarget(relativePath, cwd)
         : null;
+  const htmlFileGrantKey =
+    isHtml && !isHostFile && relativePath !== null && absolutePath !== null
+      ? `${environmentId}:${absolutePath}`
+      : null;
+  const htmlFileAccessGranted =
+    htmlFileGrantKey !== null && htmlFileAccessGrants.includes(htmlFileGrantKey);
+  const grantHtmlFileAccess = () => {
+    if (htmlFileGrantKey === null || htmlFileAccessGrants.includes(htmlFileGrantKey)) return;
+    void updateClientSettings({
+      htmlFileAccessGrants: [...htmlFileAccessGrants, htmlFileGrantKey],
+    });
+  };
+  const revokeHtmlFileAccess = () => {
+    if (htmlFileGrantKey === null || !htmlFileAccessGrants.includes(htmlFileGrantKey)) return;
+    void updateClientSettings({
+      htmlFileAccessGrants: htmlFileAccessGrants.filter((entry) => entry !== htmlFileGrantKey),
+    });
+  };
   const downloadFile = useFileDownload(environmentId);
   // PDFs, large text, and binary or document files render their own Save button.
   const rendersOwnSave =
@@ -1802,6 +1835,11 @@ function FilePreviewPanelContent({
               compact
               fileManagerAction={fileManagerAction}
             />
+          ) : null}
+          {htmlFileAccessGranted && renderBrowserFile ? (
+            <FileSurfaceAction label={gt("Revoke folder access")} onPress={revokeHtmlFileAccess}>
+              <ShieldOffIcon className="size-3.5" />
+            </FileSurfaceAction>
           ) : null}
           {canToggleRendered && renderedMode ? (
             <FileSurfaceAction
@@ -1967,6 +2005,18 @@ function FilePreviewPanelContent({
               title={relativePath}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
+              fileBridge={
+                htmlFileGrantKey !== null
+                  ? {
+                      environmentId,
+                      cwd,
+                      htmlRelativePath: relativePath,
+                      canWriteFiles,
+                      granted: htmlFileAccessGranted,
+                      onGrant: grantHtmlFileAccess,
+                    }
+                  : undefined
+              }
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview
