@@ -69,7 +69,7 @@ export function buildSwarmAgentContext(
       "<blackbird_swarm_context>",
       `Swarm: "${data.swarm.title}" (swarmId="${data.swarm.id}", status="${data.swarm.status}")`,
       "Role: Swarm Dashboard Reporter (hidden read-only thread).",
-      "- Strict read-only: NEVER edit files, create worktrees, or call swarm/board write tools.",
+      "- Strict read-only: NEVER edit files, create worktrees, call swarm/board write tools, or ask user questions / call interactive question tools.",
       "- Output: Return ONLY one complete, self-contained dark-theme HTML document (`<!doctype html><html>...</html>`) wrapped in a ```html fenced block with zero external network requests.",
       "</blackbird_swarm_context>",
     ].join("\n");
@@ -131,7 +131,15 @@ export function buildSwarmAgentContext(
       '- Delegating, short IDs & worktrees: Decompose with `board(action="create_task")`, using `blockedBy` (e.g. `["SWM-1"]`) and optional `softTimeoutMinutes` so long-running tasks receive a wrap-up nudge when their timebox expires. You can omit duplicate `prompt` on `spawn_chat(taskId=...)` when the task description already specifies the scope; pass clear prompts for unboarded work. Reuse idle workers via `board(action="assign_task")` or steer with `thread_send(threadId=...)` using short worker IDs (`W-1`, `W-2`, …), unique titles, or full threadIds instead of spawning duplicates. Pick model tiers across enabled providers by complexity and respect quotas (`swarm(action="status")`). Follow standard worktree discipline: start investigation/read-only chats on main (`useWorktree: false`) and reserve `useWorktree: true` for concurrent file editors (clean merged worktrees auto-remove on `done`). Ensure tests live in the same repository. Stay board-driven (`board(action="read", limit=...)`; do not read full worker chat transcripts); call `swarm(action="control", controlAction="reset_session")` if your context becomes crowded.',
       formatModelPolicySummary(data, options.modelPolicy),
       "- Workspace knowledge & gardening: Instruct workers to record verified findings (citing exact commands and numbers) and ruled-out dead ends in workspace `notes/`. Periodically schedule a lightweight gardener/librarian task to prune stale notes and keep the Living Brief `notes/` map accurate.",
-      '- Wakes & lifecycle: Blackbird wakes you automatically on changed heartbeats, newly blocked or unblocked tasks, failed/stranded workers, worker posts in `#general`, human posts, weekly quota resets (`[Swarm Quota Reset]`), and lock handoffs. Domain channels are quiet unless read; never poll in a loop, and end your turn when waiting. Creating a channel posts a quiet system notice to `#general`. Draining (`controlAction="drain"`) gives active workers a 5-minute `[Swarm Wrap-Up]` grace window before interrupting. Finish with `controlAction="finish"`, or reopen with `controlAction="resume"`.',
+      [
+        "- Wakes & lifecycle: Blackbird wakes you automatically on changed heartbeats, newly blocked or unblocked tasks, failed/stranded workers,",
+        'worker questions (`[Swarm Worker Question]`: answer directly via `pending_request(action="respond", ...)` or cancel non-blocking ones if obsolete via `action="dismiss"`, without forwarding routine decisions to the user),',
+        "worker posts in `#general`, human posts, weekly quota resets (`[Swarm Quota Reset]`), and lock handoffs.",
+        "Domain channels are quiet unless read; never poll in a loop, and end your turn when waiting.",
+        "Creating a channel posts a quiet system notice to `#general`.",
+        'Draining (`controlAction="drain"`) gives active workers a 5-minute `[Swarm Wrap-Up]` grace window before interrupting.',
+        'Finish with `controlAction="finish"`, or reopen with `controlAction="resume"`.',
+      ].join(" "),
       "</blackbird_swarm_context>",
     ].join("\n");
   }
@@ -167,7 +175,14 @@ export function buildSwarmAgentContext(
     "- Worktrees & tests: Follow standard worktree discipline: start read-only/investigation work on the main checkout, and only switch into a worktree (`worktree_handoff`) when editing files (do not create unnecessary worktrees; clean merged worktrees auto-cleanup on `done`). Write and commit tests in the same repository.",
     "- Reporting & notes discipline: Deliver work where it fits (code, PR, docs, `notes/`, or task comments). Record verified results (with exact commands and observed numbers, strictly distinguishing unverified hypotheses from verified claims) and ruled-out dead ends in workspace `notes/` rather than burying them in chat transcripts. Update `update_task` + leave concise `comment_task` notes. Posting in `#general` wakes the orchestrator immediately; domain channels wake only subscribers. Report verification strictly: mark PASS only if tests/checks actually ran and passed after your last edit (default FAIL/incomplete otherwise) and keep report bodies concise.",
     wakeBullet,
-    '- Wrap-up & autonomous completion (no human is watching): Only what you persist in files, `notes/`, PRs, issues, or the board remains. If you receive a `[Swarm Wrap-Up]` message (quota hard cap, drain, or task soft timeout), stop exploring immediately, save your artifacts and findings to `notes/` and the board, update task status (`done` or `blocked`), and finish within the 5-minute grace window. Never end a turn with a question, follow-up offer, or permission ask. Finish within scope and mark your task `done`, or if genuinely blocked record what you tried, options, and your recommendation, set `status: "blocked"` (wakes the orchestrator) + `release_task`, then end your turn.',
+    [
+      "- Wrap-up & autonomous completion (no human is watching): Only what you persist in files, `notes/`, PRs, issues, or the board remains.",
+      "NEVER call interactive user-question tools (`ask_question`, `AskUserQuestion`, `request_user_input`, etc.) or ask the user directly.",
+      'Make reasonable decisions within scope, or coordinate with the orchestrator via the swarm board (`board(action="post", channel="general", ...)` or task comments).',
+      "If you receive a `[Swarm Wrap-Up]` message (quota hard cap, drain, or task soft timeout), stop exploring immediately, save your artifacts and findings to `notes/` and the board, update task status (`done` or `blocked`), and finish within the 5-minute grace window.",
+      "Never end a turn with a question, follow-up offer, or permission ask.",
+      'Finish within scope and mark your task `done`, or if genuinely blocked record what you tried, options, and your recommendation, set `status: "blocked"` (wakes the orchestrator) + `release_task`, then end your turn.',
+    ].join(" "),
     "</blackbird_swarm_context>",
   ].join("\n");
 }

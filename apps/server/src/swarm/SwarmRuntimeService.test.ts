@@ -11,6 +11,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   SWARM_COORDINATOR_TAG,
   SWARM_DASHBOARD_TAG,
   SWARM_ROOT_TAG,
@@ -71,11 +72,20 @@ function makeRuntimeHarness(options?: {
       readonly threadId: ThreadId;
       readonly mode: string;
       readonly text: string;
+      readonly commandId?: string | undefined;
+      readonly messageId?: string | undefined;
       readonly freshContext?: boolean | undefined;
     }>
   >([]);
   const sendWaitersRef = Ref.makeUnsafe<
     Array<{ readonly targetCount: number; readonly ready: Deferred.Deferred<void> }>
+  >([]);
+  const dispatchedCommandsRef = Ref.makeUnsafe<Array<Record<string, unknown>>>([]);
+  const dispatchWaitersRef = Ref.makeUnsafe<
+    Array<{
+      readonly predicate: (commands: ReadonlyArray<Record<string, unknown>>) => boolean;
+      readonly ready: Deferred.Deferred<void>;
+    }>
   >([]);
   const tagsDispatchedRef = Ref.makeUnsafe<Array<string>>([]);
   const tagEventsRef = Ref.makeUnsafe<
@@ -99,8 +109,24 @@ function makeRuntimeHarness(options?: {
   >([]);
   const interruptedThreadIdsRef = Ref.makeUnsafe<Array<ThreadId>>([]);
   const threadMessagesByThreadRef = Ref.makeUnsafe<
-    Map<string, ReadonlyArray<{ readonly role: string; readonly text: string }>>
+    Map<
+      string,
+      ReadonlyArray<{
+        readonly id?: string | undefined;
+        readonly runId?: string | null | undefined;
+        readonly role: string;
+        readonly text: string;
+      }>
+    >
   >(new Map());
+  const threadTurnItemsByThreadRef = Ref.makeUnsafe<Map<string, ReadonlyArray<unknown>>>(new Map());
+  const threadRunsByThreadRef = Ref.makeUnsafe<Map<string, ReadonlyArray<unknown>>>(new Map());
+  const threadRuntimeRequestsByThreadRef = Ref.makeUnsafe<Map<string, ReadonlyArray<unknown>>>(
+    new Map(),
+  );
+  const failThreadRecordReadsRef = Ref.makeUnsafe<Set<string>>(new Set());
+  const failNextSendCountRef = Ref.makeUnsafe(0);
+  const attemptedSendCommandIdsRef = Ref.makeUnsafe<Array<string>>([]);
   const shellsRef = Ref.makeUnsafe<Array<OrchestrationV2ThreadShell>>([]);
   const spawnCountRef = Ref.makeUnsafe(0);
   const domainEventsQueue = options?.domainEventsQueue;
@@ -254,6 +280,12 @@ function makeRuntimeHarness(options?: {
               status: "running",
               activeRunId: null,
               deletedAt: null,
+              lineage: {
+                parentThreadId: input.swarmParentThreadId ?? null,
+                relationshipToParent: input.swarmParentThreadId ? "subagent" : null,
+                rootThreadId: input.swarmParentThreadId ?? spawnedId,
+              },
+              forkedFrom: null,
               tags: input.tags ?? [],
               updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             } as unknown as OrchestrationV2ThreadShell;
@@ -315,16 +347,40 @@ function makeRuntimeHarness(options?: {
           ),
         getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
         getThreadRecords: (threadId) =>
-          Ref.get(threadMessagesByThreadRef).pipe(
-            Effect.map(
-              (map) =>
-                ({
-                  messages: map.get(threadId) ?? [],
-                }) as never,
+          Ref.get(failThreadRecordReadsRef).pipe(
+            Effect.flatMap((failing) =>
+              failing.has(threadId)
+                ? Effect.fail(new Error("transient projection read failure") as never)
+                : Effect.all([
+                    Ref.get(threadMessagesByThreadRef),
+                    Ref.get(threadTurnItemsByThreadRef),
+                    Ref.get(threadRunsByThreadRef),
+                    Ref.get(threadRuntimeRequestsByThreadRef),
+                  ]).pipe(
+                    Effect.map(
+                      ([messagesMap, turnItemsMap, runsMap, runtimeRequestsMap]) =>
+                        ({
+                          messages: messagesMap.get(threadId) ?? [],
+                          turnItems: turnItemsMap.get(threadId) ?? [],
+                          runs: runsMap.get(threadId) ?? [],
+                          runtimeRequests: runtimeRequestsMap.get(threadId) ?? [],
+                        }) as never,
+                    ),
+                  ),
             ),
           ),
         dispatch: (cmd) =>
           Effect.gen(function* () {
+            const nextCommands = yield* Ref.updateAndGet(dispatchedCommandsRef, (arr) => [
+              ...arr,
+              cmd as unknown as Record<string, unknown>,
+            ]);
+            const dispatchWaiters = yield* Ref.get(dispatchWaitersRef);
+            for (const waiter of dispatchWaiters) {
+              if (waiter.predicate(nextCommands)) {
+                yield* Deferred.succeed(waiter.ready, undefined);
+              }
+            }
             if (cmd.type === "thread.tag.set") {
               yield* Ref.update(tagsDispatchedRef, (arr) => [...arr, cmd.tag]);
               yield* Ref.update(tagEventsRef, (arr) => [
@@ -377,12 +433,21 @@ function makeRuntimeHarness(options?: {
           ),
         sendToThread: (input) =>
           Effect.gen(function* () {
+            yield* Ref.update(attemptedSendCommandIdsRef, (arr) => [...arr, input.commandId]);
+            const shouldFail = yield* Ref.modify(failNextSendCountRef, (n) =>
+              n > 0 ? [true, n - 1] : [false, 0],
+            );
+            if (shouldFail) {
+              return yield* Effect.fail(new Error("transient send failure") as never);
+            }
             const next = yield* Ref.updateAndGet(sendsRef, (arr) => [
               ...arr,
               {
                 threadId: input.threadId,
                 mode: input.mode,
                 text: input.text,
+                commandId: input.commandId,
+                messageId: input.messageId,
                 ...(input.freshContext ? { freshContext: input.freshContext } : {}),
               },
             ]);
@@ -440,6 +505,19 @@ function makeRuntimeHarness(options?: {
       yield* Deferred.await(ready);
     });
 
+  const waitForDispatch = (
+    predicate: (commands: ReadonlyArray<Record<string, unknown>>) => boolean,
+  ) =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      yield* Ref.update(dispatchWaitersRef, (arr) => [...arr, { predicate, ready }]);
+      const current = yield* Ref.get(dispatchedCommandsRef);
+      if (predicate(current)) {
+        yield* Deferred.succeed(ready, undefined);
+      }
+      yield* Deferred.await(ready);
+    });
+
   return {
     layer,
     rootThreadId,
@@ -447,6 +525,8 @@ function makeRuntimeHarness(options?: {
     childThreadId,
     sendsRef,
     waitForSends,
+    dispatchedCommandsRef,
+    waitForDispatch,
     tagsDispatchedRef,
     tagEventsRef,
     waitForTagEvents,
@@ -458,6 +538,12 @@ function makeRuntimeHarness(options?: {
     launchedInputsRef,
     interruptedThreadIdsRef,
     threadMessagesByThreadRef,
+    threadTurnItemsByThreadRef,
+    threadRunsByThreadRef,
+    threadRuntimeRequestsByThreadRef,
+    failThreadRecordReadsRef,
+    failNextSendCountRef,
+    attemptedSendCommandIdsRef,
   };
 }
 
@@ -1817,4 +1903,631 @@ it.effect(
         );
       }).pipe(Effect.provide(h.layer));
     }),
+);
+
+it.effect(
+  "routes managed swarm worker questions to the orchestrator, ignores delegated/fork children, retries failed wakes, and resolves dashboard questions",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+        const created = yield* runtime.createSwarm({
+          projectId: h.projectId,
+          rootThreadId: h.rootThreadId,
+          title: "Question Routing Swarm",
+          limits,
+        });
+        const swarmId = created.swarm.id;
+
+        const worker = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Verify Frontier",
+          prompt: "Run verification",
+        });
+
+        // Seed a hidden dashboard reporter shell, a local delegated child (inherits swarm tag + forkedFrom),
+        // and a user side chat (inherits swarm tag + fork lineage).
+        const dashThreadId = ThreadId.make("thread-dashboard-1");
+        const delegatedChildId = ThreadId.make("thread-delegated-child-1");
+        const sideChatId = ThreadId.make("thread-side-chat-1");
+        yield* Ref.update(h.shellsRef, (list) => [
+          ...list,
+          {
+            id: dashThreadId,
+            projectId: h.projectId,
+            title: "Swarm Dashboard Reporter",
+            status: "running",
+            activeRunId: RunId.make("run-dash-q"),
+            deletedAt: null,
+            lineage: {
+              parentThreadId: h.rootThreadId,
+              relationshipToParent: "subagent",
+              rootThreadId: h.rootThreadId,
+            },
+            forkedFrom: null,
+            tags: [swarmTagForId(swarmId), SWARM_DASHBOARD_TAG],
+            updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+          } as unknown as OrchestrationV2ThreadShell,
+          {
+            id: delegatedChildId,
+            projectId: h.projectId,
+            title: "Delegated Helper",
+            status: "running",
+            activeRunId: RunId.make("run-delegated-q"),
+            deletedAt: null,
+            lineage: {
+              parentThreadId: worker.threadId,
+              relationshipToParent: "subagent",
+              rootThreadId: h.rootThreadId,
+            },
+            forkedFrom: { type: "node", nodeId: "node:delegate-1" },
+            tags: [swarmTagForId(swarmId)],
+            updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+          } as unknown as OrchestrationV2ThreadShell,
+          {
+            id: sideChatId,
+            projectId: h.projectId,
+            title: "User Side Chat",
+            status: "running",
+            activeRunId: RunId.make("run-sidechat-q"),
+            deletedAt: null,
+            lineage: {
+              parentThreadId: h.rootThreadId,
+              relationshipToParent: "fork",
+              rootThreadId: h.rootThreadId,
+              sideChat: true,
+            },
+            forkedFrom: null,
+            tags: [swarmTagForId(swarmId)],
+            updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+          } as unknown as OrchestrationV2ThreadShell,
+        ]);
+
+        const liveRequestId = RuntimeRequestId.make("req-worker-live-1");
+        const asyncRequestId = RuntimeRequestId.make("req-worker-async-2");
+        const dashLiveRequestId = RuntimeRequestId.make("req-dash-live-1");
+        const dashAsyncRequestId = RuntimeRequestId.make("req-dash-async-2");
+        const delegatedRequestId = RuntimeRequestId.make("req-delegated-1");
+        const sideChatRequestId = RuntimeRequestId.make("req-sidechat-1");
+        const rootRequestId = RuntimeRequestId.make("req-root-1");
+        const retryRequestId = RuntimeRequestId.make("req-worker-retry-3");
+        const sentinelRequestId = RuntimeRequestId.make("req-worker-sentinel");
+
+        const seedWorkerRequest = (requestId: RuntimeRequestId, capability: "live" | "message") =>
+          Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
+            const next = new Map(map);
+            next.set(worker.threadId, [
+              ...(next.get(worker.threadId) ?? []),
+              {
+                id: requestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability:
+                  capability === "live"
+                    ? { type: "live", providerSessionId: "sess-1" }
+                    : { type: "message" },
+              },
+            ]);
+            return next;
+          });
+
+        yield* Ref.update(h.threadTurnItemsByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(worker.threadId, [
+            {
+              id: TurnItemId.make("item-q-1"),
+              type: "user_input_request",
+              requestId: liveRequestId,
+              questions: [
+                {
+                  id: "strategy",
+                  question: "Should I upload the verified bundle?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              ],
+            },
+          ]);
+          next.set(dashThreadId, [
+            {
+              id: TurnItemId.make("item-dash-q-1"),
+              type: "user_input_request",
+              requestId: dashLiveRequestId,
+              questions: [
+                {
+                  id: "format",
+                  question: "Which layout should the dashboard use?",
+                },
+              ],
+            },
+          ]);
+          return next;
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+
+            // 1. Live worker question wakes the orchestrator with respond-only instructions (no dismiss).
+            yield* seedWorkerRequest(liveRequestId, "live");
+            const liveEvent: OrchestrationV2DomainEvent = {
+              id: "evt-q-live-1" as never,
+              threadId: worker.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:01:00.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: liveRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "live", providerSessionId: "sess-1" },
+              } as never,
+            };
+            yield* Queue.offer(domainEventsQueue, liveEvent);
+            yield* h.waitForSends(1);
+            // Duplicate pending event for the same requestId is deduplicated after a successful send.
+            yield* Queue.offer(domainEventsQueue, liveEvent);
+
+            // 2. Non-blocking (message) worker question wakes the orchestrator with both respond and dismiss options.
+            yield* seedWorkerRequest(asyncRequestId, "message");
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-async-1" as never,
+              threadId: worker.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:02:00.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: asyncRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+              } as never,
+            });
+            yield* h.waitForSends(2);
+
+            const sends = yield* Ref.get(h.sendsRef);
+            assert.equal(sends.length, 2);
+            assert.equal(sends[0]!.threadId, h.rootThreadId);
+            assert.include(sends[0]!.text, "[Swarm Worker Question]");
+            assert.include(sends[0]!.text, worker.workerKey);
+            assert.include(sends[0]!.text, worker.threadId);
+            assert.include(sends[0]!.text, liveRequestId);
+            assert.include(sends[0]!.text, "Should I upload the verified bundle?");
+            assert.include(sends[0]!.text, 'pending_request(action="respond"');
+            assert.notInclude(sends[0]!.text, 'action="dismiss"');
+            assert.include(sends[1]!.text, "asked a non-blocking question while working");
+            assert.include(sends[1]!.text, 'pending_request(action="dismiss"');
+            assert.include(sends[1]!.text, asyncRequestId);
+
+            // 3. Resolving the async question cancels any still-queued orchestrator wake run.
+            const asyncWakeMessageId = sends[1]!.messageId!;
+            const queuedRunId = RunId.make("run-queued-wake-2");
+            yield* Ref.update(h.threadRunsByThreadRef, (map) => {
+              const next = new Map(map);
+              next.set(h.rootThreadId, [
+                { id: queuedRunId, status: "queued", userMessageId: asyncWakeMessageId },
+              ]);
+              return next;
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-async-resolved" as never,
+              threadId: worker.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:00.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: asyncRequestId,
+                kind: "user_input",
+                status: "resolved",
+                responseCapability: { type: "message" },
+              } as never,
+            });
+            yield* h.waitForDispatch((cmds) =>
+              cmds.some(
+                (cmd) =>
+                  cmd.type === "queued-run.cancel" &&
+                  cmd.threadId === h.rootThreadId &&
+                  cmd.runId === queuedRunId,
+              ),
+            );
+
+            // 4. Hidden dashboard reporter live question waits for its question item when runtime-request.updated
+            // arrives first (Muse/Pi ordering), never sending answers: {}, then responds once turn-item.updated arrives.
+            const dashDelayedRequestId = RuntimeRequestId.make("req-dash-delayed-live");
+            yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
+              const next = new Map(map);
+              next.set(dashThreadId, [
+                {
+                  id: dashDelayedRequestId,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "live", providerSessionId: "sess-dash" },
+                },
+              ]);
+              return next;
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-dash-delayed-req" as never,
+              threadId: dashThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:45.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: dashDelayedRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "live", providerSessionId: "sess-dash" },
+              } as never,
+            });
+            // Also send the pre-populated live dashboard question; it resolves immediately while delayed waits.
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-dash-live" as never,
+              threadId: dashThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:04:00.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: dashLiveRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "live", providerSessionId: "sess-dash" },
+              } as never,
+            });
+            yield* h.waitForDispatch((cmds) =>
+              cmds.some(
+                (cmd) =>
+                  cmd.type === "runtime-request.respond" &&
+                  cmd.threadId === dashThreadId &&
+                  cmd.requestId === dashLiveRequestId &&
+                  cmd.decision === undefined &&
+                  typeof (cmd.answers as Record<string, unknown> | undefined)?.format === "string",
+              ),
+            );
+            const beforeDelayedItemDispatches = yield* Ref.get(h.dispatchedCommandsRef);
+            assert.isFalse(
+              beforeDelayedItemDispatches.some((cmd) => cmd.requestId === dashDelayedRequestId),
+            );
+            // Now the delayed turn-item arrives with concrete question IDs.
+            yield* Ref.update(h.threadTurnItemsByThreadRef, (map) => {
+              const next = new Map(map);
+              next.set(dashThreadId, [
+                ...(next.get(dashThreadId) ?? []),
+                {
+                  id: TurnItemId.make("item-dash-delayed"),
+                  type: "user_input_request",
+                  requestId: dashDelayedRequestId,
+                  questions: [{ id: "theme", question: "Dark or light?" }],
+                },
+              ]);
+              return next;
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-dash-delayed-item" as never,
+              threadId: dashThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:04:15.000Z"),
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make("item-dash-delayed"),
+                threadId: dashThreadId,
+                type: "user_input_request",
+                requestId: dashDelayedRequestId,
+                questions: [{ id: "theme", question: "Dark or light?" }],
+              } as never,
+            });
+            yield* h.waitForDispatch((cmds) =>
+              cmds.some(
+                (cmd) =>
+                  cmd.type === "runtime-request.respond" &&
+                  cmd.threadId === dashThreadId &&
+                  cmd.requestId === dashDelayedRequestId &&
+                  typeof (cmd.answers as Record<string, unknown> | undefined)?.theme === "string",
+              ),
+            );
+
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-dash-async" as never,
+              threadId: dashThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:04:30.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: dashAsyncRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+              } as never,
+            });
+            yield* h.waitForDispatch((cmds) =>
+              cmds.some(
+                (cmd) =>
+                  cmd.type === "thread.user-input.dismiss" &&
+                  cmd.threadId === dashThreadId &&
+                  cmd.requestId === dashAsyncRequestId,
+              ),
+            );
+
+            // 5. Failed wake attempt is NOT memorized and retries with a fresh commandId so no rejection receipt replays.
+            yield* seedWorkerRequest(retryRequestId, "message");
+            yield* Ref.set(h.failNextSendCountRef, 1);
+            const retryEvent: OrchestrationV2DomainEvent = {
+              id: "evt-q-retry-1" as never,
+              threadId: worker.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:05:00.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: retryRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+              } as never,
+            };
+            yield* Queue.offer(domainEventsQueue, retryEvent);
+            yield* Queue.offer(domainEventsQueue, { ...retryEvent, id: "evt-q-retry-2" as never });
+            yield* h.waitForSends(3);
+            const retryCommandIds = (yield* Ref.get(h.attemptedSendCommandIdsRef)).filter((id) =>
+              id.includes(retryRequestId),
+            );
+            assert.equal(retryCommandIds.length, 2);
+            assert.notEqual(retryCommandIds[0], retryCommandIds[1]);
+
+            // 6. Root, local delegated child (owned by DelegatedTaskQuestionReactor), and user side chat are untouched.
+            for (const [id, threadId, requestId] of [
+              ["evt-q-root", h.rootThreadId, rootRequestId],
+              ["evt-q-delegated", delegatedChildId, delegatedRequestId],
+              ["evt-q-sidechat", sideChatId, sideChatRequestId],
+            ] as const) {
+              yield* Queue.offer(domainEventsQueue, {
+                id: id as never,
+                threadId,
+                occurredAt: DateTime.makeUnsafe("2026-01-03T12:06:00.000Z"),
+                type: "runtime-request.updated",
+                payload: {
+                  id: requestId,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                } as never,
+              });
+            }
+            yield* seedWorkerRequest(sentinelRequestId, "message");
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-q-sentinel" as never,
+              threadId: worker.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:07:00.000Z"),
+              type: "runtime-request.updated",
+              payload: {
+                id: sentinelRequestId,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+              } as never,
+            });
+            yield* h.waitForSends(4);
+
+            const finalSends = yield* Ref.get(h.sendsRef);
+            assert.equal(finalSends.length, 4);
+            assert.include(finalSends[2]!.text, retryRequestId);
+            assert.isFalse(finalSends.some((s) => s.text.includes(rootRequestId)));
+            assert.isFalse(finalSends.some((s) => s.text.includes(delegatedRequestId)));
+            assert.isFalse(finalSends.some((s) => s.text.includes(sideChatRequestId)));
+            assert.isFalse(finalSends.some((s) => s.text.includes(dashLiveRequestId)));
+            assert.isFalse(finalSends.some((s) => s.text.includes(dashAsyncRequestId)));
+          }),
+        );
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "rehydrates all pending user_input runtime requests across managed swarm workers on startup",
+  () =>
+    Effect.gen(function* () {
+      const h = makeRuntimeHarness();
+
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+        const created = yield* runtime.createSwarm({
+          projectId: h.projectId,
+          rootThreadId: h.rootThreadId,
+          title: "Rehydrate Questions Swarm",
+          limits,
+        });
+        const swarmId = created.swarm.id;
+
+        const worker = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Idle Worker With Two Questions",
+          prompt: "Check frontier",
+        });
+
+        // Simulate an idle worker whose shell summary is masked by an approval while two user_input questions are pending.
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((shell) =>
+            shell.id === worker.threadId
+              ? ({
+                  ...shell,
+                  status: "completed",
+                  activityRunStatus: null,
+                  pendingRuntimeRequest: {
+                    id: RuntimeRequestId.make("req-approval-masking"),
+                    kind: "command",
+                    createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+                  },
+                } as unknown as OrchestrationV2ThreadShell)
+              : shell,
+          ),
+        );
+        const q1 = RuntimeRequestId.make("req-rehydrate-1");
+        const q2 = RuntimeRequestId.make("req-rehydrate-2");
+        const qAlreadyWoken = RuntimeRequestId.make("req-rehydrate-already-woken");
+        const qSteered = RuntimeRequestId.make("req-rehydrate-steered");
+        yield* Ref.update(h.threadRunsByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(h.rootThreadId, [
+            {
+              id: RunId.make("run-existing-wake"),
+              status: "completed",
+              userMessageId: `swarm:msg:worker-question:${h.rootThreadId}:${qAlreadyWoken}`,
+            },
+            {
+              id: RunId.make("run-steered-active"),
+              status: "running",
+              userMessageId: "message-original-turn-start",
+            },
+          ]);
+          return next;
+        });
+        yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(h.rootThreadId, [
+            {
+              id: `swarm:msg:worker-question:${h.rootThreadId}:${qSteered}`,
+              runId: RunId.make("run-steered-active"),
+              role: "user",
+              text: "[Swarm Worker Question] steered into active run",
+            },
+          ]);
+          return next;
+        });
+        yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(worker.threadId, [
+            {
+              id: RuntimeRequestId.make("req-approval-masking"),
+              kind: "command",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: "sess-1" },
+            },
+            {
+              id: qAlreadyWoken,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+            },
+            {
+              id: qSteered,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: "sess-1" },
+            },
+            {
+              id: q1,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+            },
+            {
+              id: q2,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: "sess-1" },
+            },
+          ]);
+          return next;
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* h.waitForSends(2);
+            const sends = yield* Ref.get(h.sendsRef);
+            assert.equal(sends.length, 2);
+            assert.isTrue(sends.some((s) => s.text.includes(q1)));
+            assert.isTrue(sends.some((s) => s.text.includes(q2)));
+            assert.isFalse(sends.some((s) => s.text.includes(qAlreadyWoken)));
+            assert.isFalse(sends.some((s) => s.text.includes(qSteered)));
+          }),
+        );
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect("does not send a worker question wake when state reads fail", () =>
+  Effect.gen(function* () {
+    const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+    const h = makeRuntimeHarness({ domainEventsQueue });
+
+    return yield* Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+      const created = yield* runtime.createSwarm({
+        projectId: h.projectId,
+        rootThreadId: h.rootThreadId,
+        title: "Read Failure Guard Swarm",
+        limits,
+      });
+      const worker = yield* runtime.spawnSwarmChat({
+        swarmId: created.swarm.id,
+        title: "Worker",
+        prompt: "Work",
+      });
+
+      const failedReadReq = RuntimeRequestId.make("req-read-fail");
+      const okReq = RuntimeRequestId.make("req-read-ok");
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+          yield* Effect.yieldNow;
+          yield* Ref.set(h.failThreadRecordReadsRef, new Set([h.rootThreadId]));
+          yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
+            const next = new Map(map);
+            next.set(worker.threadId, [
+              {
+                id: failedReadReq,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+              },
+            ]);
+            return next;
+          });
+          yield* Queue.offer(domainEventsQueue, {
+            id: "evt-read-fail" as never,
+            threadId: worker.threadId,
+            occurredAt: DateTime.makeUnsafe("2026-01-03T12:01:00.000Z"),
+            type: "runtime-request.updated",
+            payload: {
+              id: failedReadReq,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+            } as never,
+          });
+          // Let the listener consume and reject the failed-read event before restoring reads.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* Ref.set(h.failThreadRecordReadsRef, new Set());
+          yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
+            const next = new Map(map);
+            next.set(worker.threadId, [
+              ...(next.get(worker.threadId) ?? []),
+              {
+                id: okReq,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+              },
+            ]);
+            return next;
+          });
+          yield* Queue.offer(domainEventsQueue, {
+            id: "evt-read-ok" as never,
+            threadId: worker.threadId,
+            occurredAt: DateTime.makeUnsafe("2026-01-03T12:02:00.000Z"),
+            type: "runtime-request.updated",
+            payload: {
+              id: okReq,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+            } as never,
+          });
+          yield* h.waitForSends(1);
+          const sends = yield* Ref.get(h.sendsRef);
+          assert.equal(sends.length, 1);
+          assert.include(sends[0]!.text, okReq);
+          assert.isFalse(sends.some((s) => s.text.includes(failedReadReq)));
+        }),
+      );
+    }).pipe(Effect.provide(h.layer));
+  }),
 );

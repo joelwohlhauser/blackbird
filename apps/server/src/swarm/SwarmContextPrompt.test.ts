@@ -297,6 +297,8 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "resets in Xh");
   assert.include(rootPrompt, "gardener/librarian");
   assert.include(rootPrompt, "3-line map");
+  assert.include(rootPrompt, "[Swarm Worker Question]");
+  assert.include(rootPrompt, 'pending_request(action="respond"');
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),
@@ -305,6 +307,7 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(workerPrompt, "[Swarm Wrap-Up]");
   assert.include(workerPrompt, "ruled-out dead ends in workspace `notes/`");
   assert.include(workerPrompt, "unverified hypotheses from verified claims");
+  assert.include(workerPrompt, "NEVER call interactive user-question tools");
 
   const dashboardPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-dash-1"),
@@ -313,5 +316,6 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   });
   assert.include(dashboardPrompt, "Swarm Dashboard Reporter");
   assert.include(dashboardPrompt, "NEVER edit files");
+  assert.include(dashboardPrompt, "ask user questions");
   assert.include(dashboardPrompt, "<!doctype html><html>...</html>");
 });

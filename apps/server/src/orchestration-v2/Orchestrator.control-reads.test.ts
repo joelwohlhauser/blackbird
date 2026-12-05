@@ -20,6 +20,7 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  swarmTagForId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -1926,6 +1927,157 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       childThreadId: task.childThreadId!,
     });
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
+it.effect(
+  "tells a swarm worker parent to escalate via the swarm board instead of asking the user",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const parentThreadId = ThreadId.make("thread:swarm-worker-parent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-swarm-worker-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:swarm-question"),
+        title: "Swarm Worker",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        tags: [swarmTagForId("swarm-1")],
+        createdBy: "system",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-swarm-worker-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:swarm-worker-parent"),
+        text: "Delegate a check",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-swarm-question-task"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Check the fixture",
+        completionWake: "settled_only",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const task = (yield* projections.getThreadProjection(parentThreadId)).subagents[0]!;
+      const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"]))
+        .runs[0]!;
+      const now = yield* DateTime.now;
+      const event: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:swarm-worker-child-question"),
+        type: "runtime-request.updated",
+        threadId: task.childThreadId!,
+        runId: childRun.id,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:swarm-worker-child-question"),
+          nodeId: childRun.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      };
+      yield* eventSink.write({ events: [event] });
+      yield* reactor.handle(event);
+      const wake = (yield* projections.getThreadRecords(parentThreadId, [
+        "messages",
+      ])).messages.find((message) => message.notification !== undefined)!;
+      assert.include(wake.text, "swarm orchestrator via the swarm board");
+      assert.include(wake.text, "instead of asking the user");
+      assert.notInclude(wake.text, "otherwise ask the user");
+
+      // A user fork of a swarm thread inherits swarm tags but still gets user-facing guidance.
+      const forkThreadId = ThreadId.make("thread:swarm-user-fork");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork-swarm-worker-parent"),
+        sourceThreadId: parentThreadId,
+        targetThreadId: forkThreadId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        title: "User Fork",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-swarm-user-fork"),
+        threadId: forkThreadId,
+        messageId: MessageId.make("message:swarm-user-fork"),
+        text: "Delegate from fork",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const forkRun = (yield* projections.getThreadProjection(forkThreadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-from-fork"),
+        parentThreadId: forkThreadId,
+        parentRunId: forkRun.id,
+        parentNodeId: forkRun.rootNodeId!,
+        task: "Check from fork",
+        completionWake: "settled_only",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const forkTask = (yield* projections.getThreadProjection(forkThreadId)).subagents[0]!;
+      const forkChildRun = (yield* projections.getThreadRecords(forkTask.childThreadId!, ["runs"]))
+        .runs[0]!;
+      const forkEvent: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:fork-child-question"),
+        type: "runtime-request.updated",
+        threadId: forkTask.childThreadId!,
+        runId: forkChildRun.id,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:fork-child-question"),
+          nodeId: forkChildRun.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      };
+      yield* eventSink.write({ events: [forkEvent] });
+      yield* reactor.handle(forkEvent);
+      const forkWake = (yield* projections.getThreadRecords(forkThreadId, [
+        "messages",
+      ])).messages.find((message) => message.notification !== undefined)!;
+      assert.include(forkWake.text, "otherwise ask the user");
+      assert.notInclude(forkWake.text, "swarm board");
+    }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
 it.effect.each([false, true])(

@@ -9,9 +9,11 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  extractSwarmIdFromTags,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
   OrchestrationV2ThreadShell,
+  SWARM_ROOT_TAG,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
@@ -175,6 +177,16 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
   }
   return kind === "user_input" ? "user_input" : "approval";
 }
+
+const isSwarmThread = (thread: Pick<OrchestrationV2ThreadShell, "lineage" | "tags">): boolean => {
+  if (thread.lineage.relationshipToParent === "fork" || thread.lineage.sideChat === true) {
+    return false;
+  }
+  return (
+    thread.tags?.includes(SWARM_ROOT_TAG) === true ||
+    extractSwarmIdFromTags(thread.tags ?? []) !== null
+  );
+};
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
@@ -611,8 +623,13 @@ export function createEnvironmentThreadShellAtoms(input: {
         if (siblings) siblings.push({ environmentId, thread });
         else children.set(threadKey(parent), [{ environmentId, thread }]);
       };
+      const viewedEnvironmentId = parseThreadKey(key).environmentId;
+      let viewedIsSwarm = false;
       for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
         for (const thread of get(environmentThreadsAtom(environmentId))) {
+          if (!viewedIsSwarm && threadKey({ environmentId, threadId: thread.id }) === key) {
+            viewedIsSwarm = isSwarmThread(thread);
+          }
           const parent = thread.lineage.parentThreadId;
           if (
             parent !== null &&
@@ -633,7 +650,18 @@ export function createEnvironmentThreadShellAtoms(input: {
           if (seen.has(childKey)) continue;
           seen.add(childKey);
           pending.push(childKey);
-          if (asksParent(thread)) {
+          // Local swarm orchestrators and workers answer local child questions directly;
+          // remote linked-environment children, side chats, approvals, and user-only cards
+          // (secrets, links) still surface to the user.
+          const isLocalChild =
+            environmentId === viewedEnvironmentId && thread.delegatedFrom === undefined;
+          const suppressedSwarmQuestion =
+            isLocalChild &&
+            viewedIsSwarm &&
+            thread.lineage.sideChat !== true &&
+            thread.pendingRuntimeRequest?.kind === "user_input" &&
+            thread.pendingRuntimeRequest.userOnly !== true;
+          if (!suppressedSwarmQuestion && asksParent(thread)) {
             next.push(
               scopedThread(
                 environmentId,

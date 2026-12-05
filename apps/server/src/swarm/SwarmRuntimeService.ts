@@ -23,6 +23,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type RuntimeRequestId,
   SWARM_COORDINATOR_TAG,
   SWARM_DASHBOARD_TAG,
   SWARM_MAX_SPAWN_DEPTH,
@@ -58,6 +59,7 @@ import {
   truncateSwarmBrief,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -341,6 +343,8 @@ const make = Effect.gen(function* () {
   );
   const lastChannelWakeAtRef = yield* Ref.make(new Map<string, number>());
   const reportedRootEditIdsRef = yield* Ref.make(new Map<SwarmId, Set<string>>());
+  const wokenQuestionKeysRef = yield* Ref.make(new Set<string>());
+  const questionRequestLocks = yield* KeyedLock.makeRunner<string>();
   const dashboardLastTriggerMsRef = yield* Ref.make(new Map<SwarmId, number>());
   const dashboardInFlightRef = yield* Ref.make(new Set<SwarmId>());
   const dashboardPendingRef = yield* Ref.make(new Set<SwarmId>());
@@ -466,13 +470,17 @@ const make = Effect.gen(function* () {
     fallbackProjectId: SwarmRecord["projectId"],
     threadId: ThreadId,
     text: string,
-    options?: { readonly freshContext?: boolean | undefined },
-  ) {
+    options?: {
+      readonly freshContext?: boolean | undefined;
+      readonly commandId?: CommandId | undefined;
+      readonly messageId?: MessageId | undefined;
+    },
+  ): Effect.fn.Return<boolean> {
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const projectId = shell?.projectId ?? fallbackProjectId;
-    const commandId = CommandId.make(`swarm:wake:${yield* random.uuidV4()}`);
-    const messageId = MessageId.make(`swarm:msg:${yield* random.uuidV4()}`);
-    yield* threads
+    const commandId = options?.commandId ?? CommandId.make(`swarm:wake:${yield* random.uuidV4()}`);
+    const messageId = options?.messageId ?? MessageId.make(`swarm:msg:${yield* random.uuidV4()}`);
+    return yield* threads
       .sendToThread({
         projectId,
         commandId,
@@ -485,7 +493,256 @@ const make = Effect.gen(function* () {
         createdBy: "system",
         creationSource: "server",
       })
-      .pipe(Effect.ignore);
+      .pipe(
+        Effect.as(true),
+        Effect.catchCause(() => Effect.succeed(false)),
+      );
+  });
+
+  const isManagedSwarmChild = (
+    swarm: SwarmRecord,
+    shell: OrchestrationV2ThreadShell | null,
+  ): shell is OrchestrationV2ThreadShell => {
+    if (shell === null || shell.deletedAt !== null || shell.id === swarm.rootThreadId) {
+      return false;
+    }
+    if (shell.tags?.includes(SWARM_ROOT_TAG)) return false;
+    if (extractSwarmIdFromTags(shell.tags ?? []) !== swarm.id) return false;
+    // Forks and user side chats inherit tags from the source thread, and local
+    // delegate_task children carry forkedFrom (handled by DelegatedTaskQuestionReactor).
+    if (shell.lineage.relationshipToParent !== "subagent" || shell.lineage.sideChat === true) {
+      return false;
+    }
+    if (shell.forkedFrom !== null && shell.forkedFrom !== undefined) {
+      return false;
+    }
+    return true;
+  };
+
+  const resolveDashboardQuestion = Effect.fn("SwarmRuntimeService.resolveDashboardQuestion")(
+    function* (threadId: ThreadId, requestId: RuntimeRequestId, isNonBlocking: boolean) {
+      yield* questionRequestLocks.run(
+        `dashboard:${threadId}:${requestId}`,
+        Effect.gen(function* () {
+          if (isNonBlocking) {
+            yield* threads
+              .dispatch({
+                type: "thread.user-input.dismiss",
+                commandId: CommandId.make(
+                  `swarm:dashboard-question-dismiss:${threadId}:${requestId}:${yield* random.uuidV4()}`,
+                ),
+                threadId,
+                requestId,
+              })
+              .pipe(Effect.ignore);
+            return;
+          }
+          const records = yield* threads
+            .getThreadRecords(threadId, ["runtimeRequests", "turnItems"], {
+              turnItemTypes: ["user_input_request"],
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          const liveRequest = (records?.runtimeRequests ?? []).find((req) => req.id === requestId);
+          if (liveRequest !== undefined && liveRequest.status !== "pending") return;
+          const questionItem = (records?.turnItems ?? []).find(
+            (item) => item.type === "user_input_request" && item.requestId === requestId,
+          );
+          // Providers like Muse and Pi publish runtime-request.updated before turn-item.updated;
+          // wait until the question item with concrete IDs is present instead of sending {}.
+          if (questionItem?.type !== "user_input_request" || questionItem.questions.length === 0) {
+            return;
+          }
+          const answers = Object.fromEntries(
+            questionItem.questions.map((question) => [
+              question.id,
+              "Do not ask user questions. Proceed autonomously and output only the HTML dashboard.",
+            ]),
+          );
+          yield* threads
+            .dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(
+                `swarm:dashboard-question-answer:${threadId}:${requestId}:${yield* random.uuidV4()}`,
+              ),
+              threadId,
+              requestId,
+              answers,
+            })
+            .pipe(Effect.ignore);
+        }),
+      );
+    },
+  );
+
+  const workerQuestionWakeKey = (rootThreadId: ThreadId, requestId: RuntimeRequestId) =>
+    `${rootThreadId}:${requestId}`;
+
+  const workerQuestionWakeMessageId = (rootThreadId: ThreadId, requestId: RuntimeRequestId) =>
+    MessageId.make(`swarm:msg:worker-question:${workerQuestionWakeKey(rootThreadId, requestId)}`);
+
+  const markWokenQuestionKey = (wakeKey: string) =>
+    Ref.update(wokenQuestionKeysRef, (current) => {
+      if (current.has(wakeKey)) return current;
+      const next = new Set(current);
+      next.add(wakeKey);
+      if (next.size > 500) {
+        const oldest = next.values().next().value;
+        if (oldest !== undefined) next.delete(oldest);
+      }
+      return next;
+    });
+
+  const clearWokenQuestionKey = (wakeKey: string) =>
+    Ref.update(wokenQuestionKeysRef, (current) => {
+      if (!current.has(wakeKey)) return current;
+      const next = new Set(current);
+      next.delete(wakeKey);
+      return next;
+    });
+
+  const cancelQueuedWorkerQuestionWake = Effect.fn(
+    "SwarmRuntimeService.cancelQueuedWorkerQuestionWake",
+  )(function* (rootThreadId: ThreadId, requestId: RuntimeRequestId) {
+    const wakeKey = workerQuestionWakeKey(rootThreadId, requestId);
+    yield* questionRequestLocks.run(
+      wakeKey,
+      Effect.gen(function* () {
+        yield* clearWokenQuestionKey(wakeKey);
+        const records = yield* threads
+          .getThreadRecords(rootThreadId, ["runs"])
+          .pipe(Effect.orElseSucceed(() => null));
+        const runs = records?.runs ?? [];
+        if (runs.length === 0) return;
+        const messageId = workerQuestionWakeMessageId(rootThreadId, requestId);
+        const queued = runs.find(
+          (run) => run.status === "queued" && run.userMessageId === messageId,
+        );
+        if (queued === undefined) return;
+        yield* threads
+          .dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(
+              `swarm:worker-question-cancel:${wakeKey}:${yield* random.uuidV4()}`,
+            ),
+            threadId: rootThreadId,
+            runId: queued.id,
+          })
+          .pipe(Effect.ignore);
+      }),
+    );
+  });
+
+  const wakeOrchestratorForWorkerQuestion = Effect.fn(
+    "SwarmRuntimeService.wakeOrchestratorForWorkerQuestion",
+  )(function* (input: {
+    readonly swarm: SwarmRecord;
+    readonly workerThreadId: ThreadId;
+    readonly workerShell: OrchestrationV2ThreadShell | null;
+    readonly requestId: RuntimeRequestId;
+    readonly isNonBlocking: boolean;
+  }) {
+    const { swarm, workerThreadId, workerShell, requestId, isNonBlocking } = input;
+    if (swarm.status !== "running" && swarm.status !== "draining") return;
+    const wakeKey = workerQuestionWakeKey(swarm.rootThreadId, requestId);
+    yield* questionRequestLocks.run(
+      wakeKey,
+      Effect.gen(function* () {
+        if ((yield* Ref.get(wokenQuestionKeysRef)).has(wakeKey)) return;
+
+        const [workerRecords, rootRecords] = yield* Effect.all([
+          threads
+            .getThreadRecords(workerThreadId, ["runtimeRequests", "turnItems"], {
+              turnItemTypes: ["user_input_request"],
+            })
+            .pipe(Effect.orElseSucceed(() => null)),
+          threads
+            .getThreadRecords(swarm.rootThreadId, ["runs", "messages"], {
+              messageRoles: ["user"],
+            })
+            .pipe(Effect.orElseSucceed(() => null)),
+        ]);
+        // Require confirmed reads of both the worker request and root delivery history
+        // so a transient read failure never sends a stale or duplicate wake.
+        if (workerRecords === null || rootRecords === null) return;
+
+        const currentRequest = (workerRecords.runtimeRequests ?? []).find(
+          (req) => req.id === requestId,
+        );
+        if (currentRequest?.kind !== "user_input" || currentRequest.status !== "pending") {
+          return;
+        }
+
+        const wakeMessageId = workerQuestionWakeMessageId(swarm.rootThreadId, requestId);
+        const rootRuns = rootRecords.runs ?? [];
+        const runStatusById = new Map(rootRuns.map((run) => [run.id, run.status] as const));
+        const alreadyDeliveredByRun = rootRuns.some(
+          (run) => run.userMessageId === wakeMessageId && run.status !== "cancelled",
+        );
+        const alreadyDeliveredByMessage = (rootRecords.messages ?? []).some(
+          (message) =>
+            message.id === wakeMessageId &&
+            (message.runId === null || runStatusById.get(message.runId) !== "cancelled"),
+        );
+        if (alreadyDeliveredByRun || alreadyDeliveredByMessage) {
+          yield* markWokenQuestionKey(wakeKey);
+          return;
+        }
+
+        const turnItems = workerRecords?.turnItems ?? [];
+        const questionItem = turnItems.find(
+          (item) => item.type === "user_input_request" && item.requestId === requestId,
+        );
+        const questionLines =
+          questionItem?.type === "user_input_request"
+            ? questionItem.questions.map((question) => {
+                const optionLabels =
+                  question.options && question.options.length > 0
+                    ? ` [options: ${question.options.map((opt) => opt.label).join(" | ")}]`
+                    : "";
+                return `- ${question.id}: ${question.question}${optionLabels}`;
+              })
+            : [];
+        const questionPreview =
+          questionLines.length > 0
+            ? truncatePreviewText(
+                questionLines.join("\n"),
+                800,
+                'truncated; call pending_request(action="read", ...) for full details',
+              )
+            : null;
+
+        const workerKey = extractSwarmWorkerKeyFromTags(workerShell?.tags);
+        const title = workerShell?.title?.trim() || workerThreadId;
+        const workerLabel = workerKey ? `${workerKey} ("${title}")` : `"${title}"`;
+        const situation = isNonBlocking
+          ? "asked a non-blocking question while working"
+          : "is blocked on a question and cannot continue until it is answered";
+        const actionInstruction = isNonBlocking
+          ? `Answer it directly with pending_request(action="respond", threadId="${workerThreadId}", requestId="${requestId}", answers=...) (call pending_request(action="read", ...) first if you need full options), or cancel it if obsolete with pending_request(action="dismiss", threadId="${workerThreadId}", requestId="${requestId}").`
+          : `Answer it directly with pending_request(action="respond", threadId="${workerThreadId}", requestId="${requestId}", answers=...) (call pending_request(action="read", ...) first if you need full options).`;
+
+        const lines = [
+          `[Swarm Worker Question] ${workerLabel} (threadId="${workerThreadId}") ${situation} (requestId="${requestId}").`,
+          ...(questionPreview ? [`Questions:\n${questionPreview}`] : []),
+          `${actionInstruction} Decide from the swarm brief, workspace notes, and board context without forwarding routine questions to the user, and remind the worker to coordinate via the swarm board instead of user-question tools.`,
+        ];
+
+        // Use a fresh commandId per attempt so a transient dispatch rejection receipt is never
+        // replayed on retry; idempotency across restarts is enforced via wakeMessageId above.
+        const delivered = yield* sendAutoWake(
+          swarm.projectId,
+          swarm.rootThreadId,
+          lines.join("\n\n"),
+          {
+            commandId: CommandId.make(`swarm:worker-question:${wakeKey}:${yield* random.uuidV4()}`),
+            messageId: wakeMessageId,
+          },
+        );
+        if (delivered) {
+          yield* markWokenQuestionKey(wakeKey);
+        }
+      }),
+    );
   });
 
   const wakePromotedLockWaiters = Effect.fn("SwarmRuntimeService.wakePromotedLockWaiters")(
@@ -2180,9 +2437,36 @@ const make = Effect.gen(function* () {
       for (const swarm of allSwarms) {
         yield* ensureSwarmRunningTag(swarm.rootThreadId, swarm.status === "running");
         if (swarm.status !== "completed" && swarm.status !== "stopped") {
-          const shells = yield* listSwarmShells(swarm);
+          const shells = yield* listSwarmShells(swarm, { includeDashboard: true });
           for (const shell of shells) {
-            yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
+            if (!hasSwarmDashboardTag(shell.tags)) {
+              yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
+            }
+            if (
+              (swarm.status === "running" || swarm.status === "draining") &&
+              isManagedSwarmChild(swarm, shell)
+            ) {
+              const records = yield* threads
+                .getThreadRecords(shell.id, ["runtimeRequests"])
+                .pipe(Effect.orElseSucceed(() => null));
+              const pendingQuestions = (records?.runtimeRequests ?? []).filter(
+                (request) => request.kind === "user_input" && request.status === "pending",
+              );
+              for (const request of pendingQuestions) {
+                const isNonBlocking = request.responseCapability.type === "message";
+                if (hasSwarmDashboardTag(shell.tags)) {
+                  yield* resolveDashboardQuestion(shell.id, request.id, isNonBlocking);
+                } else {
+                  yield* wakeOrchestratorForWorkerQuestion({
+                    swarm,
+                    workerThreadId: shell.id,
+                    workerShell: shell,
+                    requestId: request.id,
+                    isNonBlocking,
+                  });
+                }
+              }
+            }
           }
         }
       }
@@ -2433,6 +2717,44 @@ const make = Effect.gen(function* () {
   const handleDomainEvent = Effect.fn("SwarmRuntimeService.handleDomainEvent")(function* (
     event: OrchestrationV2DomainEvent,
   ) {
+    if (event.type === "runtime-request.updated") {
+      if (event.payload.kind !== "user_input") return;
+      const threadId = event.threadId;
+      const request = event.payload;
+      const threadShell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      const swarmOpt = yield* resolveSwarmForThread(threadId, threadShell);
+      if (swarmOpt._tag !== "Some") return;
+      const swarm = swarmOpt.value;
+      if (!isManagedSwarmChild(swarm, threadShell)) return;
+
+      if (hasSwarmDashboardTag(threadShell.tags)) {
+        if (request.status === "pending") {
+          yield* resolveDashboardQuestion(
+            threadId,
+            request.id,
+            request.responseCapability.type === "message",
+          );
+        }
+        return;
+      }
+
+      if (request.status !== "pending") {
+        yield* cancelQueuedWorkerQuestionWake(swarm.rootThreadId, request.id);
+        return;
+      }
+
+      yield* wakeOrchestratorForWorkerQuestion({
+        swarm,
+        workerThreadId: threadId,
+        workerShell: threadShell,
+        requestId: request.id,
+        isNonBlocking: request.responseCapability.type === "message",
+      });
+      return;
+    }
+
     if (event.type === "thread.metadata-updated") {
       const swarmId = extractSwarmIdFromTags(event.payload.tags ?? []);
       if (!swarmId) return;
@@ -2448,6 +2770,33 @@ const make = Effect.gen(function* () {
     }
 
     if (event.type === "turn-item.updated") {
+      if (event.payload.type === "user_input_request") {
+        const threadId = event.threadId;
+        const threadShell = yield* threads
+          .getThreadShell(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (hasSwarmDashboardTag(threadShell?.tags)) {
+          const swarmOpt = yield* resolveSwarmForThread(threadId, threadShell);
+          if (swarmOpt._tag === "Some" && isManagedSwarmChild(swarmOpt.value, threadShell)) {
+            const records = yield* threads
+              .getThreadRecords(threadId, ["runtimeRequests"])
+              .pipe(Effect.orElseSucceed(() => null));
+            const requestId = event.payload.requestId;
+            const pendingReq = (records?.runtimeRequests ?? []).find(
+              (req) =>
+                req.id === requestId && req.kind === "user_input" && req.status === "pending",
+            );
+            if (pendingReq !== undefined) {
+              yield* resolveDashboardQuestion(
+                threadId,
+                pendingReq.id,
+                pendingReq.responseCapability.type === "message",
+              );
+            }
+          }
+        }
+        return;
+      }
       if (event.payload.type !== "file_change" || event.payload.status !== "completed") {
         return;
       }
@@ -2776,25 +3125,6 @@ const make = Effect.gen(function* () {
       yield* Effect.acquireRelease(Ref.set(autoDashboardActiveRef, true), () =>
         Ref.set(autoDashboardActiveRef, false),
       );
-      yield* forkParked(
-        rehydrateActiveSwarms().pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to rehydrate active swarms", { cause }),
-          ),
-        ),
-      );
-      yield* forkParked(
-        Effect.schedule(
-          runHeartbeatTick().pipe(Effect.ignore),
-          Schedule.spaced(HEARTBEAT_CHECK_INTERVAL),
-        ),
-      );
-      yield* forkParked(
-        Effect.schedule(
-          runLeaseRenewalTick().pipe(Effect.ignore),
-          Schedule.spaced(LEASE_RENEWAL_INTERVAL),
-        ),
-      );
       const domainEvents = yield* Effect.try({
         try: () => {
           const candidate = threads.streamDomainEvents;
@@ -2819,6 +3149,26 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+      yield* forkParked(
+        Effect.yieldNow.pipe(
+          Effect.andThen(rehydrateActiveSwarms()),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to rehydrate active swarms", { cause }),
+          ),
+        ),
+      );
+      yield* forkParked(
+        Effect.schedule(
+          runHeartbeatTick().pipe(Effect.ignore),
+          Schedule.spaced(HEARTBEAT_CHECK_INTERVAL),
+        ),
+      );
+      yield* forkParked(
+        Effect.schedule(
+          runLeaseRenewalTick().pipe(Effect.ignore),
+          Schedule.spaced(LEASE_RENEWAL_INTERVAL),
+        ),
+      );
     }),
   });
 });

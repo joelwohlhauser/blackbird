@@ -1,10 +1,13 @@
 import {
   CommandId,
+  extractSwarmIdFromTags,
   MessageId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type RuntimeRequestId,
+  SWARM_ROOT_TAG,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -35,20 +38,35 @@ const make = Effect.gen(function* () {
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
+    parentThread: Pick<OrchestrationV2AppThread, "tags" | "lineage">,
   ) {
     if (task.childThreadId === null) return;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const situation =
-      request.responseCapability.type === "message"
-        ? `Delegated task ${task.id} asked a question and is still working.`
-        : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
+    const isNonBlocking = request.responseCapability.type === "message";
+    const situation = isNonBlocking
+      ? `Delegated task ${task.id} asked a question and is still working.`
+      : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
+    const isSwarmParent =
+      parentThread.lineage.relationshipToParent !== "fork" &&
+      parentThread.lineage.sideChat !== true &&
+      extractSwarmIdFromTags(parentThread.tags ?? []) !== null;
+    const isSwarmRootParent =
+      isSwarmParent &&
+      parentThread.tags?.includes(SWARM_ROOT_TAG) === true &&
+      parentThread.lineage.parentThreadId === null;
+    const dismissNote = isNonBlocking ? " (or action dismiss if obsolete)" : "";
+    const guidance = isSwarmParent
+      ? isSwarmRootParent
+        ? `Answer it with action respond from the swarm brief, workspace, or task context${dismissNote}; only ask the user if a genuine human decision is required.`
+        : `Answer it with action respond when the answer follows from your assignment or workspace${dismissNote}; otherwise coordinate with the swarm orchestrator via the swarm board (#general or marking your task blocked) instead of asking the user.`
+      : "Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it.";
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),
       threadId: task.threadId,
       messageId: MessageId.make(`message:delegated-task-question:${key}`),
-      text: `${situation} Read it with pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+      text: `${situation} Read it with pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. ${guidance} If it is no longer pending, it was answered or dismissed.`,
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",
@@ -121,7 +139,7 @@ const make = Effect.gen(function* () {
             ) {
               continue;
             }
-            yield* wakeParent(task, request).pipe(
+            yield* wakeParent(task, request, parent.thread).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("catching up a delegated task question failed", {
                   taskId: task.id,
@@ -215,7 +233,7 @@ const make = Effect.gen(function* () {
       ) {
         return;
       }
-      yield* wakeParent(task, request);
+      yield* wakeParent(task, request, parent.thread);
     },
     (effect, event) =>
       effect.pipe(

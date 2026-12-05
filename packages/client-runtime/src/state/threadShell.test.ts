@@ -3,6 +3,8 @@ import {
   ProjectId,
   RunId,
   RuntimeRequestId,
+  SWARM_ROOT_TAG,
+  swarmTagForId,
   ThreadId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
@@ -557,6 +559,139 @@ describe("v2 thread shell lists", () => {
     disposeInputs();
     disposeParent();
     disposeNavigation();
+    registry.dispose();
+  });
+
+  it("hides local non-userOnly child questions on swarm threads while keeping remote tasks, side chats, approvals, and user-only cards", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const swarmTag = swarmTagForId("swarm-1");
+    const root = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-root"),
+      tags: [SWARM_ROOT_TAG, swarmTag],
+    };
+    const worker = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-worker-1"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      tags: [swarmTag],
+      lineage: {
+        parentThreadId: root.id,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: root.id,
+      },
+    };
+    const delegatedChild = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-delegated-1"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        parentThreadId: root.id,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: root.id,
+      },
+    };
+    const sideChat = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-side-chat"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      tags: [SWARM_ROOT_TAG, swarmTag],
+      lineage: {
+        parentThreadId: root.id,
+        relationshipToParent: "fork" as const,
+        rootThreadId: root.id,
+        sideChat: true as const,
+      },
+    };
+    const userFork = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-user-fork"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      tags: [SWARM_ROOT_TAG, swarmTag],
+      lineage: {
+        parentThreadId: root.id,
+        relationshipToParent: "fork" as const,
+        rootThreadId: root.id,
+      },
+    };
+    const forkDelegatedChild = {
+      ...v2ThreadShell,
+      id: ThreadId.make("fork-delegated-child"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      tags: [SWARM_ROOT_TAG, swarmTag],
+      lineage: {
+        parentThreadId: userFork.id,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: root.id,
+      },
+    };
+    const remoteTask = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-remote-task"),
+      creationSource: "mcp" as const,
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      delegatedFrom: { environmentId, threadId: root.id, title: root.title },
+    };
+    const question = {
+      id: RuntimeRequestId.make("worker-question"),
+      kind: "user_input" as const,
+      createdAt: v2Now,
+    };
+    const approval = {
+      id: RuntimeRequestId.make("worker-approval"),
+      kind: "command" as const,
+      createdAt: v2Now,
+    };
+    const inputs = threads.childThreadInputsAtom({ environmentId, threadId: root.id });
+    const forkInputs = threads.childThreadInputsAtom({ environmentId, threadId: userFork.id });
+    const disposeInputs = registry.mount(inputs);
+    const disposeForkInputs = registry.mount(forkInputs);
+
+    // Regular questions from local swarm workers and local delegated children are hidden from the user.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        root,
+        { ...worker, pendingRuntimeRequest: question },
+        { ...delegatedChild, pendingRuntimeRequest: question },
+        userFork,
+        { ...forkDelegatedChild, pendingRuntimeRequest: question },
+      ],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [] });
+    expect(registry.get(inputs)).toEqual([]);
+    // Viewing a user fork still surfaces its delegated child's question even though both inherited swarm tags.
+    expect(registry.get(forkInputs).map((thread) => thread.id)).toEqual([forkDelegatedChild.id]);
+
+    // Remote delegated tasks, side chats, approvals, and user-only cards still surface to the user.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        root,
+        { ...worker, pendingRuntimeRequest: approval },
+        { ...delegatedChild, pendingRuntimeRequest: { ...question, userOnly: true } },
+        { ...sideChat, pendingRuntimeRequest: question },
+      ],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...remoteTask, pendingRuntimeRequest: question }],
+    });
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([
+      worker.id,
+      delegatedChild.id,
+      sideChat.id,
+      remoteTask.id,
+    ]);
+
+    disposeForkInputs();
+    disposeInputs();
     registry.dispose();
   });
 

@@ -263,7 +263,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   t3_pending_request: McpToolAccess.either(
-    (input) => input.action !== "respond",
+    (input) => input.action !== "respond" && input.action !== "dismiss",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
@@ -282,11 +282,29 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
-        const answers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { threads, projection, request } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
+        if (input.action === "dismiss") {
+          if (request.responseCapability.type !== "message") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                'This question blocks the thread and needs an answer via action "respond", or stop the turn.',
+            });
+          }
+          const result = yield* threads
+            .dispatch({
+              type: "thread.user-input.dismiss",
+              threadId: projection.thread.id,
+              commandId: yield* newCommandId(),
+              requestId,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: result.sequence };
+        }
+        const answers = yield* required(input.answers, "answers");
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
