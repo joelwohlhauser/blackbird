@@ -70,6 +70,7 @@ export function buildSwarmAgentContext(
       `Swarm: "${data.swarm.title}" (swarmId="${data.swarm.id}", status="${data.swarm.status}")`,
       "Role: Swarm Dashboard Reporter (hidden read-only thread).",
       "- Strict read-only: NEVER edit files, create worktrees, call swarm/board write tools, or ask user questions / call interactive question tools.",
+      "- Scope: Keep the dashboard a quick high-level overview with no duplicate title/header, no deep technical details or component histories, and no stats already shown in the Swarm UI (task counts, agent counts, CPU/RAM, quota).",
       "- Output: Return ONLY one complete, self-contained dark-theme HTML document (`<!doctype html><html>...</html>`) wrapped in a ```html fenced block with zero external network requests.",
       "</blackbird_swarm_context>",
     ].join("\n");

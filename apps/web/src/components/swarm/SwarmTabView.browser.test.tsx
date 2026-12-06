@@ -11,8 +11,10 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import { SwarmTabViewContent } from "./SwarmTabView";
+
+const TEST_NOW = new Date("2026-11-29T18:05:00.000Z");
 
 function makeFixtureSnapshot(): SwarmSnapshot {
   const swarmId = SwarmId.make("swarm-test-1");
@@ -20,6 +22,7 @@ function makeFixtureSnapshot(): SwarmSnapshot {
   const childThreadId = ThreadId.make("child-thread-1");
   const t1 = IsoDateTime.make("2026-11-29T18:00:00.000Z");
   const t2 = IsoDateTime.make("2026-11-29T18:05:00.000Z");
+  const resetFuture = IsoDateTime.make("2026-12-01T23:30:00.000Z");
   return {
     swarm: {
       id: swarmId,
@@ -122,7 +125,7 @@ function makeFixtureSnapshot(): SwarmSnapshot {
         softLimitPercent: 65,
         hardLimitPercent: 75,
         weeklyUsedPercent: 31.4,
-        weeklyResetsAt: IsoDateTime.make("2026-12-06T00:00:00.000Z"),
+        weeklyResetsAt: resetFuture,
         weeklyBurnRatePerHour: 2.1,
         sessionUsedPercent: 42,
         sessionResetsAt: IsoDateTime.make("2026-11-29T23:00:00.000Z"),
@@ -172,6 +175,8 @@ function makeFixtureSnapshot(): SwarmSnapshot {
 }
 
 it("renders rail sections in strict order, charts Quota & Compute, and wires board/channel/chat actions", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(TEST_NOW);
   const snapshot = makeFixtureSnapshot();
   const onControl = vi.fn(async () => {});
   const onUpdateLimits = vi.fn();
@@ -218,12 +223,13 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS, with Dashboard above Brief above Tasks
+  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS (no CHATS section),
+  // with Dashboard, Brief, Tasks, and Agents (showing total spawned agents count).
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
   );
-  expect(railSections).toEqual(["RESOURCES", "BOARD", "CHANNELS", "CHATS"]);
+  expect(railSections).toEqual(["RESOURCES", "BOARD", "CHANNELS"]);
   const boardButtons = Array.from(
     screen.container.querySelectorAll('[data-swarm-rail-section="BOARD"] button'),
     (el) => el.textContent?.trim(),
@@ -231,6 +237,38 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   expect(boardButtons[0]).toBe("Dashboard");
   expect(boardButtons[1]).toBe("Brief");
   expect(boardButtons[2]?.startsWith("Tasks")).toBe(true);
+  expect(boardButtons[3]).toBe("Agents1");
+
+  // Channel descriptions are hidden in the left sidebar rail.
+  const channelsSection = screen.container.querySelector('[data-swarm-rail-section="CHANNELS"]');
+  expect(channelsSection?.textContent).not.toContain("Primary swarm coordination channel");
+
+  // Tasks default to "In progress", put "All" on the far right, show counts on every tab,
+  // hide details until a task is clicked, and omit the agent name from task list rows.
+  const taskTabButtons = Array.from(
+    screen.container.querySelectorAll("[data-swarm-task-tabs] button"),
+    (el) => el.textContent?.trim(),
+  );
+  expect(taskTabButtons).toEqual([
+    "Backlog0",
+    "Open0",
+    "In progress1",
+    "Blocked0",
+    "Done0",
+    "Cancelled0",
+    "All1",
+  ]);
+  expect(screen.container.querySelector("[data-swarm-task-details]")).toBeNull();
+  expect(screen.container.querySelector("main")?.textContent?.includes("Implement tests")).toBe(
+    false,
+  );
+
+  // Clicking a task reveals the right details panel with the assignee button; closing hides it again.
+  await page.getByRole("button", { name: /Write regression coverage/ }).click();
+  expect(screen.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
+  await expect.element(page.getByRole("button", { name: "Implement tests" })).toBeVisible();
+  await page.getByRole("button", { name: "Close task details" }).click();
+  expect(screen.container.querySelector("[data-swarm-task-details]")).toBeNull();
 
   // Dashboard empty state + Generate action
   await page.getByRole("button", { name: "Dashboard" }).click();
@@ -249,14 +287,10 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await page.getByRole("button", { name: "Save" }).click();
   expect(onUpdateBrief).toHaveBeenCalledWith("Ship release telemetry and stabilize CI.");
 
-  // Orchestrator chat is excluded from CHATS rail and SwarmChatsPanel.
-  const chatsSection = screen.container.querySelector('[data-swarm-rail-section="CHATS"]');
-  expect(chatsSection?.textContent).not.toContain("Orchestrator Chat");
-  expect(chatsSection?.textContent).toContain("Implement tests");
-
-  // Quota tab: SVG chart, read-only 5h pacing badge, model bucket hints/note, and live limit update callback
+  // Quota tab: SVG chart, relative reset countdown, read-only 5h pacing badge, model bucket hints/note, and live limit update callback
   await page.getByRole("button", { name: "Quota" }).click();
   await expect.element(page.getByRole("img", { name: "Weekly Quota History" })).toBeVisible();
+  await expect.element(page.getByText("Resets in 2d 5h")).toBeVisible();
   await expect.element(page.getByText("5h session: 42% (pacing only)")).toBeVisible();
   await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();
   await expect.element(page.getByText(/Prefer Primary models for workers\./)).toBeVisible();
@@ -304,6 +338,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   });
 
   await page.getByRole("button", { name: /^general/ }).click();
+  await expect.element(page.getByText("Primary swarm coordination channel")).toBeVisible();
   await expect
     .element(page.getByText("Channel #backend was created: API routes & tests"))
     .toBeVisible();
@@ -316,8 +351,9 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     body: "Focus on flaky tests.",
   });
 
-  // Chats panel + rail both exclude orchestrator, show W-1 badge, and open spawned chat directly
-  await page.getByRole("button", { name: /^CHATS/ }).click();
+  // Agents page excludes orchestrator, shows W-1 badge, and opens spawned chat directly
+  await page.getByRole("button", { name: /^Agents/ }).click();
+  await expect.element(page.getByRole("heading", { name: "Agents" })).toBeVisible();
   await expect.element(page.getByText("Orchestrator Chat")).not.toBeInTheDocument();
   await expect.element(page.getByText("W-1").first()).toBeVisible();
   await page
@@ -412,7 +448,8 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
   const main = screen.container.querySelector("main");
   if (!main) throw new Error("Expected SwarmTabView <main> container");
 
-  // 1. Tasks panel (list, detail description, assignee button, comment)
+  // 1. Tasks panel (select task to inspect list, detail description, assignee button, comment)
+  await page.getByRole("button", { name: new RegExp(titleToken.slice(0, 24)) }).click();
   await expect.element(page.getByText(/connect_token=toktok/)).toBeVisible();
   const descriptionEl = page.getByText(/connect_token=toktok/).element() as HTMLElement;
   const commentEl = page.getByText(/CommentPayload_/).element() as HTMLElement;
@@ -462,9 +499,9 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
     main.getBoundingClientRect().right + 1,
   );
 
-  // 4. Chats panel
-  await page.getByRole("button", { name: /^CHATS/ }).click();
-  await expect.element(page.getByRole("heading", { name: "Swarm Chats" })).toBeVisible();
+  // 4. Agents panel
+  await page.getByRole("button", { name: /^Agents/ }).click();
+  await expect.element(page.getByRole("heading", { name: "Agents" })).toBeVisible();
   const chatButton = Array.from(main.querySelectorAll("button")).find((btn) =>
     btn.textContent?.includes(assigneeTitle),
   ) as HTMLElement | undefined;
@@ -541,6 +578,7 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
 
   await expect.element(page.getByText("docker-db")).toBeVisible();
   await expect.element(page.getByText("+1 waiting")).toBeVisible();
+  await page.getByRole("button", { name: /^Open/ }).click();
   await expect.element(page.getByText("after SWM-1").first()).toBeVisible();
   await expect.element(page.getByText("after SWM-3").first()).toBeVisible();
 
@@ -583,7 +621,7 @@ it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin",
   );
 
   await page.getByRole("button", { name: "Dashboard" }).click();
-  await expect.element(page.getByText(/2 updates/)).toBeVisible();
+  await expect.element(page.getByText(/^Updated /)).toBeVisible();
   const iframe = screen.container.querySelector(
     'iframe[title="Swarm dashboard"]',
   ) as HTMLIFrameElement | null;
@@ -595,4 +633,128 @@ it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin",
 
   await page.getByRole("button", { name: "Refresh" }).click();
   expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
+});
+
+it("sorts Agents newest-first, renders restrained markdown, and opens channels scrolled to bottom", async () => {
+  const base = makeFixtureSnapshot();
+  const olderCreatedAt = IsoDateTime.make("2026-11-29T18:00:00.000Z");
+  const newerCreatedAt = IsoDateTime.make("2026-11-29T18:10:00.000Z");
+  const manyMessages = Array.from({ length: 24 }, (_, idx) => ({
+    id: `msg-${idx}`,
+    swarmId: base.swarm.id,
+    channelId: "ch-general",
+    parentMessageId: null,
+    authorThreadId: base.chats[1]!.threadId,
+    authorLabel: "Worker 1",
+    body:
+      idx === 23
+        ? "# Final Heading\n\nLatest **markdown** result with `inline_code`."
+        : `Earlier update line ${idx + 1} with enough content to create vertical scroll.`,
+    notify: false,
+    createdAt: IsoDateTime.make(new Date(Date.parse(olderCreatedAt) + idx * 1000).toISOString()),
+  }));
+
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: {
+      ...base.swarm,
+      brief: "# Goal\n\nShip **markdown** brief cleanly.",
+    },
+    messages: manyMessages,
+    tasks: [
+      {
+        ...base.tasks[0]!,
+        description: "# Task Heading\n\nUse `SwarmMarkdown` with **bold** emphasis.",
+      },
+    ],
+    comments: [
+      {
+        id: "comment-md-1",
+        swarmId: base.swarm.id,
+        taskId: base.tasks[0]!.id,
+        authorThreadId: base.chats[1]!.threadId,
+        authorLabel: "Worker 1",
+        body: "Verified **fix** in `SwarmTasksPanel.tsx`.",
+        createdAt: newerCreatedAt,
+      },
+    ],
+    chats: [
+      base.chats[0]!,
+      {
+        ...base.chats[1]!,
+        workerKey: "W-1",
+        title: "Older Agent",
+        createdAt: olderCreatedAt,
+        updatedAt: newerCreatedAt,
+      },
+      {
+        threadId: ThreadId.make("child-thread-2"),
+        workerKey: "W-2",
+        title: "Newest Agent",
+        status: "running",
+        modelLabel: "4 Neon",
+        providerInstanceId: "antigravity",
+        branch: null,
+        worktreePath: null,
+        isOrchestrator: false,
+        createdAt: newerCreatedAt,
+        updatedAt: olderCreatedAt,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <div style={{ width: 920, height: 420 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>,
+  );
+
+  // Agents page orders newest agent first (by createdAt, then workerKey).
+  await page.getByRole("button", { name: /^Agents/ }).click();
+  const agentTitles = Array.from(
+    screen.container.querySelectorAll("main button"),
+    (el) => el.textContent ?? "",
+  );
+  expect(agentTitles[0]).toContain("Newest Agent");
+  expect(agentTitles[1]).toContain("Older Agent");
+
+  // Task description & comment render markdown with shifted heading levels (aria-level=4) and restrained size.
+  await page.getByRole("button", { name: /^Tasks/ }).click();
+  await page.getByRole("button", { name: /Write regression coverage/ }).click();
+  const taskDetails = screen.container.querySelector("[data-swarm-task-details]") as HTMLElement;
+  const taskHeading = taskDetails.querySelector('h1[aria-level="4"]') as HTMLElement | null;
+  expect(taskHeading?.textContent).toBe("Task Heading");
+  expect(Number.parseFloat(getComputedStyle(taskHeading!).fontSize)).toBeLessThanOrEqual(13.5);
+  expect(taskDetails.querySelector("strong")?.textContent).toBe("bold");
+  expect(taskDetails.textContent).toContain("SwarmTasksPanel.tsx");
+
+  // Brief renders markdown cleanly.
+  await page.getByRole("button", { name: "Brief" }).click();
+  const briefMain = screen.container.querySelector("main") as HTMLElement;
+  expect(briefMain.querySelector('h1[aria-level="4"]')?.textContent).toBe("Goal");
+  expect(briefMain.querySelector("strong")?.textContent).toBe("markdown");
+
+  // Channel opens scrolled to the bottom and renders markdown messages.
+  await page.getByRole("button", { name: /^general/ }).click();
+  const scrollBox = screen.container.querySelector(
+    "[data-swarm-channel-messages]",
+  ) as HTMLElement | null;
+  expect(scrollBox).not.toBeNull();
+  expect(scrollBox!.scrollHeight).toBeGreaterThan(scrollBox!.clientHeight);
+  expect(
+    Math.abs(scrollBox!.scrollHeight - scrollBox!.clientHeight - scrollBox!.scrollTop),
+  ).toBeLessThanOrEqual(4);
+  expect(scrollBox!.querySelector('h1[aria-level="4"]')?.textContent).toBe("Final Heading");
+  expect(scrollBox!.querySelector("strong")?.textContent).toBe("markdown");
 });

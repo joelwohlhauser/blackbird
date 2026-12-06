@@ -22,6 +22,7 @@ import {
   swarmTagForId,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { accountKeyResolver } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -120,39 +121,105 @@ function selectUsageWindow(
   return best;
 }
 
+interface UsageWindowReading {
+  readonly checkedAt: string;
+  readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
+}
+
+function checkedAtMs(checkedAt: string | undefined): number {
+  if (!checkedAt) return Number.NEGATIVE_INFINITY;
+  const ms = Date.parse(checkedAt);
+  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+}
+
+function pickFreshestWindow(
+  readings: ReadonlyArray<UsageWindowReading>,
+  kind: "weekly" | "session",
+): ServerProviderUsageWindow | null {
+  let bestWindow: ServerProviderUsageWindow | null = null;
+  let bestCheckedAt = Number.NEGATIVE_INFINITY;
+  for (const reading of readings) {
+    const window = selectUsageWindow(reading.windows, kind);
+    if (window === null) continue;
+    const timestamp = checkedAtMs(reading.checkedAt);
+    if (bestWindow === null || timestamp > bestCheckedAt) {
+      bestWindow = window;
+      bestCheckedAt = timestamp;
+    }
+  }
+  return bestWindow;
+}
+
 function findUsageWindows(
   provider: ServerProvider,
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,
+  resolveAccountKey: ReturnType<typeof accountKeyResolver>,
 ): {
   readonly weekly: ServerProviderUsageWindow | null;
   readonly session: ServerProviderUsageWindow | null;
 } {
-  const directWindows = provider.usageLimits?.unavailable
-    ? []
-    : (provider.usageLimits?.windows ?? []);
-  const directWeekly = selectUsageWindow(directWindows, "weekly");
-  const directSession = selectUsageWindow(directWindows, "session");
-  if (directWeekly !== null) {
-    return { weekly: directWeekly, session: directSession };
+  const directLimits = provider.usageLimits?.unavailable ? null : (provider.usageLimits ?? null);
+
+  const providerKey = resolveAccountKey({
+    driver: provider.driver,
+    email: provider.auth.email,
+    workspaceId: provider.auth.workspaceId,
+    usageLimits: provider.usageLimits,
+  });
+  const allCliproxyForDriver = sources
+    .flatMap((source) => source.accounts)
+    .filter((account) => account.driver === provider.driver);
+  const matchedCliproxy =
+    providerKey === null
+      ? []
+      : allCliproxyForDriver.filter(
+          (account) =>
+            account.usageLimits.unavailable === undefined &&
+            resolveAccountKey(account) === providerKey,
+        );
+
+  const matchedHttp: Array<UsageWindowReading> = sources.flatMap((source) =>
+    (source.quotaAccounts ?? [])
+      .filter((account) => account.providerInstanceId === provider.instanceId)
+      .map((account) => ({
+        checkedAt: source.checkedAt,
+        windows: account.windows,
+      })),
+  );
+
+  // Put direct first so equal timestamps keep direct while any strictly newer reading wins per window.
+  const readings: Array<UsageWindowReading> = [
+    ...(directLimits ? [{ checkedAt: directLimits.checkedAt, windows: directLimits.windows }] : []),
+    ...matchedCliproxy.map((account) => ({
+      checkedAt: account.usageLimits.checkedAt,
+      windows: account.usageLimits.windows,
+    })),
+    ...matchedHttp,
+  ];
+
+  // Only fall back to a sole cliproxy account when no weekly reading exists and the provider
+  // itself has no account identity (never attribute a rejected or ambiguous hub account).
+  const providerHasIdentity = Boolean(
+    provider.auth.email?.trim() ||
+    provider.auth.workspaceId ||
+    provider.usageLimits?.credentialFingerprint,
+  );
+  const soleCliproxy =
+    !providerHasIdentity && allCliproxyForDriver.length === 1 ? allCliproxyForDriver[0] : undefined;
+  if (
+    pickFreshestWindow(readings, "weekly") === null &&
+    soleCliproxy !== undefined &&
+    soleCliproxy.usageLimits.unavailable === undefined
+  ) {
+    readings.push({
+      checkedAt: soleCliproxy.usageLimits.checkedAt,
+      windows: soleCliproxy.usageLimits.windows,
+    });
   }
 
-  const candidates = sources
-    .flatMap((source) => source.accounts)
-    .filter(
-      (account) =>
-        account.driver === provider.driver && account.usageLimits.unavailable === undefined,
-    );
-  const preferred =
-    candidates.find(
-      (account) =>
-        (provider.auth.email && account.email === provider.auth.email) ||
-        (provider.auth.workspaceId && account.workspaceId === provider.auth.workspaceId),
-    ) ?? candidates[0];
-
-  const sourceWindows = preferred?.usageLimits.windows ?? [];
   return {
-    weekly: selectUsageWindow(sourceWindows, "weekly"),
-    session: directSession ?? selectUsageWindow(sourceWindows, "session"),
+    weekly: pickFreshestWindow(readings, "weekly"),
+    session: pickFreshestWindow(readings, "session"),
   };
 }
 
@@ -273,6 +340,19 @@ const make = Effect.gen(function* () {
     const quotas: Array<SwarmProviderLiveQuota> = [];
     const seen = new Set<string>();
     const disabledRegistryIds = new Set<string>();
+    // Resolve account keys across every enabled provider login and every CLIProxy account
+    // (including unreadable probes) so missing workspace IDs never cross-contaminate workspaces.
+    const resolveAccountKey = accountKeyResolver([
+      ...providers
+        .filter((provider) => provider.enabled)
+        .map((provider) => ({
+          driver: provider.driver,
+          email: provider.auth.email,
+          workspaceId: provider.auth.workspaceId,
+          usageLimits: provider.usageLimits,
+        })),
+      ...sources.flatMap((source) => source.accounts),
+    ]);
 
     for (const provider of providers) {
       if (!provider.enabled || provider.status === "disabled") {
@@ -281,7 +361,7 @@ const make = Effect.gen(function* () {
       }
       seen.add(provider.instanceId);
       const policy = swarm.limits.providerQuotas[provider.instanceId] ?? DEFAULT_PROVIDER_POLICY;
-      const { weekly, session } = findUsageWindows(provider, sources);
+      const { weekly, session } = findUsageWindows(provider, sources, resolveAccountKey);
       const weeklyUsedPercent = weekly?.usedPercent ?? null;
       const weeklyResetsAt = weekly?.resetsAt ?? null;
       const sessionUsedPercent = session?.usedPercent ?? null;

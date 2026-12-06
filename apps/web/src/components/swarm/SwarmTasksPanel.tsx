@@ -4,11 +4,13 @@ import type {
   BoardTaskComment,
   BoardTaskPriority,
   BoardTaskStatus,
+  EnvironmentId,
+  ScopedThreadRef,
   SwarmChatSummary,
   ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { GitBranchIcon, LockIcon, PlusIcon, SendIcon } from "lucide-react";
+import { GitBranchIcon, LockIcon, PlusIcon, SendIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../ui/badge";
@@ -16,6 +18,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { SwarmMarkdown } from "./SwarmMarkdown";
 
 const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
   "backlog",
@@ -43,6 +46,23 @@ function statusVariant(status: BoardTaskStatus) {
   }
 }
 
+function statusLabel(status: BoardTaskStatus, gt: ReturnType<typeof useGT>): string {
+  switch (status) {
+    case "backlog":
+      return gt("Backlog");
+    case "open":
+      return gt("Open", { $context: "task status" });
+    case "in_progress":
+      return gt("In progress");
+    case "blocked":
+      return gt("Blocked");
+    case "done":
+      return gt("Done");
+    case "cancelled":
+      return gt("Cancelled");
+  }
+}
+
 export function SwarmTasksPanel({
   tasks,
   comments,
@@ -52,6 +72,9 @@ export function SwarmTasksPanel({
   onUpdateTask,
   onAddComment,
   onOpenChat,
+  cwd,
+  environmentId,
+  threadRef,
 }: {
   readonly tasks: ReadonlyArray<BoardTask>;
   readonly comments: ReadonlyArray<BoardTaskComment>;
@@ -69,10 +92,13 @@ export function SwarmTasksPanel({
   }) => Promise<void>;
   readonly onAddComment: (taskId: string, body: string) => Promise<void>;
   readonly onOpenChat: (threadId: ThreadId) => void;
+  readonly cwd?: string | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
-  const [filter, setFilter] = useState<BoardTaskStatus | "all">("all");
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id ?? null);
+  const [filter, setFilter] = useState<BoardTaskStatus | "all">("in_progress");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
@@ -84,10 +110,19 @@ export function SwarmTasksPanel({
   const doneKeys = new Set(
     tasks.filter((t) => t.status === "done").map((t) => t.key.toUpperCase()),
   );
+  const countByStatus = new Map<BoardTaskStatus, number>();
+  for (const status of TASK_STATUSES) {
+    countByStatus.set(status, 0);
+  }
+  for (const task of tasks) {
+    countByStatus.set(task.status, (countByStatus.get(task.status) ?? 0) + 1);
+  }
 
   const visibleTasks = filter === "all" ? tasks : tasks.filter((t) => t.status === filter);
 
-  const selectedTask = visibleTasks.find((t) => t.id === selectedTaskId) ?? visibleTasks[0] ?? null;
+  const selectedTask = selectedTaskId
+    ? (visibleTasks.find((t) => t.id === selectedTaskId) ?? null)
+    : null;
   const selectedComments = selectedTask ? comments.filter((c) => c.taskId === selectedTask.id) : [];
 
   const handleCreate = async (event: React.FormEvent) => {
@@ -129,17 +164,25 @@ export function SwarmTasksPanel({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1">
-          {(["all", ...TASK_STATUSES] as const).map((status) => (
-            <Button
-              key={status}
-              size="xs"
-              variant={filter === status ? "secondary" : "ghost"}
-              onClick={() => setFilter(status)}
-            >
-              {status === "all" ? gt("All ({n})", { n: tasks.length }) : status.replace("_", " ")}
-            </Button>
-          ))}
+        <div className="flex flex-wrap items-center gap-1" data-swarm-task-tabs>
+          {([...TASK_STATUSES, "all"] as const).map((status) => {
+            const count = status === "all" ? tasks.length : (countByStatus.get(status) ?? 0);
+            const label = status === "all" ? gt("All") : statusLabel(status, gt);
+            return (
+              <Button
+                key={status}
+                size="xs"
+                variant={filter === status ? "secondary" : "ghost"}
+                onClick={() => {
+                  setFilter(status);
+                  setSelectedTaskId(null);
+                }}
+              >
+                <span>{label}</span>
+                <span className="font-mono text-3xs tabular-nums opacity-70">{count}</span>
+              </Button>
+            );
+          })}
         </div>
         <Button size="xs" variant="outline" onClick={() => setComposerOpen((v) => !v)}>
           <PlusIcon className="size-3.5" />
@@ -218,7 +261,11 @@ export function SwarmTasksPanel({
         </div>
       ) : null}
 
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+      <div
+        className={`grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-3 ${
+          selectedTask ? "lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]" : ""
+        }`}
+      >
         <div className="min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
           {visibleTasks.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
@@ -226,15 +273,14 @@ export function SwarmTasksPanel({
             </div>
           ) : (
             visibleTasks.map((task) => {
-              const assignee = task.assigneeThreadId
-                ? chatByThreadId.get(task.assigneeThreadId)
-                : null;
               const isSelected = selectedTask?.id === task.id;
               return (
                 <button
                   key={task.id}
                   type="button"
-                  onClick={() => setSelectedTaskId(task.id)}
+                  onClick={() =>
+                    setSelectedTaskId((current) => (current === task.id ? null : task.id))
+                  }
                   className={`flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                     isSelected
                       ? "border-primary/60 bg-accent/50"
@@ -251,14 +297,11 @@ export function SwarmTasksPanel({
                       </span>
                     </div>
                     <Badge variant={statusVariant(task.status)} size="sm" className="shrink-0">
-                      {task.status.replace("_", " ")}
+                      {statusLabel(task.status, gt)}
                     </Badge>
                   </div>
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
                     <span>{task.priority}</span>
-                    {assignee ? (
-                      <span className="min-w-0 max-w-full truncate">· {assignee.title}</span>
-                    ) : null}
                     {task.branchName ? (
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                         <GitBranchIcon className="size-3 shrink-0" />
@@ -282,161 +325,174 @@ export function SwarmTasksPanel({
           )}
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-card/40 p-3">
-          {selectedTask ? (
-            <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2.5">
-                <span className="font-mono text-xs text-muted-foreground">{selectedTask.key}</span>
-                <div className="flex items-center gap-1.5">
-                  <Select
-                    value={selectedTask.status}
-                    onValueChange={(value) => {
-                      if (value) {
-                        void onUpdateTask({
-                          taskId: selectedTask.id,
-                          status: value as BoardTaskStatus,
-                        });
-                      }
-                    }}
-                  >
-                    <SelectTrigger size="sm" className="w-32">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {TASK_STATUSES.map((s) => (
-                        <SelectItem key={s} value={s}>
-                          {s.replace("_", " ")}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                  <Select
-                    value={selectedTask.priority}
-                    onValueChange={(value) => {
-                      if (value) {
-                        void onUpdateTask({
-                          taskId: selectedTask.id,
-                          priority: value as BoardTaskPriority,
-                        });
-                      }
-                    }}
-                  >
-                    <SelectTrigger size="sm" className="w-24">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {TASK_PRIORITIES.map((p) => (
-                        <SelectItem key={p} value={p}>
-                          {p}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
+        {selectedTask ? (
+          <div
+            data-swarm-task-details
+            className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-card/40 p-3"
+          >
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2.5">
+              <span className="font-mono text-xs text-muted-foreground">{selectedTask.key}</span>
+              <div className="flex items-center gap-1.5">
+                <Select
+                  value={selectedTask.status}
+                  onValueChange={(value) => {
+                    if (value) {
+                      void onUpdateTask({
+                        taskId: selectedTask.id,
+                        status: value as BoardTaskStatus,
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-32">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {TASK_STATUSES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {statusLabel(s, gt)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <Select
+                  value={selectedTask.priority}
+                  onValueChange={(value) => {
+                    if (value) {
+                      void onUpdateTask({
+                        taskId: selectedTask.id,
+                        priority: value as BoardTaskPriority,
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-24">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {TASK_PRIORITIES.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {p}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt("Close task details")}
+                  onClick={() => setSelectedTaskId(null)}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+
+            <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5">
+              <div className="space-y-2 border-b border-border/50 pb-3">
+                <h3 className="text-sm font-medium wrap-anywhere text-foreground">
+                  {selectedTask.title}
+                </h3>
+                {selectedTask.description ? (
+                  <SwarmMarkdown
+                    text={selectedTask.description}
+                    cwd={cwd}
+                    environmentId={environmentId}
+                    threadRef={threadRef}
+                    className="text-muted-foreground"
+                  />
+                ) : null}
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                  {selectedTask.assigneeThreadId ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="min-w-0 max-w-full"
+                      onClick={() => onOpenChat(selectedTask.assigneeThreadId!)}
+                    >
+                      <span className="truncate">
+                        {chatByThreadId.get(selectedTask.assigneeThreadId)?.title ??
+                          selectedTask.assigneeThreadId}
+                      </span>
+                    </Button>
+                  ) : (
+                    <span>{gt("Unassigned")}</span>
+                  )}
+                  {selectedTask.leaseExpiresAt ? (
+                    <span>
+                      {gt("Lease until {time}", {
+                        time: new Date(selectedTask.leaseExpiresAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }),
+                      })}
+                    </span>
+                  ) : null}
+                  {selectedTask.blockedBy?.map((dep) => {
+                    const resolved = doneKeys.has(dep.toUpperCase());
+                    return (
+                      <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
+                        <span className={resolved ? "line-through opacity-65" : undefined}>
+                          {gt("after {key}", { key: dep })}
+                        </span>
+                      </Badge>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5">
-                <div className="space-y-2 border-b border-border/50 pb-3">
-                  <h4 className="text-sm font-medium wrap-anywhere text-foreground">
-                    {selectedTask.title}
-                  </h4>
-                  {selectedTask.description ? (
-                    <p className="whitespace-pre-wrap wrap-anywhere text-xs text-muted-foreground">
-                      {selectedTask.description}
-                    </p>
-                  ) : null}
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-                    {selectedTask.assigneeThreadId ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        className="min-w-0 max-w-full"
-                        onClick={() => onOpenChat(selectedTask.assigneeThreadId!)}
-                      >
-                        <span className="truncate">
-                          {chatByThreadId.get(selectedTask.assigneeThreadId)?.title ??
-                            selectedTask.assigneeThreadId}
+              <div className="space-y-2">
+                {selectedComments.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{gt("No comments yet.")}</p>
+                ) : (
+                  selectedComments.map((comment) => (
+                    <div key={comment.id} className="min-w-0 rounded-md bg-muted/30 p-2 text-xs">
+                      <div className="mb-1 flex min-w-0 items-center justify-between gap-2 text-2xs text-muted-foreground">
+                        <span className="truncate font-medium text-foreground">
+                          {comment.authorLabel}
                         </span>
-                      </Button>
-                    ) : (
-                      <span>{gt("Unassigned")}</span>
-                    )}
-                    {selectedTask.leaseExpiresAt ? (
-                      <span>
-                        {gt("Lease until {time}", {
-                          time: new Date(selectedTask.leaseExpiresAt).toLocaleTimeString([], {
+                        <span className="shrink-0">
+                          {new Date(comment.createdAt).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
-                          }),
-                        })}
-                      </span>
-                    ) : null}
-                    {selectedTask.blockedBy?.map((dep) => {
-                      const resolved = doneKeys.has(dep.toUpperCase());
-                      return (
-                        <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
-                          <span className={resolved ? "line-through opacity-65" : undefined}>
-                            {gt("after {key}", { key: dep })}
-                          </span>
-                        </Badge>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  {selectedComments.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{gt("No comments yet.")}</p>
-                  ) : (
-                    selectedComments.map((comment) => (
-                      <div key={comment.id} className="min-w-0 rounded-md bg-muted/30 p-2 text-xs">
-                        <div className="mb-0.5 flex min-w-0 items-center justify-between gap-2 text-2xs text-muted-foreground">
-                          <span className="truncate font-medium text-foreground">
-                            {comment.authorLabel}
-                          </span>
-                          <span className="shrink-0">
-                            {new Date(comment.createdAt).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                        </div>
-                        <p className="whitespace-pre-wrap wrap-anywhere text-foreground/90">
-                          {comment.body}
-                        </p>
+                          })}
+                        </span>
                       </div>
-                    ))
-                  )}
-                </div>
+                      <SwarmMarkdown
+                        text={comment.body}
+                        cwd={cwd}
+                        environmentId={environmentId}
+                        threadRef={threadRef}
+                      />
+                    </div>
+                  ))
+                )}
               </div>
-
-              <form
-                onSubmit={(e) => void handleComment(e)}
-                className="flex shrink-0 gap-2 border-t border-border/50 pt-2"
-              >
-                <Input
-                  size="sm"
-                  className="flex-1"
-                  placeholder={gt("Comment on task (wakes assignee)…")}
-                  value={commentBody}
-                  onChange={(e) => setCommentBody(e.target.value)}
-                />
-                <Button
-                  type="submit"
-                  size="sm"
-                  aria-label={gt("Add comment")}
-                  disabled={!commentBody.trim() || submitting}
-                >
-                  <SendIcon className="size-3.5" />
-                </Button>
-              </form>
-            </>
-          ) : (
-            <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-              {gt("Select a task to inspect details and comments.")}
             </div>
-          )}
-        </div>
+
+            <form
+              onSubmit={(e) => void handleComment(e)}
+              className="flex shrink-0 gap-2 border-t border-border/50 pt-2"
+            >
+              <Input
+                size="sm"
+                className="flex-1"
+                placeholder={gt("Comment on task (wakes assignee)…")}
+                value={commentBody}
+                onChange={(e) => setCommentBody(e.target.value)}
+              />
+              <Button
+                type="submit"
+                size="sm"
+                aria-label={gt("Add comment")}
+                disabled={!commentBody.trim() || submitting}
+              >
+                <SendIcon className="size-3.5" />
+              </Button>
+            </form>
+          </div>
+        ) : null}
       </div>
     </div>
   );

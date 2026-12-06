@@ -21,13 +21,11 @@ function buildDashboardSrcDoc(rawHtml: string): string {
 export function SwarmDashboardPanel({
   html,
   updatedAt,
-  updateCount,
   updating,
   onRefresh,
 }: {
   readonly html: string | null;
   readonly updatedAt: IsoDateTime | null;
-  readonly updateCount: number;
   readonly updating: boolean;
   readonly onRefresh?: (() => Promise<void> | void) | undefined;
 }) {
@@ -53,18 +51,15 @@ export function SwarmDashboardPanel({
           <h3 className="text-sm font-medium text-foreground">{gt("Swarm Dashboard")}</h3>
           <p className="text-xs text-muted-foreground">
             {updatedAt
-              ? gt("Updated {time} · {count} updates", {
+              ? gt("Updated {time}", {
                   time: new Date(updatedAt).toLocaleString([], {
                     month: "short",
                     day: "numeric",
                     hour: "2-digit",
                     minute: "2-digit",
                   }),
-                  count: updateCount,
                 })
-              : gt(
-                  "Live domain dashboard generated automatically from board progress, #general updates, and notes/.",
-                )}
+              : gt("High-level overview of swarm progress.")}
           </p>
         </div>
         <Button
@@ -95,7 +90,7 @@ export function SwarmDashboardPanel({
             </div>
             <p className="text-2xs text-muted-foreground">
               {gt(
-                "A hidden reporter agent synthesizes charts, metrics, and status tailored to this swarm whenever tasks finish or you click Generate.",
+                "A hidden reporter agent synthesizes a quick high-level overview whenever tasks finish or you click Generate.",
               )}
             </p>
           </div>

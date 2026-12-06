@@ -14,7 +14,6 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import {
-  ArrowUpRightIcon,
   BotIcon,
   CpuIcon,
   FileTextIcon,
@@ -99,6 +98,9 @@ export interface SwarmTabViewContentProps {
   readonly onRefreshDashboard?: (() => Promise<void>) | undefined;
   readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
   readonly modelPolicyNote?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
 }
 
 export function SwarmTabViewContent({
@@ -115,6 +117,9 @@ export function SwarmTabViewContent({
   onRefreshDashboard,
   modelBuckets,
   modelPolicyNote,
+  cwd,
+  environmentId,
+  threadRef,
 }: SwarmTabViewContentProps) {
   const gt = useGT();
   const [section, setSection] = useState<SwarmRailSection>({ kind: "tasks" });
@@ -159,10 +164,10 @@ export function SwarmTabViewContent({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 overflow-hidden border-t border-border/60 bg-background text-foreground">
-      {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS -> CHATS */}
+      {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS */}
       <aside
         aria-label={gt("Swarm navigation")}
-        className="flex w-56 shrink-0 flex-col border-r border-border/60 bg-card/20 text-xs"
+        className="flex w-64 shrink-0 flex-col border-r border-border/60 bg-card/20 text-xs"
       >
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden p-3">
           <section data-swarm-rail-section="RESOURCES" className="space-y-1">
@@ -261,10 +266,27 @@ export function SwarmTabViewContent({
                 {gt("Tasks")}
               </span>
               {openTaskCount > 0 ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-3xs font-medium text-foreground">
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
                   {openTaskCount}
                 </span>
               ) : null}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection({ kind: "chats" })}
+              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                section.kind === "chats"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <BotIcon className="size-3.5" />
+                {gt("Agents")}
+              </span>
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
+                {participantChats.length}
+              </span>
             </button>
           </section>
 
@@ -338,54 +360,9 @@ export function SwarmTabViewContent({
                     <HashIcon className="size-3.5 shrink-0" />
                     <span className="truncate font-medium">{channel.name}</span>
                   </span>
-                  {channel.description ? (
-                    <span className="block w-full truncate pl-5 text-3xs font-normal text-muted-foreground/80">
-                      {channel.description}
-                    </span>
-                  ) : null}
                 </button>
               );
             })}
-          </section>
-
-          <section data-swarm-rail-section="CHATS" className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setSection({ kind: "chats" })}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                section.kind === "chats" ? "bg-accent text-foreground" : "text-muted-foreground"
-              }`}
-            >
-              <span className="text-3xs font-semibold tracking-wider uppercase">{gt("CHATS")}</span>
-              <span className="font-mono text-3xs">{participantChats.length}</span>
-            </button>
-            <div className="space-y-0.5">
-              {participantChats.length === 0 ? (
-                <div className="px-2 py-1 text-2xs text-muted-foreground/70">
-                  {gt("No chats yet")}
-                </div>
-              ) : (
-                participantChats.map((chat) => (
-                  <button
-                    key={chat.threadId}
-                    type="button"
-                    onClick={() => onOpenChat(chat.threadId)}
-                    className="group flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <BotIcon className="size-3 shrink-0" />
-                      {chat.workerKey ? (
-                        <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                          {chat.workerKey}
-                        </span>
-                      ) : null}
-                      <span className="truncate">{chat.title}</span>
-                    </span>
-                    <ArrowUpRightIcon className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-70" />
-                  </button>
-                ))
-              )}
-            </div>
           </section>
         </div>
 
@@ -470,12 +447,17 @@ export function SwarmTabViewContent({
           <SwarmDashboardPanel
             html={swarm.dashboardHtml}
             updatedAt={swarm.dashboardUpdatedAt}
-            updateCount={swarm.dashboardUpdateCount}
             updating={snapshot.dashboardUpdating === true}
             onRefresh={onRefreshDashboard}
           />
         ) : section.kind === "brief" ? (
-          <SwarmBriefPanel brief={swarm.brief} onUpdateBrief={onUpdateBrief} />
+          <SwarmBriefPanel
+            brief={swarm.brief}
+            onUpdateBrief={onUpdateBrief}
+            cwd={cwd}
+            environmentId={environmentId}
+            threadRef={threadRef}
+          />
         ) : section.kind === "tasks" ? (
           <SwarmTasksPanel
             tasks={tasks}
@@ -486,12 +468,18 @@ export function SwarmTabViewContent({
             onUpdateTask={onUpdateTask}
             onAddComment={onAddComment}
             onOpenChat={onOpenChat}
+            cwd={cwd}
+            environmentId={environmentId}
+            threadRef={threadRef}
           />
         ) : section.kind === "channel" ? (
           <SwarmChannelsPanel
             channel={activeChannel}
             messages={messages}
             onPostMessage={onPostMessage}
+            cwd={cwd}
+            environmentId={environmentId}
+            threadRef={threadRef}
           />
         ) : (
           <SwarmChatsPanel chats={participantChats} tasks={tasks} onOpenChat={onOpenChat} />
@@ -505,10 +493,12 @@ export function SwarmTabView({
   environmentId,
   threadRef,
   rootThreadId,
+  cwd,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
   readonly rootThreadId: ThreadId;
+  readonly cwd?: string | undefined;
 }) {
   const gt = useGT();
   const snapshotResult = useAtomValue(
@@ -604,6 +594,9 @@ export function SwarmTabView({
       }}
       modelBuckets={swarmDefaults.modelBuckets}
       modelPolicyNote={swarmDefaults.modelPolicyNote}
+      cwd={cwd}
+      environmentId={environmentId}
+      threadRef={threadRef}
       onOpenChat={(chatThreadId) => {
         if (chatThreadId === rootThreadId) {
           useRightPanelStore.getState().activateMainChat(threadRef);

@@ -17,6 +17,21 @@ function chatStatusColor(status: SwarmChatSummary["status"]): string {
   }
 }
 
+function parseWorkerKeyNumber(workerKey: string | null | undefined): number {
+  if (!workerKey) return -1;
+  const match = /^W-(\d+)$/i.exec(workerKey.trim());
+  return match ? Number(match[1]) : -1;
+}
+
+function compareAgentsNewestFirst(a: SwarmChatSummary, b: SwarmChatSummary): number {
+  if (a.createdAt && b.createdAt && a.createdAt !== b.createdAt) {
+    return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+  }
+  const keyDiff = parseWorkerKeyNumber(b.workerKey) - parseWorkerKeyNumber(a.workerKey);
+  if (keyDiff !== 0) return keyDiff;
+  return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+}
+
 export function SwarmChatsPanel({
   chats,
   tasks,
@@ -27,22 +42,24 @@ export function SwarmChatsPanel({
   readonly onOpenChat: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
-  const participantChats = chats.filter((chat) => !chat.isOrchestrator);
+  const participantChats = chats
+    .filter((chat) => !chat.isOrchestrator)
+    .toSorted(compareAgentsNewestFirst);
 
   return (
     <div className="min-w-0 space-y-3">
       <div>
-        <h3 className="text-sm font-medium text-foreground">{gt("Swarm Chats")}</h3>
+        <h3 className="text-sm font-medium text-foreground">{gt("Agents")}</h3>
         <p className="text-xs text-muted-foreground">
           {gt(
-            "Every spawned chat is a full Blackbird thread hidden from the main sidebar. Click any chat to open it in the right side panel.",
+            "Every spawned agent is a full Blackbird thread hidden from the main sidebar. Click any agent to open it in the right side panel.",
           )}
         </p>
       </div>
 
       {participantChats.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt("No spawned chats yet.")}
+          {gt("No agents yet.")}
         </div>
       ) : (
         <div className="space-y-2">

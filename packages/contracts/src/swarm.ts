@@ -451,6 +451,7 @@ export const SwarmChatSummary = Schema.Struct({
   isOrchestrator: Schema.Boolean,
   role: Schema.optionalKey(SwarmChatRole),
   depth: Schema.optionalKey(NonNegativeInt),
+  createdAt: Schema.optionalKey(IsoDateTime),
   updatedAt: IsoDateTime,
 });
 export type SwarmChatSummary = typeof SwarmChatSummary.Type;

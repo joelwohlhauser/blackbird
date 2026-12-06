@@ -4395,6 +4395,7 @@ export default function ChatView(props: ChatViewProps) {
             environmentId={activeThreadRef.environmentId}
             threadRef={activeThreadRef}
             rootThreadId={surface.rootThreadId}
+            cwd={activeWorkspaceRoot}
           />
         );
       case "terminal":

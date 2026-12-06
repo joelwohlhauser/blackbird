@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SWARM_DEFAULTS,
+  IsoDateTime,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   ProjectId,
@@ -14,6 +15,8 @@ import {
   type SwarmLimits,
   SwarmRequestError,
   ThreadId,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshot,
   defaultSwarmLimitsFromDefaults,
   swarmTagForId,
 } from "@t3tools/contracts";
@@ -96,6 +99,7 @@ function makeProvider(input: {
 
 function makeHarness(initial: {
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly usageLimitSources?: ReadonlyArray<UsageLimitSourceSnapshot>;
   readonly hostCpu?: number | null;
   readonly hostMemUsedRatio?: number;
   readonly linuxCgroupActive?: boolean;
@@ -109,6 +113,7 @@ function makeHarness(initial: {
   }>;
 }) {
   const providersRef = Ref.makeUnsafe(initial.providers);
+  const usageLimitSourcesRef = Ref.makeUnsafe(initial.usageLimitSources ?? []);
   const hostRef = Ref.makeUnsafe({
     cpuUtilization: initial.hostCpu ?? 0.25,
     availableMemoryBytes: Math.round((1 - (initial.hostMemUsedRatio ?? 0.3)) * 16_000_000_000),
@@ -136,7 +141,7 @@ function makeHarness(initial: {
     ),
     Layer.provide(
       Layer.mock(UsageLimitSources.UsageLimitSources)({
-        current: Effect.succeed([]),
+        current: Ref.get(usageLimitSourcesRef),
         streamChanges: Stream.empty,
         refresh: Effect.void,
       }),
@@ -228,6 +233,7 @@ function makeHarness(initial: {
   return {
     layer,
     providersRef,
+    usageLimitSourcesRef,
     hostRef,
     cgroupRef,
     childThreadsRef,
@@ -878,6 +884,499 @@ it.effect(
       assert.equal(scoped?.weeklyUsedPercent, 40);
       assert.equal(scoped?.state, "ok");
       yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("claudeAgent"));
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "reads active gemini-weekly and gemini-5h Antigravity buckets even when 3p-* buckets sort first at 0%",
+  () => {
+    const antigravityProvider: ServerProvider = {
+      ...makeProvider({
+        id: "antigravity",
+        driver: "antigravity",
+        label: "Antigravity",
+        weeklyPercent: null,
+      }),
+      usageLimits: {
+        checkedAt: "2026-12-06T17:24:00.000Z",
+        windows: [
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude and GPT models · 5-hour",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude and GPT models · Weekly",
+            usedPercent: 0,
+            windowDurationMins: 10080,
+          },
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini Models · 5-hour",
+            usedPercent: 39.1,
+            resetsAt: "2026-12-06T17:54:07.000Z",
+            windowDurationMins: 300,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini Models · Weekly",
+            usedPercent: 31.3,
+            resetsAt: "2026-12-12T21:54:07.000Z",
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    };
+    const h = makeHarness({ providers: [antigravityProvider] });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const limits: SwarmLimits = {
+        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        providerQuotas: {
+          antigravity: { enabled: true, softLimitPercent: 45, hardLimitPercent: 50 },
+        },
+      };
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-agy-buckets"),
+        projectId: ProjectId.make("proj-agy-buckets"),
+        title: "Antigravity bucket check",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const quotas = yield* monitor.getProviderQuotas(swarm);
+      const agy = quotas.find((q) => q.providerInstanceId === "antigravity");
+      assert.equal(agy?.weeklyUsedPercent, 31.3);
+      assert.equal(agy?.weeklyResetsAt, "2026-12-12T21:54:07.000Z");
+      assert.equal(agy?.sessionUsedPercent, 39.1);
+      assert.equal(agy?.state, "ok");
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "prefers a fresher HTTP quotaAccount matched by providerInstanceId over a stale native Antigravity reading",
+  () => {
+    const antigravityProvider: ServerProvider = {
+      ...makeProvider({
+        id: "antigravity",
+        driver: "antigravity",
+        label: "Antigravity",
+        weeklyPercent: null,
+      }),
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: IsoDateTime.make("2026-12-06T12:00:00.000Z"),
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini Models · 5-hour",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini Models · Weekly",
+            usedPercent: 0,
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    };
+    const httpSource: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("http-quota-1"),
+      kind: "http",
+      label: "Quota endpoint",
+      checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+      accounts: [],
+      quotaAccounts: [
+        {
+          id: "other-provider",
+          label: "Other Antigravity",
+          providerInstanceId: ProviderInstanceId.make("antigravity-other"),
+          windows: [
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini Models · Weekly",
+              usedPercent: 99,
+              resetsAt: IsoDateTime.make("2026-12-12T21:54:07.000Z"),
+            },
+          ],
+        },
+        {
+          id: "main-antigravity",
+          label: "Antigravity",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          windows: [
+            {
+              id: "3p-weekly",
+              kind: "weekly",
+              label: "Claude and GPT models · Weekly",
+              usedPercent: 0,
+            },
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini Models · 5-hour",
+              usedPercent: 41.5,
+              resetsAt: IsoDateTime.make("2026-12-06T17:00:00.000Z"),
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini Models · Weekly",
+              usedPercent: 54.2,
+              resetsAt: IsoDateTime.make("2026-12-12T21:54:07.000Z"),
+            },
+          ],
+        },
+      ],
+    };
+    const h = makeHarness({
+      providers: [antigravityProvider],
+      usageLimitSources: [httpSource],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const limits: SwarmLimits = {
+        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        providerQuotas: {
+          antigravity: { enabled: true, softLimitPercent: 45, hardLimitPercent: 50 },
+        },
+      };
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-agy-http"),
+        projectId: ProjectId.make("proj-agy-http"),
+        title: "Antigravity HTTP quota freshness check",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const quotas = yield* monitor.getProviderQuotas(swarm);
+      const agy = quotas.find((q) => q.providerInstanceId === "antigravity");
+      assert.equal(agy?.weeklyUsedPercent, 54.2);
+      assert.equal(agy?.weeklyResetsAt, "2026-12-12T21:54:07.000Z");
+      assert.equal(agy?.sessionUsedPercent, 41.5);
+      assert.equal(agy?.state, "hard_limited");
+
+      const spawnExit = yield* Effect.exit(
+        monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("antigravity")),
+      );
+      assert.isTrue(Exit.isFailure(spawnExit));
+
+      // When the direct native reading becomes newer than the HTTP reading, prefer direct.
+      yield* Ref.set(h.providersRef, [
+        {
+          ...antigravityProvider,
+          usageLimits: {
+            checkedAt: IsoDateTime.make("2026-12-06T12:30:00.000Z"),
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Gemini Models · 5-hour",
+                usedPercent: 12,
+                windowDurationMins: 300,
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Gemini Models · Weekly",
+                usedPercent: 18.5,
+                resetsAt: IsoDateTime.make("2026-12-13T00:00:00.000Z"),
+                windowDurationMins: 10080,
+              },
+            ],
+          },
+        },
+      ]);
+      const refreshedQuotas = yield* monitor.getProviderQuotas(swarm);
+      const refreshedAgy = refreshedQuotas.find((q) => q.providerInstanceId === "antigravity");
+      assert.equal(refreshedAgy?.weeklyUsedPercent, 18.5);
+      assert.equal(refreshedAgy?.sessionUsedPercent, 12);
+      assert.equal(refreshedAgy?.state, "ok");
+
+      // A newer HTTP session-only reading updates session pacing while preserving direct weekly.
+      yield* Ref.set(h.usageLimitSourcesRef, [
+        {
+          ...httpSource,
+          checkedAt: IsoDateTime.make("2026-12-06T12:40:00.000Z"),
+          quotaAccounts: [
+            {
+              id: "main-antigravity",
+              label: "Antigravity",
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  label: "Gemini Models · 5-hour",
+                  usedPercent: 87,
+                  resetsAt: IsoDateTime.make("2026-12-06T17:00:00.000Z"),
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+      const sessionUpdatedQuotas = yield* monitor.getProviderQuotas(swarm);
+      const sessionUpdatedAgy = sessionUpdatedQuotas.find(
+        (q) => q.providerInstanceId === "antigravity",
+      );
+      assert.equal(sessionUpdatedAgy?.weeklyUsedPercent, 18.5);
+      assert.equal(sessionUpdatedAgy?.sessionUsedPercent, 87);
+      assert.equal(sessionUpdatedAgy?.state, "ok");
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "matches cliproxy hub accounts strictly without leaking rejected or ambiguous workspaces",
+  () => {
+    const workspaceA: ServerProvider = {
+      ...makeProvider({
+        id: "codex-a",
+        driver: "codex",
+        label: "Codex A",
+        weeklyPercent: null,
+      }),
+      auth: { status: "authenticated", email: "dev@example.com", workspaceId: "ws-a" },
+    };
+    const ambiguousCodex: ServerProvider = {
+      ...makeProvider({
+        id: "codex-ambiguous",
+        driver: "codex",
+        label: "Codex Ambiguous",
+        weeklyPercent: null,
+      }),
+      auth: { status: "authenticated", email: "shared@example.com" },
+    };
+    const cliproxySource: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("cliproxy-1"),
+      kind: "cliproxy",
+      label: "CLIProxy",
+      checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+      accounts: [
+        {
+          id: "codex-ws-b.json",
+          driver: ProviderDriverKind.make("codex"),
+          email: "dev@example.com",
+          workspaceId: "ws-b",
+          usageLimits: {
+            checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+            windows: [
+              {
+                id: "weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 99,
+                resetsAt: IsoDateTime.make("2026-12-12T00:00:00.000Z"),
+              },
+            ],
+          },
+        },
+        {
+          id: "codex-shared-1.json",
+          driver: ProviderDriverKind.make("codex"),
+          email: "shared@example.com",
+          workspaceId: "ws-1",
+          usageLimits: {
+            checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+            windows: [
+              {
+                id: "weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 95,
+                resetsAt: IsoDateTime.make("2026-12-12T00:00:00.000Z"),
+              },
+            ],
+          },
+        },
+        {
+          id: "codex-shared-2.json",
+          driver: ProviderDriverKind.make("codex"),
+          email: "shared@example.com",
+          workspaceId: "ws-2",
+          usageLimits: {
+            checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+            unavailable: {
+              reason: "probeFailed",
+              message: "Temporary error",
+            },
+            windows: [],
+          },
+        },
+      ],
+    };
+    const h = makeHarness({
+      providers: [workspaceA, ambiguousCodex],
+      usageLimitSources: [cliproxySource],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const limits: SwarmLimits = {
+        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        providerQuotas: {
+          "codex-a": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          "codex-ambiguous": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        },
+      };
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-ws-isolation"),
+        projectId: ProjectId.make("proj-ws-isolation"),
+        title: "Workspace isolation check",
+        limits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const quotas = yield* monitor.getProviderQuotas(swarm);
+      const codexA = quotas.find((q) => q.providerInstanceId === "codex-a");
+      const codexAmb = quotas.find((q) => q.providerInstanceId === "codex-ambiguous");
+      assert.equal(codexA?.weeklyUsedPercent, null);
+      assert.equal(codexA?.state, "ok");
+      assert.equal(codexAmb?.weeklyUsedPercent, null);
+      assert.equal(codexAmb?.state, "ok");
+      yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("codex-a"));
+      yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("codex-ambiguous"));
+
+      // Even when the provider has an older direct reading, an ambiguous workspace with one failed
+      // probe must not overwrite it with the surviving workspace's 95% reading.
+      yield* Ref.set(h.providersRef, [
+        workspaceA,
+        {
+          ...ambiguousCodex,
+          usageLimits: {
+            checkedAt: IsoDateTime.make("2026-12-06T12:00:00.000Z"),
+            windows: [
+              {
+                id: "weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 20,
+                resetsAt: IsoDateTime.make("2026-12-12T00:00:00.000Z"),
+              },
+            ],
+          },
+        },
+      ]);
+      const directPreservedQuotas = yield* monitor.getProviderQuotas(swarm);
+      const directPreserved = directPreservedQuotas.find(
+        (q) => q.providerInstanceId === "codex-ambiguous",
+      );
+      assert.equal(directPreserved?.weeklyUsedPercent, 20);
+      assert.equal(directPreserved?.state, "ok");
+
+      // A newer CLIProxy reading with a shared email and no workspaceId must not overwrite either
+      // enabled provider when those two providers belong to different workspaces.
+      const dualWorkspace1: ServerProvider = {
+        ...makeProvider({
+          id: "codex-dual-1",
+          driver: "codex",
+          label: "Codex Dual 1",
+          weeklyPercent: 20,
+        }),
+        auth: { status: "authenticated", email: "dual@example.com", workspaceId: "ws-dual-1" },
+        usageLimits: {
+          checkedAt: IsoDateTime.make("2026-12-06T12:00:00.000Z"),
+          windows: [
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 20,
+              resetsAt: IsoDateTime.make("2026-12-12T00:00:00.000Z"),
+            },
+          ],
+        },
+      };
+      const dualWorkspace2: ServerProvider = {
+        ...makeProvider({
+          id: "codex-dual-2",
+          driver: "codex",
+          label: "Codex Dual 2",
+          weeklyPercent: 45,
+        }),
+        auth: { status: "authenticated", email: "dual@example.com", workspaceId: "ws-dual-2" },
+        usageLimits: {
+          checkedAt: IsoDateTime.make("2026-12-06T12:00:00.000Z"),
+          windows: [
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 45,
+              resetsAt: IsoDateTime.make("2026-12-12T00:00:00.000Z"),
+            },
+          ],
+        },
+      };
+      yield* Ref.set(h.providersRef, [dualWorkspace1, dualWorkspace2]);
+      yield* Ref.set(h.usageLimitSourcesRef, [
+        {
+          id: UsageLimitSourceId.make("cliproxy-dual"),
+          kind: "cliproxy",
+          label: "CLIProxy",
+          checkedAt: IsoDateTime.make("2026-12-06T12:20:00.000Z"),
+          accounts: [
+            {
+              id: "codex-dual-no-ws.json",
+              driver: ProviderDriverKind.make("codex"),
+              email: "dual@example.com",
+              usageLimits: {
+                checkedAt: IsoDateTime.make("2026-12-06T12:20:00.000Z"),
+                windows: [
+                  {
+                    id: "weekly",
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 95,
+                    resetsAt: IsoDateTime.make("2026-12-12T00:00:00.000Z"),
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
+      const { swarm: dualSwarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-dual-ws"),
+        projectId: ProjectId.make("proj-dual-ws"),
+        title: "Dual workspace check",
+        limits: {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          providerQuotas: {
+            "codex-dual-1": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            "codex-dual-2": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          },
+        },
+        heartbeatIntervalSec: 180,
+      });
+      const dualQuotas = yield* monitor.getProviderQuotas(dualSwarm);
+      const q1 = dualQuotas.find((q) => q.providerInstanceId === "codex-dual-1");
+      const q2 = dualQuotas.find((q) => q.providerInstanceId === "codex-dual-2");
+      assert.equal(q1?.weeklyUsedPercent, 20);
+      assert.equal(q1?.state, "ok");
+      assert.equal(q2?.weeklyUsedPercent, 45);
+      assert.equal(q2?.state, "ok");
+      yield* monitor.checkSpawnAdmission(dualSwarm, ProviderInstanceId.make("codex-dual-1"));
+      yield* monitor.checkSpawnAdmission(dualSwarm, ProviderInstanceId.make("codex-dual-2"));
     }).pipe(Effect.provide(h.layer));
   },
 );

@@ -417,6 +417,7 @@ const make = Effect.gen(function* () {
         isOrchestrator,
         role,
         depth,
+        createdAt: IsoDateTime.make(DateTime.formatIso(shell.createdAt)),
         updatedAt: IsoDateTime.make(DateTime.formatIso(shell.updatedAt)),
       };
     });
@@ -1198,40 +1199,28 @@ const make = Effect.gen(function* () {
     swarm: SwarmRecord,
     workspaceRoot: string | null,
   ) {
-    const [data, chats, quotas, compute] = yield* Effect.all([
-      boardStore.listSwarmData(swarm.id),
-      buildChatSummaries(swarm),
-      quotaMonitor.getProviderQuotas(swarm),
-      quotaMonitor.getComputeState(swarm),
-    ]);
+    const data = yield* boardStore.listSwarmData(swarm.id);
     const generalChannel = data.channels.find((c) => c.name === "general");
     const generalMessages = (
       generalChannel
         ? data.messages.filter((m) => m.channelId === generalChannel.id)
         : data.messages
-    ).slice(-15);
-    const counts = {
-      open: data.tasks.filter((t) => t.status === "open").length,
-      inProgress: data.tasks.filter((t) => t.status === "in_progress").length,
-      blocked: data.tasks.filter((t) => t.status === "blocked").length,
-      done: data.tasks.filter((t) => t.status === "done").length,
-      cancelled: data.tasks.filter((t) => t.status === "cancelled").length,
-    };
-    const taskLines = data.tasks
-      .slice(-30)
-      .map((t) => `- ${t.key} [${t.status}] (${t.priority}): ${t.title}`)
+    ).slice(-12);
+    const activeTaskLines = data.tasks
+      .filter((t) => t.status === "in_progress" || t.status === "blocked")
+      .slice(-10)
+      .map((t) => `- [${t.status}] ${t.title}`)
+      .join("\n");
+    const recentlyDoneLines = data.tasks
+      .filter((t) => t.status === "done")
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 5)
+      .map((t) => `- ${t.title}`)
       .join("\n");
     const messageLines = generalMessages
       .map(
         (m) =>
-          `- [${m.createdAt}] ${m.authorLabel}: ${m.body.replace(/\s+/g, " ").trim().slice(0, 400)}`,
-      )
-      .join("\n");
-    const quotaLines = quotas
-      .filter((q) => q.enabled)
-      .map(
-        (q) =>
-          `- ${q.label}: ${q.state} weekly=${q.weeklyUsedPercent === null ? "n/a" : `${q.weeklyUsedPercent.toFixed(0)}%`}/${q.hardLimitPercent}%`,
+          `- [${m.createdAt}] ${m.authorLabel}: ${m.body.replace(/\s+/g, " ").trim().slice(0, 320)}`,
       )
       .join("\n");
     const prevHtml = swarm.dashboardHtml
@@ -1241,33 +1230,26 @@ const make = Effect.gen(function* () {
       : null;
 
     return [
-      `Update the live HTML dashboard for swarm "${swarm.title}" (status: ${swarm.status}, started: ${swarm.createdAt}, updates so far: ${swarm.dashboardUpdateCount}).`,
+      `Update the live HTML overview dashboard for swarm "${swarm.title}" (status: ${swarm.status}).`,
       workspaceRoot
-        ? `Workspace root: ${workspaceRoot}. Read files under notes/ (if present) READ-ONLY to extract real metrics, experiment/benchmark history, findings, security checks, or changelog items. Never edit files or call swarm/board write tools.`
+        ? `Workspace root: ${workspaceRoot}. Only read top-level notes if needed for headline progress numbers; never edit files or call swarm/board write tools.`
         : "Do not edit files or modify the swarm board.",
       `Brief:\n${swarm.brief.trim() || "(none)"}`,
-      `Tasks (open=${counts.open}, in_progress=${counts.inProgress}, blocked=${counts.blocked}, done=${counts.done}, cancelled=${counts.cancelled}):\n${taskLines || "(none)"}`,
-      `Chats (${chats.filter((c) => !c.isOrchestrator).length} workers):\n${
-        chats
-          .filter((c) => !c.isOrchestrator)
-          .slice(0, 20)
-          .map(
-            (c) =>
-              `- ${c.workerKey ? `${c.workerKey} ` : ""}${c.title} [${c.status}] (${c.modelLabel})`,
-          )
-          .join("\n") || "(none)"
-      }`,
-      `Resources: CPU ${compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}%\n${quotaLines}`,
-      `Recent #general messages:\n${messageLines || "(none)"}`,
+      `Currently active focus:\n${activeTaskLines || "(none)"}`,
+      `Recently completed milestones (titles only; do not show task counts):\n${recentlyDoneLines || "(none)"}`,
+      `Recent #general updates:\n${messageLines || "(none)"}`,
       prevHtml
-        ? `Previous dashboard HTML to evolve cleanly (preserve helpful layout & historical series if still valid):\n\`\`\`html\n${prevHtml}\n\`\`\``
+        ? `Previous dashboard HTML (keep valid headline trend data if still useful, and simplify away any extra title, redundant UI stats, or deep technical sections):\n\`\`\`html\n${prevHtml}\n\`\`\``
         : "",
       [
         "Output requirements:",
         "- Return ONLY one complete, self-contained HTML document (`<!doctype html><html>...</html>`) wrapped in a ```html fenced block.",
-        "- Match a dark `#111111` charcoal theme (`color-scheme: dark`, crisp `#18181b` cards, subtle `#27272a` borders, clean system sans + monospace numbers).",
-        "- Zero external CDNs, fonts, images, or fetch calls (strict CSP blocks network requests). Draw charts using inline SVG or inline Canvas JS.",
-        "- Adapt sections dynamically to the domain (e.g. score trajectory & experiment stats for hillclimbing; coverage, findings & severity breakdown for security; milestones, changelog & test status for product engineering).",
+        "- Keep it to a quick, scannable high-level overview: headline progress toward the goal (key metric or milestone vs. target), at most one clean trend/progress chart when measurable, and 2 to 4 plain-language bullets on current focus and any decision waiting on the user.",
+        "- Do NOT add a page title, swarm name heading, or hero header banner (the Swarm UI already has a header); start directly with the overview content.",
+        "- Do NOT include deep technical details: omit granular findings, component-by-component histories, file paths, commit hashes, experiment logs, or long timelines.",
+        "- Do NOT show stats already displayed in the Swarm UI: omit completed/open/in-progress/blocked task counts, agent/chat counts, dashboard update counts, CPU/RAM metrics, and provider quota usage.",
+        "- Match a dark `#111111` charcoal theme (`color-scheme: dark`, crisp `#18181b` cards, subtle `#27272a` borders, compact padding, clean system sans + monospace numbers).",
+        "- Zero external CDNs, fonts, images, or fetch calls (strict CSP blocks network requests). Draw any chart using inline SVG.",
       ].join("\n"),
     ]
       .filter(Boolean)

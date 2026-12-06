@@ -273,6 +273,7 @@ function makeRuntimeHarness(options?: {
               },
               forkedFrom: null,
               tags: input.tags ?? [],
+              createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
               updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             } as unknown as OrchestrationV2ThreadShell;
             yield* Ref.update(shellsRef, (list) => [...list, shell]);
@@ -316,6 +317,7 @@ function makeRuntimeHarness(options?: {
                   status: "idle",
                   activeRunId: null,
                   tags: [SWARM_ROOT_TAG],
+                  createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
                   updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
                 } as unknown as OrchestrationV2ThreadShell),
             ),
@@ -391,6 +393,7 @@ function makeRuntimeHarness(options?: {
                     status: "idle",
                     activeRunId: null,
                     tags: applyTag([]),
+                    createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
                     updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
                   } as unknown as OrchestrationV2ThreadShell,
                 ];
@@ -1919,6 +1922,7 @@ it.effect(
             },
             forkedFrom: null,
             tags: [swarmTagForId(swarmId), SWARM_DASHBOARD_TAG],
+            createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
           } as unknown as OrchestrationV2ThreadShell,
           {
@@ -1937,6 +1941,7 @@ it.effect(
             },
             forkedFrom: { type: "node", nodeId: "node:delegate-1" },
             tags: [swarmTagForId(swarmId)],
+            createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
           } as unknown as OrchestrationV2ThreadShell,
           {
@@ -1956,6 +1961,7 @@ it.effect(
             },
             forkedFrom: null,
             tags: [swarmTagForId(swarmId)],
+            createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
           } as unknown as OrchestrationV2ThreadShell,
         ]);

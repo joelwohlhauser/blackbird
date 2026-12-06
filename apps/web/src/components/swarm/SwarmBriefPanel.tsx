@@ -1,17 +1,28 @@
-import { SWARM_BRIEF_MAX_CHARS } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type ScopedThreadRef,
+  SWARM_BRIEF_MAX_CHARS,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { FileTextIcon, PencilIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
+import { SwarmMarkdown } from "./SwarmMarkdown";
 
 export function SwarmBriefPanel({
   brief,
   onUpdateBrief,
+  cwd,
+  environmentId,
+  threadRef,
 }: {
   readonly brief: string;
   readonly onUpdateBrief: (brief: string) => Promise<void>;
+  readonly cwd?: string | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
   const [editing, setEditing] = useState(false);
@@ -109,8 +120,13 @@ export function SwarmBriefPanel({
           </div>
         </form>
       ) : brief.trim() ? (
-        <div className="min-w-0 overflow-y-auto rounded-lg border border-border/50 bg-card/40 p-3 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground/90">
-          {brief}
+        <div className="min-w-0 overflow-y-auto rounded-lg border border-border/50 bg-card/40 p-3">
+          <SwarmMarkdown
+            text={brief}
+            cwd={cwd}
+            environmentId={environmentId}
+            threadRef={threadRef}
+          />
         </div>
       ) : (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">

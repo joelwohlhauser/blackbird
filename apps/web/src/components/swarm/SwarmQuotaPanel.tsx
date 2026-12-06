@@ -5,12 +5,15 @@ import type {
   SwarmProviderLiveQuota,
   SwarmProviderQuotaPolicy,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
+import { useGT, useMessages } from "gt-react";
 import { BanIcon, ShieldAlertIcon, TimerIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { Badge } from "../ui/badge";
 import { DraftInput } from "../ui/draft-input";
 import { Switch } from "../ui/switch";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SwarmMetricChart } from "./SwarmMetricChart";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
@@ -42,6 +45,20 @@ function clampPercent(raw: number, fallback: number): number {
   return Math.max(0, Math.min(100, Math.round(raw)));
 }
 
+function formatQuotaResetLabel(
+  resetsAt: string,
+  nowMs: number,
+  gt: ReturnType<typeof useGT>,
+  m: ReturnType<typeof useMessages>,
+): string | null {
+  const targetMs = Date.parse(resetsAt);
+  if (!Number.isFinite(targetMs)) return null;
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return gt("Resets now");
+  if (diffMs < 60_000) return gt("Resets momentarily");
+  return gt("Resets in {duration}", { duration: formatDuration(diffMs, m) });
+}
+
 export function SwarmQuotaPanel({
   quotas,
   limits,
@@ -60,6 +77,13 @@ export function SwarmQuotaPanel({
   readonly onUpdateLimits: (next: SwarmLimits) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes relative quota reset countdowns once per minute while mounted
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
   const tierLabels = {
     primary: gt("Primary"),
     rare: gt("Rare"),
@@ -184,7 +208,7 @@ export function SwarmQuotaPanel({
                 className="flex min-w-0 flex-col justify-between gap-3 rounded-lg border border-border/70 bg-card/50 p-3.5"
               >
                 <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <span className="text-sm font-medium wrap-anywhere text-foreground">
@@ -253,23 +277,35 @@ export function SwarmQuotaPanel({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1">
-                      {quota.weeklyResetsAt ? (
-                        <>
-                          <TimerIcon className="size-3" />
-                          {gt("Resets {time}", {
-                            time: new Date(quota.weeklyResetsAt).toLocaleString([], {
-                              month: "short",
-                              day: "numeric",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            }),
-                          })}
-                        </>
-                      ) : (
-                        <span>{gt("No reset timestamp")}</span>
-                      )}
-                    </span>
+                    {(() => {
+                      const resetLabel = quota.weeklyResetsAt
+                        ? formatQuotaResetLabel(quota.weeklyResetsAt, nowMs, gt, m)
+                        : null;
+                      if (!resetLabel || !quota.weeklyResetsAt) {
+                        return (
+                          <span className="inline-flex items-center gap-1">
+                            <span>{gt("No reset timestamp")}</span>
+                          </span>
+                        );
+                      }
+                      const absoluteReset = new Date(quota.weeklyResetsAt).toLocaleString([], {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      });
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={<span className="inline-flex items-center gap-1" />}
+                          >
+                            <TimerIcon className="size-3" />
+                            {resetLabel}
+                          </TooltipTrigger>
+                          <TooltipPopup>{absoluteReset}</TooltipPopup>
+                        </Tooltip>
+                      );
+                    })()}
                     {quota.sessionUsedPercent !== null ? (
                       <Badge variant="outline" size="sm">
                         {gt("5h session: {pct}% (pacing only)", {

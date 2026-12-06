@@ -1925,6 +1925,46 @@ code {
   color: var(--contrast-muted-foreground);
 }
 
+/* Compact, subordinate markdown styling for Swarm tab content so agent prose
+   and headings never visually compete with Swarm UI headers and chrome. */
+.chat-markdown.swarm-markdown {
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.chat-markdown.swarm-markdown :is(p, ul, ol, blockquote, pre, .chat-markdown-table-container) {
+  margin: 0.4rem 0;
+}
+
+.chat-markdown.swarm-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.7rem 0 0.25rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.chat-markdown.swarm-markdown :is(h1, h2, h3, h4) {
+  font-size: 0.8125rem;
+}
+
+.chat-markdown.swarm-markdown :is(h5, h6) {
+  font-size: 0.75rem;
+  color: var(--contrast-muted-foreground);
+}
+
+.chat-markdown.swarm-markdown blockquote {
+  border-inline-start: 2px solid color-mix(in srgb, var(--contrast-border) 80%, transparent);
+  padding-inline-start: 0.625rem;
+  color: var(--contrast-muted-foreground);
+}
+
+.chat-markdown.swarm-markdown table {
+  font-size: 0.75rem;
+}
+
+.chat-markdown.swarm-markdown :is(th, td) {
+  padding: 0.3rem 0.5rem;
+}
+
 :is(.chat-markdown, .composer-tiptap) ul {
   /* Reset for nested uls under a widened ol. --list-gutter is an inherited
      custom property, so without this a task-list under a multi-digit ordered
