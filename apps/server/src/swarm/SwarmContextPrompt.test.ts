@@ -297,11 +297,19 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "resets in Xh");
   assert.include(rootPrompt, "gardener/librarian");
   assert.include(rootPrompt, "3-line map");
+  assert.include(rootPrompt, "Pacing, exploration & assignment detail");
+  assert.include(rootPrompt, "don't idle on one worker");
+  assert.include(rootPrompt, "Match each worker assignment to task familiarity");
+  assert.include(rootPrompt, "exploring bolder or alternative paths");
+  assert.include(rootPrompt, "Pending user decisions");
+  assert.include(rootPrompt, "repeat it at the end of every update");
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),
     isRoot: false,
   });
+  assert.include(workerPrompt, "Validate cheaply first");
+  assert.include(workerPrompt, "stop early and record why");
   assert.include(workerPrompt, "[Swarm Wrap-Up]");
   assert.include(workerPrompt, "ruled-out dead ends in workspace `notes/`");
   assert.include(workerPrompt, "unverified hypotheses from verified claims");

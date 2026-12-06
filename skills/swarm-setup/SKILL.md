@@ -30,4 +30,4 @@ Give the swarm ground truth and a fast feedback loop:
 
 ## 5. Hand off a kickoff prompt
 
-Name the project to open as a Swarm thread, and output a short, high-level markdown kickoff prompt in a code block. Include the goal, guardrails, what is already set up (paths, credentials, running services), and when to stop. Keep it high level: no architecture spec and no worker split.
+Name the project to open as a Swarm thread, and output a short, high-level markdown kickoff prompt in a code block. Include the goal, guardrails, decision rights (what the swarm decides on its own, what needs human approval, and what safe prep continues while waiting, such as packaging artifacts locally), what is already set up (paths, credentials, running services), and when to stop. Keep it high level: no architecture spec and no worker split.
