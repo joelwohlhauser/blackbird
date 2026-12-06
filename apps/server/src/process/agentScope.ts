@@ -113,6 +113,18 @@ function swarmSliceTasksMax(ancestorPidsMax: number | null | undefined): number 
   return Math.min(SWARM_TASKS_MAX_CAP, floored, Math.max(64, Math.floor(floored * 0.5)));
 }
 
+function swarmSliceCpuQuotaPercent(maxCpuPercent: number, cpuCount: number): number {
+  const clampedCpu = Math.max(1, Math.min(100, maxCpuPercent));
+  const effectiveCpuCount = Math.max(0.1, cpuCount);
+  return Math.max(1, Math.round((clampedCpu / 100) * effectiveCpuCount * 100));
+}
+
+function swarmSliceEffectiveCpuPercent(maxCpuPercent: number, cpuCount: number): number {
+  const effectiveCpuCount = Math.max(0.1, cpuCount);
+  const cpuQuotaPercent = swarmSliceCpuQuotaPercent(maxCpuPercent, effectiveCpuCount);
+  return Math.min(100, Math.round((cpuQuotaPercent / effectiveCpuCount) * 10) / 10);
+}
+
 export function swarmSliceResourceProperties(
   limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
   context: {
@@ -121,9 +133,7 @@ export function swarmSliceResourceProperties(
     readonly ancestorPidsMax?: number | null;
   },
 ): ReadonlyArray<string> {
-  const clampedCpu = Math.max(1, Math.min(100, limits.maxCpuPercent));
-  const effectiveCpuCount = Math.max(0.1, context.cpuCount);
-  const cpuQuotaPercent = Math.max(1, Math.round((clampedCpu / 100) * effectiveCpuCount * 100));
+  const cpuQuotaPercent = swarmSliceCpuQuotaPercent(limits.maxCpuPercent, context.cpuCount);
   const memoryMaxBytes = swarmSliceMemoryMaxBytes(
     limits.maxMemoryPercent,
     context.memoryLimitBytes,
@@ -433,6 +443,7 @@ export const make = Effect.gen(function* () {
       );
       let appliedSwarmKey: string | undefined;
       let appliedParentBackstop: number | undefined;
+      let appliedSwarmMaxCpuPercent: number | null = null;
       const swarmLimitsLock = yield* Semaphore.make(1);
       const applySwarmSliceLimits = (
         limits: { readonly maxCpuPercent: number; readonly maxMemoryPercent: number },
@@ -460,6 +471,10 @@ export const make = Effect.gen(function* () {
             const applied = yield* setSwarmProperties(props);
             if (applied) {
               appliedSwarmKey = key;
+              appliedSwarmMaxCpuPercent = swarmSliceEffectiveCpuPercent(
+                limits.maxCpuPercent,
+                hostLimits.cpuCount,
+              );
             }
           }),
         );
@@ -476,8 +491,10 @@ export const make = Effect.gen(function* () {
         systemctl,
         runtimeDir,
         supportsOomPolicy,
+        readEffectiveHostLimits,
         applyMemoryLimits,
         applySwarmSliceLimits,
+        getAppliedSwarmMaxCpuPercent: () => appliedSwarmMaxCpuPercent,
       };
     }),
   );
@@ -778,13 +795,37 @@ export const make = Effect.gen(function* () {
         yield* scope.applySwarmSliceLimits(swarmLimits, true);
       }
     }),
-    swarmSliceStatus: () =>
-      systemd.pipe(
-        Effect.map((scope) => ({
-          sliceName: scope ? swarmSlice : null,
-          linuxCgroupActive: scope !== undefined,
-        })),
-      ),
+    swarmSliceStatus: Effect.fn("AgentScope.swarmSliceStatus")(function* () {
+      const scope = yield* systemd;
+      if (scope === undefined) {
+        return {
+          sliceName: null,
+          linuxCgroupActive: false,
+          cpuUsageMicros: null,
+          cpuCapacityCores: null,
+          appliedMaxCpuPercent: null,
+        };
+      }
+      if (swarmSliceControlGroup === undefined) {
+        swarmSliceControlGroup = yield* readSliceControlGroup(scope.systemctl, swarmSlice);
+      }
+      const [hostLimits, cpuStatText] = yield* Effect.all([
+        scope.readEffectiveHostLimits,
+        swarmSliceControlGroup === undefined
+          ? Effect.succeed("")
+          : fileSystem
+              .readFileString(path.join("/sys/fs/cgroup", swarmSliceControlGroup, "cpu.stat"))
+              .pipe(Effect.orElseSucceed(() => "")),
+      ]);
+      const cpuUsageMicros = parseCgroupCounter(cpuStatText, "usage_usec") ?? null;
+      return {
+        sliceName: swarmSlice,
+        linuxCgroupActive: true,
+        cpuUsageMicros,
+        cpuCapacityCores: hostLimits.cpuCount,
+        appliedMaxCpuPercent: scope.getAppliedSwarmMaxCpuPercent(),
+      };
+    }),
   } satisfies AgentScopeShape;
 });
 

@@ -252,7 +252,12 @@ function classifyProviderQuotaState(input: {
 function computeSnapshotFromHost(
   swarm: SwarmRecord,
   host: Effect.Success<HostResources.HostResources["Service"]["read"]>,
-  sliceStatus: { readonly sliceName: string | null; readonly linuxCgroupActive: boolean },
+  sliceStatus: {
+    readonly sliceName: string | null;
+    readonly linuxCgroupActive: boolean;
+  },
+  swarmCpuPercent: number | null,
+  effectiveMaxCpuPercent: number,
 ): SwarmComputeLiveState {
   const cpuPercent =
     host.cpuUtilization === null ? null : Math.round(host.cpuUtilization * 1000) / 10;
@@ -264,11 +269,13 @@ function computeSnapshotFromHost(
       : 0;
   return {
     cpuPercent,
+    swarmCpuPercent,
     memoryPercent,
     cpuCount: host.cpuCount,
     totalMemoryBytes: host.totalMemoryBytes,
     availableMemoryBytes: host.availableMemoryBytes,
     maxCpuPercent: swarm.limits.compute.maxCpuPercent,
+    effectiveMaxCpuPercent,
     maxMemoryPercent: swarm.limits.compute.maxMemoryPercent,
     sliceName: sliceStatus.sliceName,
     linuxCgroupActive: sliceStatus.linuxCgroupActive,
@@ -293,6 +300,85 @@ const make = Effect.gen(function* () {
   const lastWeeklyWindowRef = yield* Ref.make(
     new Map<string, { readonly resetsAt: string | null; readonly usedPercent: number | null }>(),
   );
+  const lastSwarmCpuRef = yield* Ref.make<{
+    readonly atNanos: bigint;
+    readonly usageMicros: number;
+    readonly lastPercent: number | null;
+  } | null>(null);
+
+  const readSwarmSliceStatus = () =>
+    agentScope.swarmSliceStatus?.() ??
+    Effect.succeed({
+      sliceName: null,
+      linuxCgroupActive: false,
+      cpuUsageMicros: null,
+      cpuCapacityCores: null,
+      appliedMaxCpuPercent: null,
+    });
+
+  const sampleSwarmCpuPercent = Effect.fn("SwarmQuotaMonitor.sampleSwarmCpuPercent")(function* (
+    cpuUsageMicros: number | null | undefined,
+    cpuCapacityCores: number,
+  ) {
+    if (
+      cpuUsageMicros == null ||
+      !Number.isFinite(cpuUsageMicros) ||
+      !Number.isFinite(cpuCapacityCores) ||
+      cpuCapacityCores <= 0
+    ) {
+      yield* Ref.set(lastSwarmCpuRef, null);
+      return null;
+    }
+    const nowNanos = yield* Clock.monotonicTimeNanos;
+    return yield* Ref.modify(lastSwarmCpuRef, (prev) => {
+      if (prev === null) {
+        return [null, { atNanos: nowNanos, usageMicros: cpuUsageMicros, lastPercent: null }];
+      }
+      const deltaMicros = cpuUsageMicros - prev.usageMicros;
+      if (deltaMicros < 0) {
+        // Slice was recreated and usage_usec restarted; never reuse the previous slice's reading.
+        return [null, { atNanos: nowNanos, usageMicros: cpuUsageMicros, lastPercent: null }];
+      }
+      const elapsedNanos = nowNanos - prev.atNanos;
+      if (elapsedNanos < 0n) {
+        return [null, { atNanos: nowNanos, usageMicros: cpuUsageMicros, lastPercent: null }];
+      }
+      if (elapsedNanos < 1_000_000_000n) {
+        return [prev.lastPercent, prev];
+      }
+      const elapsedMicros = Number(elapsedNanos) / 1_000;
+      const rawPercent = (deltaMicros / (elapsedMicros * cpuCapacityCores)) * 100;
+      const clamped = Math.max(0, Math.min(100, Math.round(rawPercent * 10) / 10));
+      return [clamped, { atNanos: nowNanos, usageMicros: cpuUsageMicros, lastPercent: clamped }];
+    });
+  });
+
+  const resolveEffectiveMaxCpuPercent = (
+    swarm: SwarmRecord,
+    activeSwarms: ReadonlyArray<SwarmRecord>,
+    sliceStatus: {
+      readonly linuxCgroupActive: boolean;
+      readonly appliedMaxCpuPercent?: number | null | undefined;
+    },
+  ): number => {
+    if (!sliceStatus.linuxCgroupActive) {
+      return swarm.limits.compute.maxCpuPercent;
+    }
+    if (
+      sliceStatus.appliedMaxCpuPercent != null &&
+      Number.isFinite(sliceStatus.appliedMaxCpuPercent)
+    ) {
+      return sliceStatus.appliedMaxCpuPercent;
+    }
+    if (activeSwarms.length === 0) {
+      return swarm.limits.compute.maxCpuPercent;
+    }
+    let tightest = activeSwarms[0]!.limits.compute.maxCpuPercent;
+    for (const active of activeSwarms.slice(1)) {
+      tightest = Math.min(tightest, active.limits.compute.maxCpuPercent);
+    }
+    return tightest;
+  };
 
   const updateBurnRate = Effect.fn("SwarmQuotaMonitor.updateBurnRate")(function* (
     providerInstanceId: ProviderInstanceId,
@@ -636,6 +722,7 @@ const make = Effect.gen(function* () {
       yield* boardStore.appendMetricSample(swarm.id, {
         sampledAt: nowIso,
         cpuPercent: compute.cpuPercent,
+        swarmCpuPercent: compute.swarmCpuPercent ?? null,
         memoryPercent: compute.memoryPercent,
         providerWeeklyPercent,
       });
@@ -857,9 +944,7 @@ const make = Effect.gen(function* () {
         providers: providerRegistry.getProviders,
         sources: usageLimitSources.current,
         host: hostResources.read,
-        sliceStatus:
-          agentScope.swarmSliceStatus?.() ??
-          Effect.succeed({ sliceName: null, linuxCgroupActive: false }),
+        sliceStatus: readSwarmSliceStatus(),
       });
     },
   );
@@ -870,8 +955,22 @@ const make = Effect.gen(function* () {
       if (activeSwarms.length === 0) return;
       const { providers, sources, host, sliceStatus } = yield* refreshActiveProviders();
       const nowMs = yield* Clock.currentTimeMillis;
+      const cpuCapacityCores =
+        sliceStatus.cpuCapacityCores != null && sliceStatus.cpuCapacityCores > 0
+          ? sliceStatus.cpuCapacityCores
+          : host.cpuCount;
+      const swarmCpuPercent = yield* sampleSwarmCpuPercent(
+        sliceStatus.cpuUsageMicros,
+        cpuCapacityCores,
+      );
       for (const swarm of activeSwarms) {
-        const compute = computeSnapshotFromHost(swarm, host, sliceStatus);
+        const compute = computeSnapshotFromHost(
+          swarm,
+          host,
+          sliceStatus,
+          swarmCpuPercent,
+          resolveEffectiveMaxCpuPercent(swarm, activeSwarms, sliceStatus),
+        );
         yield* reconcileSwarm(swarm, providers, sources, compute, nowMs);
       }
     }),
@@ -882,9 +981,27 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const swarmOpt = yield* boardStore.getSwarm(swarmId);
         if (swarmOpt._tag !== "Some") return;
-        const { providers, sources, host, sliceStatus } = yield* refreshActiveProviders();
-        const nowMs = yield* Clock.currentTimeMillis;
-        const compute = computeSnapshotFromHost(swarmOpt.value, host, sliceStatus);
+        const [activeSwarms, refreshed, nowMs] = yield* Effect.all([
+          boardStore.listSwarms({ includeEnded: false }),
+          refreshActiveProviders(),
+          Clock.currentTimeMillis,
+        ]);
+        const { providers, sources, host, sliceStatus } = refreshed;
+        const cpuCapacityCores =
+          sliceStatus.cpuCapacityCores != null && sliceStatus.cpuCapacityCores > 0
+            ? sliceStatus.cpuCapacityCores
+            : host.cpuCount;
+        const swarmCpuPercent = yield* sampleSwarmCpuPercent(
+          sliceStatus.cpuUsageMicros,
+          cpuCapacityCores,
+        );
+        const compute = computeSnapshotFromHost(
+          swarmOpt.value,
+          host,
+          sliceStatus,
+          swarmCpuPercent,
+          resolveEffectiveMaxCpuPercent(swarmOpt.value, activeSwarms, sliceStatus),
+        );
         yield* reconcileSwarm(swarmOpt.value, providers, sources, compute, nowMs);
       }),
     );
@@ -903,12 +1020,26 @@ const make = Effect.gen(function* () {
   const getComputeState = Effect.fn("SwarmQuotaMonitor.getComputeState")(function* (
     swarm: SwarmRecord,
   ) {
-    const [host, sliceStatus] = yield* Effect.all([
+    const [host, sliceStatus, activeSwarms] = yield* Effect.all([
       hostResources.read,
-      agentScope.swarmSliceStatus?.() ??
-        Effect.succeed({ sliceName: null, linuxCgroupActive: false }),
+      readSwarmSliceStatus(),
+      boardStore.listSwarms({ includeEnded: false }),
     ]);
-    return computeSnapshotFromHost(swarm, host, sliceStatus);
+    const cpuCapacityCores =
+      sliceStatus.cpuCapacityCores != null && sliceStatus.cpuCapacityCores > 0
+        ? sliceStatus.cpuCapacityCores
+        : host.cpuCount;
+    const swarmCpuPercent = yield* sampleSwarmCpuPercent(
+      sliceStatus.cpuUsageMicros,
+      cpuCapacityCores,
+    );
+    return computeSnapshotFromHost(
+      swarm,
+      host,
+      sliceStatus,
+      swarmCpuPercent,
+      resolveEffectiveMaxCpuPercent(swarm, activeSwarms, sliceStatus),
+    );
   });
 
   const canSpawnAny = Effect.fn("SwarmQuotaMonitor.canSpawnAny")(function* (swarm: SwarmRecord) {

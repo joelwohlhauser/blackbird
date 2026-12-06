@@ -678,7 +678,7 @@ describe("AgentScope service", () => {
     "routes swarm threads and sliceClass=swarm into the sibling swarm slice and updates limits live",
     () => {
       memory.total = 16 * GiB;
-      return withFakeSystemd(({ scope, calls, stateDir }) =>
+      return withFakeSystemd(({ scope, units, calls, cgroupRoot, stateDir }) =>
         Effect.gen(function* () {
           const expectedSwarmSlice = ownedSwarmSlice(stateDir);
           const normal = yield* scope.wrap({
@@ -733,11 +733,62 @@ describe("AgentScope service", () => {
           expect(parentBackstops.length).toBeGreaterThanOrEqual(1);
 
           const status = yield* scope.swarmSliceStatus!();
-          expect(status).toEqual({ sliceName: expectedSwarmSlice, linuxCgroupActive: true });
+          expect(status).toEqual({
+            sliceName: expectedSwarmSlice,
+            linuxCgroupActive: true,
+            cpuUsageMicros: null,
+            cpuCapacityCores: expect.any(Number),
+            appliedMaxCpuPercent: 30,
+          });
+          expect(status.cpuCapacityCores).toBeGreaterThan(0);
+
+          units.set(expectedSwarmSlice, {
+            activeState: "active",
+            result: "success",
+            controlGroup: "/swarm",
+          });
+          NodeFS.mkdirSync(NodePath.join(cgroupRoot, "swarm"), { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(cgroupRoot, "swarm", "cpu.stat"),
+            "usage_usec 48000000\nuser_usec 47000000\nsystem_usec 1000000\n",
+          );
+          const statusWithUsage = yield* scope.swarmSliceStatus!();
+          expect(statusWithUsage).toEqual({
+            sliceName: expectedSwarmSlice,
+            linuxCgroupActive: true,
+            cpuUsageMicros: 48_000_000,
+            cpuCapacityCores: status.cpuCapacityCores,
+            appliedMaxCpuPercent: 30,
+          });
         }),
       );
     },
   );
+
+  it.effect("derives appliedMaxCpuPercent from the rounded CPUQuota sent to systemd", () => {
+    memory.total = 8 * GiB;
+    const procSelfCgroup =
+      "0::/user.slice/user-1000.slice/user@1000.service/app.slice/server.service\n";
+    return withFakeSystemd(
+      ({ scope, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const userSliceDir = NodePath.join(cgroupRoot, "user.slice/user-1000.slice");
+          const serverUnitDir = NodePath.join(
+            userSliceDir,
+            "user@1000.service/app.slice/server.service",
+          );
+          NodeFS.mkdirSync(serverUnitDir, { recursive: true });
+          // 0.5 cores effective capacity: requested 5% rounds to CPUQuota=3%, which is 6% of 0.5 cores.
+          NodeFS.writeFileSync(NodePath.join(userSliceDir, "cpu.max"), "50000 100000\n");
+
+          yield* scope.updateSwarmLimits!({ maxCpuPercent: 5, maxMemoryPercent: 50 });
+          const status = yield* scope.swarmSliceStatus!();
+          expect(status.cpuCapacityCores).toBe(0.5);
+          expect(status.appliedMaxCpuPercent).toBe(6);
+        }),
+      { procSelfCgroup },
+    );
+  });
 
   it.effect("clamps agent and swarm slices to ancestor cgroup limits rather than host RAM", () => {
     memory.total = 32 * GiB;

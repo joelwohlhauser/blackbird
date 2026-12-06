@@ -103,6 +103,9 @@ function makeHarness(initial: {
   readonly hostCpu?: number | null;
   readonly hostMemUsedRatio?: number;
   readonly linuxCgroupActive?: boolean;
+  readonly swarmCpuUsageMicros?: number | null;
+  readonly swarmCpuCapacityCores?: number | null;
+  readonly appliedMaxCpuPercent?: number | null;
   readonly childThreads?: ReadonlyArray<{
     readonly threadId: ThreadId;
     readonly providerInstanceId: ProviderInstanceId;
@@ -119,6 +122,13 @@ function makeHarness(initial: {
     availableMemoryBytes: Math.round((1 - (initial.hostMemUsedRatio ?? 0.3)) * 16_000_000_000),
   });
   const cgroupRef = Ref.makeUnsafe(initial.linuxCgroupActive ?? false);
+  const swarmCpuUsageMicrosRef = Ref.makeUnsafe<number | null>(initial.swarmCpuUsageMicros ?? null);
+  const swarmCpuCapacityCoresRef = Ref.makeUnsafe<number | null>(
+    initial.swarmCpuCapacityCores ?? null,
+  );
+  const appliedMaxCpuPercentRef = Ref.makeUnsafe<number | null>(
+    initial.appliedMaxCpuPercent ?? null,
+  );
   const childThreadsRef = Ref.makeUnsafe(initial.childThreads ?? []);
   const dispatchesRef = Ref.makeUnsafe<Array<Record<string, unknown>>>([]);
   const interruptsRef = Ref.makeUnsafe<Array<ThreadId>>([]);
@@ -220,10 +230,18 @@ function makeHarness(initial: {
         unregisterSwarmThread: () => Effect.void,
         updateSwarmLimits: () => Effect.void,
         swarmSliceStatus: () =>
-          Ref.get(cgroupRef).pipe(
-            Effect.map((active) => ({
+          Effect.all([
+            Ref.get(cgroupRef),
+            Ref.get(swarmCpuUsageMicrosRef),
+            Ref.get(swarmCpuCapacityCoresRef),
+            Ref.get(appliedMaxCpuPercentRef),
+          ]).pipe(
+            Effect.map(([active, cpuUsageMicros, cpuCapacityCores, appliedMaxCpuPercent]) => ({
               sliceName: active ? "app-t3code-swarm-test.slice" : null,
               linuxCgroupActive: active,
+              cpuUsageMicros,
+              cpuCapacityCores,
+              appliedMaxCpuPercent,
             })),
           ),
       }),
@@ -236,6 +254,9 @@ function makeHarness(initial: {
     usageLimitSourcesRef,
     hostRef,
     cgroupRef,
+    swarmCpuUsageMicrosRef,
+    swarmCpuCapacityCoresRef,
+    appliedMaxCpuPercentRef,
     childThreadsRef,
     dispatchesRef,
     interruptsRef,
@@ -1377,6 +1398,115 @@ it.effect(
       assert.equal(q2?.state, "ok");
       yield* monitor.checkSpawnAdmission(dualSwarm, ProviderInstanceId.make("codex-dual-1"));
       yield* monitor.checkSpawnAdmission(dualSwarm, ProviderInstanceId.make("codex-dual-2"));
+    }).pipe(Effect.provide(h.layer));
+  },
+);
+
+it.effect(
+  "computes swarmCpuPercent from cgroup usage_usec deltas, persists samples, and handles resets",
+  () => {
+    const h = makeHarness({
+      providers: [
+        makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 10 }),
+      ],
+      hostCpu: 0.92,
+      linuxCgroupActive: true,
+      swarmCpuUsageMicros: 100_000_000,
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-swarm-cpu"),
+        projectId: ProjectId.make("proj-swarm-cpu"),
+        title: "Swarm CPU delta check",
+        limits: {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+          providerQuotas: {
+            codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          },
+        },
+        heartbeatIntervalSec: 180,
+      });
+
+      // First sample records the baseline usage_usec.
+      yield* monitor.evaluateNow();
+      const firstCompute = yield* monitor.getComputeState(swarm);
+      assert.equal(firstCompute.cpuPercent, 92);
+      assert.equal(firstCompute.swarmCpuPercent, null);
+
+      // Advance 30s with +192s CPU time across 8 cores = 192 / (30 * 8) = 80.0%.
+      yield* TestClock.adjust("30 seconds");
+      yield* Ref.set(h.swarmCpuUsageMicrosRef, 292_000_000);
+      yield* monitor.evaluateNow();
+
+      const secondCompute = yield* monitor.getComputeState(swarm);
+      assert.equal(secondCompute.swarmCpuPercent, 80);
+
+      // Persisted metric samples include both whole-host CPU % and swarm cgroup CPU %.
+      const persisted = yield* store.listSwarmData(swarm.id);
+      assert.equal(persisted.samples.at(-1)?.cpuPercent, 92);
+      assert.equal(persisted.samples.at(-1)?.swarmCpuPercent, 80);
+
+      // A sub-1s read reuses the last stable reading instead of computing noisy micro-deltas.
+      yield* TestClock.adjust("200 millis");
+      yield* Ref.set(h.swarmCpuUsageMicrosRef, 293_600_000);
+      const subSecond = yield* monitor.getComputeState(swarm);
+      assert.equal(subSecond.swarmCpuPercent, 80);
+
+      // Even within 1s, a counter decrease (slice recreation) resets immediately instead of reusing.
+      yield* TestClock.adjust("200 millis");
+      yield* Ref.set(h.swarmCpuUsageMicrosRef, 5_000_000);
+      const afterFastRestart = yield* monitor.getComputeState(swarm);
+      assert.equal(afterFastRestart.swarmCpuPercent, null);
+
+      // Fractional ancestor capacity (1.5 cores): 80% cap = 1.2 cores = 12s over 10s -> 80.0%.
+      yield* Ref.set(h.swarmCpuCapacityCoresRef, 1.5);
+      yield* TestClock.adjust("10 seconds");
+      yield* Ref.set(h.swarmCpuUsageMicrosRef, 17_000_000);
+      const fractional = yield* monitor.getComputeState(swarm);
+      assert.equal(fractional.swarmCpuPercent, 80);
+
+      // A concurrent tighter swarm (50%) lowers effectiveMaxCpuPercent for both while keeping each swarm's own cap.
+      const { swarm: tighterSwarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-swarm-cpu-tighter"),
+        projectId: ProjectId.make("proj-swarm-cpu-tighter"),
+        title: "Tighter swarm",
+        limits: {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
+          providerQuotas: {
+            codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          },
+        },
+        heartbeatIntervalSec: 180,
+      });
+      const sharedCompute = yield* monitor.getComputeState(swarm);
+      assert.equal(sharedCompute.maxCpuPercent, 80);
+      assert.equal(sharedCompute.effectiveMaxCpuPercent, 50);
+
+      // Once the tighter swarm completes, neither the active swarm nor viewing the completed
+      // swarm's panel folds the ended 50% cap back into the active slice's effective cap.
+      yield* store.updateSwarmState({ swarmId: tighterSwarm.id, status: "completed" });
+      const afterTighterCompleted = yield* monitor.getComputeState(swarm);
+      assert.equal(afterTighterCompleted.effectiveMaxCpuPercent, 80);
+      const completedPanelCompute = yield* monitor.getComputeState(
+        yield* store.requireSwarm(tighterSwarm.id),
+      );
+      assert.equal(completedPanelCompute.maxCpuPercent, 50);
+      assert.equal(completedPanelCompute.effectiveMaxCpuPercent, 80);
+
+      // When AgentScope reports the applied slice cap directly, that single source wins.
+      yield* Ref.set(h.appliedMaxCpuPercentRef, 65);
+      const fromSlice = yield* monitor.getComputeState(swarm);
+      assert.equal(fromSlice.effectiveMaxCpuPercent, 65);
+
+      // Unloaded slice clears the cached baseline cleanly.
+      yield* Ref.set(h.swarmCpuUsageMicrosRef, null);
+      const unloaded = yield* monitor.getComputeState(swarm);
+      assert.equal(unloaded.swarmCpuPercent, null);
     }).pipe(Effect.provide(h.layer));
   },
 );

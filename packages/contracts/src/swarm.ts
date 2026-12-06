@@ -417,11 +417,13 @@ export type SwarmProviderLiveQuota = typeof SwarmProviderLiveQuota.Type;
 
 export const SwarmComputeLiveState = Schema.Struct({
   cpuPercent: Schema.NullOr(Schema.Number),
+  swarmCpuPercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   memoryPercent: Schema.Number,
   cpuCount: NonNegativeInt,
   totalMemoryBytes: NonNegativeInt,
   availableMemoryBytes: NonNegativeInt,
   maxCpuPercent: SwarmComputePercent,
+  effectiveMaxCpuPercent: Schema.optionalKey(SwarmPercent),
   maxMemoryPercent: SwarmComputePercent,
   sliceName: Schema.NullOr(Schema.String),
   linuxCgroupActive: Schema.Boolean,
@@ -431,6 +433,7 @@ export type SwarmComputeLiveState = typeof SwarmComputeLiveState.Type;
 export const SwarmMetricSample = Schema.Struct({
   sampledAt: IsoDateTime,
   cpuPercent: Schema.NullOr(Schema.Number),
+  swarmCpuPercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   memoryPercent: Schema.Number,
   providerWeeklyPercent: Schema.Record(Schema.String, Schema.NullOr(Schema.Number)),
 });

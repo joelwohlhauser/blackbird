@@ -123,6 +123,7 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
     sampled_at TEXT NOT NULL,
     cpu_percent REAL,
+    swarm_cpu_percent REAL,
     memory_percent REAL NOT NULL,
     provider_weekly_percent_json TEXT NOT NULL DEFAULT '{}'
   )`,
@@ -179,6 +180,13 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
   }
   if (!taskColumns.some((col) => col.name === "conclude_sent_at")) {
     yield* sql.unsafe("ALTER TABLE board_tasks ADD COLUMN conclude_sent_at TEXT");
+  }
+
+  const metricSampleColumns = yield* sql.unsafe<{ readonly name: string }>(
+    "PRAGMA table_info(swarm_metric_samples)",
+  );
+  if (!metricSampleColumns.some((col) => col.name === "swarm_cpu_percent")) {
+    yield* sql.unsafe("ALTER TABLE swarm_metric_samples ADD COLUMN swarm_cpu_percent REAL");
   }
 });
 

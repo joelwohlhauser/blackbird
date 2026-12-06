@@ -1464,6 +1464,7 @@ const make = Effect.gen(function* () {
           completionSummary: null,
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, true);
+        yield* syncTightestComputeLimits();
         yield* Ref.update(heartbeatWatermarkRef, (current) => {
           const existing = current.get(swarm.id);
           if (!existing || !existing.allDoneNotified) {
@@ -1490,6 +1491,7 @@ const make = Effect.gen(function* () {
           nextHeartbeatAt: null,
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, false);
+        yield* syncTightestComputeLimits();
         yield* Ref.update(dashboardInFlightRef, (s) => {
           if (!s.has(swarm.id)) return s;
           const next = new Set(s);
@@ -1514,6 +1516,7 @@ const make = Effect.gen(function* () {
           completionSummary: summary,
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, false);
+        yield* syncTightestComputeLimits();
         const shells = yield* listSwarmShells(swarm);
         for (const shell of shells) {
           yield* boardStore.releaseLeasesForThread({
@@ -2941,6 +2944,15 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+      yield* forkParked(
+        Stream.runForEach(boardStore.changes, (event) =>
+          event.kind === "purged" ? syncTightestComputeLimits().pipe(Effect.ignore) : Effect.void,
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Swarm board purge listener failed", { cause }),
+          ),
+        ),
+      );
       yield* forkParked(
         Effect.yieldNow.pipe(
           Effect.andThen(rehydrateActiveSwarms()),

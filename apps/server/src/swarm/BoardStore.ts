@@ -191,6 +191,7 @@ interface MetricSampleRow {
   readonly swarm_id: string;
   readonly sampled_at: string;
   readonly cpu_percent: number | null;
+  readonly swarm_cpu_percent?: number | null;
   readonly memory_percent: number;
   readonly provider_weekly_percent_json: string;
 }
@@ -400,6 +401,7 @@ const decodeTaskCommentRow = (row: TaskCommentRow): BoardTaskComment => ({
 const decodeMetricSampleRow = (row: MetricSampleRow): SwarmMetricSample => ({
   sampledAt: IsoDateTime.make(row.sampled_at),
   cpuPercent: row.cpu_percent === null ? null : Number(row.cpu_percent),
+  swarmCpuPercent: row.swarm_cpu_percent == null ? null : Number(row.swarm_cpu_percent),
   memoryPercent: Number(row.memory_percent),
   providerWeeklyPercent: parseJsonRecord<Record<string, number>>(
     row.provider_weekly_percent_json,
@@ -2535,6 +2537,7 @@ const make = Effect.gen(function* () {
                 swarm_id,
                 sampled_at,
                 cpu_percent,
+                swarm_cpu_percent,
                 memory_percent,
                 provider_weekly_percent_json
               )
@@ -2543,6 +2546,7 @@ const make = Effect.gen(function* () {
                 ${swarmId},
                 ${sample.sampledAt},
                 ${sample.cpuPercent},
+                ${sample.swarmCpuPercent ?? null},
                 ${sample.memoryPercent},
                 ${providerWeeklyPercentJson}
               )

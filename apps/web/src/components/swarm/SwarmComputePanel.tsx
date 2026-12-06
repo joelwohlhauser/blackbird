@@ -30,6 +30,15 @@ export function SwarmComputePanel({
 }) {
   const gt = useGT();
   const usedMemBytes = Math.max(0, compute.totalMemoryBytes - compute.availableMemoryBytes);
+  const swarmCpuPercent = compute.swarmCpuPercent ?? null;
+  const showSwarmCpu =
+    compute.linuxCgroupActive ||
+    swarmCpuPercent !== null ||
+    samples.some((s) => s.swarmCpuPercent != null);
+  const effectiveCpuCap = compute.linuxCgroupActive
+    ? (compute.effectiveMaxCpuPercent ?? compute.maxCpuPercent)
+    : compute.maxCpuPercent;
+  const hostCpuColor = showSwarmCpu ? "var(--chart-4, #c084fc)" : "var(--info, #38bdf8)";
 
   return (
     <div className="min-w-0 space-y-4">
@@ -56,33 +65,56 @@ export function SwarmComputePanel({
 
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
         <div className="min-w-0 space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
               <CpuIcon className="size-4 text-info" />
               {gt("CPU Utilization")}
             </span>
             <span className="font-mono text-xs text-muted-foreground">
-              {gt("{pct} / {cap}% ({cores} cores)", {
-                pct: compute.cpuPercent === null ? gt("n/a") : `${compute.cpuPercent.toFixed(1)}%`,
-                cap: compute.maxCpuPercent,
-                cores: compute.cpuCount,
-              })}
+              {showSwarmCpu
+                ? gt("Swarm {swarmPct} / {cap}% · Host {hostPct} ({cores} cores)", {
+                    swarmPct:
+                      swarmCpuPercent === null ? gt("n/a") : `${swarmCpuPercent.toFixed(1)}%`,
+                    cap: effectiveCpuCap,
+                    hostPct:
+                      compute.cpuPercent === null ? gt("n/a") : `${compute.cpuPercent.toFixed(1)}%`,
+                    cores: compute.cpuCount,
+                  })
+                : gt("{pct} / {cap}% ({cores} cores)", {
+                    pct:
+                      compute.cpuPercent === null ? gt("n/a") : `${compute.cpuPercent.toFixed(1)}%`,
+                    cap: effectiveCpuCap,
+                    cores: compute.cpuCount,
+                  })}
             </span>
           </div>
           <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted/60">
-            {compute.cpuPercent !== null ? (
+            {showSwarmCpu && compute.cpuPercent !== null ? (
               <div
-                className="h-full rounded-full bg-info transition-[width]"
-                style={{ width: `${Math.min(100, compute.cpuPercent)}%` }}
+                className="absolute inset-y-0 left-0 rounded-full transition-[width]"
+                style={{
+                  width: `${Math.min(100, compute.cpuPercent)}%`,
+                  backgroundColor: "color-mix(in srgb, var(--chart-4, #c084fc) 45%, transparent)",
+                }}
+              />
+            ) : null}
+            {(showSwarmCpu ? swarmCpuPercent : compute.cpuPercent) !== null ? (
+              <div
+                className="relative h-full rounded-full bg-info transition-[width]"
+                style={{
+                  width: `${Math.min(100, (showSwarmCpu ? swarmCpuPercent : compute.cpuPercent) ?? 0)}%`,
+                }}
               />
             ) : null}
             <div
               className="absolute inset-y-0 w-0.5 bg-info/60"
-              style={{ left: `${compute.maxCpuPercent}%` }}
+              style={{ left: `${effectiveCpuCap}%` }}
             />
           </div>
           <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span>{gt("Max host CPU (%)")}</span>
+            <span>
+              {compute.linuxCgroupActive ? gt("Max swarm CPU (%)") : gt("Max host CPU (%)")}
+            </span>
             <DraftInput
               type="number"
               size="sm"
@@ -164,23 +196,35 @@ export function SwarmComputePanel({
         subtitle={gt("Rolling 24h CPU & RAM percentage")}
         timestamps={samples.map((s) => s.sampledAt)}
         series={[
+          ...(showSwarmCpu
+            ? [
+                {
+                  id: "swarm-cpu",
+                  label: gt("Shared swarm CPU %"),
+                  color: "var(--info, #38bdf8)",
+                  values: samples.map((s) => s.swarmCpuPercent ?? null),
+                },
+              ]
+            : []),
           {
             id: "cpu",
-            label: gt("CPU %"),
-            color: "var(--info, #38bdf8)",
+            label: gt("Host CPU %"),
+            color: hostCpuColor,
             values: samples.map((s) => s.cpuPercent),
           },
           {
             id: "mem",
-            label: gt("Memory %"),
+            label: gt("Host Memory %"),
             color: "var(--success, #34d399)",
             values: samples.map((s) => s.memoryPercent),
           },
         ]}
         thresholds={[
           {
-            label: gt("CPU cap {pct}%", { pct: limits.compute.maxCpuPercent }),
-            value: limits.compute.maxCpuPercent,
+            label: compute.linuxCgroupActive
+              ? gt("Swarm CPU cap {pct}%", { pct: effectiveCpuCap })
+              : gt("CPU cap {pct}%", { pct: effectiveCpuCap }),
+            value: effectiveCpuCap,
             color: "var(--info, #38bdf8)",
           },
           {

@@ -758,3 +758,80 @@ it("sorts Agents newest-first, renders restrained markdown, and opens channels s
   expect(scrollBox!.querySelector('h1[aria-level="4"]')?.textContent).toBe("Final Heading");
   expect(scrollBox!.querySelector("strong")?.textContent).toBe("markdown");
 });
+
+it("shows Shared swarm CPU % alongside Host CPU % with effective cap when a Linux cgroup slice is active", async () => {
+  const base = makeFixtureSnapshot();
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: {
+      ...base.swarm,
+      limits: {
+        ...base.swarm.limits,
+        compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+      },
+    },
+    compute: {
+      ...base.compute,
+      cpuPercent: 92.4,
+      swarmCpuPercent: 49.8,
+      cpuCount: 12,
+      maxCpuPercent: 80,
+      effectiveMaxCpuPercent: 50,
+      maxMemoryPercent: 80,
+      sliceName: "app-t3code-swarm-test.slice",
+      linuxCgroupActive: true,
+    },
+    samples: base.samples.map((sample, idx) => ({
+      ...sample,
+      cpuPercent: idx === 0 ? 88.5 : 92.4,
+      swarmCpuPercent: idx === 0 ? 49.4 : 49.8,
+    })),
+  };
+
+  await using screen = await render(
+    <div style={{ width: 960, height: 640 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>,
+  );
+
+  await page.getByRole("button", { name: "Compute" }).click();
+  await expect.element(page.getByText("Swarm 49.8% / 50% · Host 92.4% (12 cores)")).toBeVisible();
+  await expect.element(page.getByText("Max swarm CPU (%)")).toBeVisible();
+  await expect.element(page.getByText("Shared swarm CPU %")).toBeVisible();
+  await expect.element(page.getByText("Host CPU %")).toBeVisible();
+  await expect.element(page.getByText("Host Memory %")).toBeVisible();
+  await expect.element(page.getByText("Swarm CPU cap 50%")).toBeVisible();
+
+  // When swarmCpuPercent is not yet sampled on Linux, keep the cap next to Swarm n/a.
+  await screen.rerender(
+    <div style={{ width: 960, height: 640 }}>
+      <SwarmTabViewContent
+        snapshot={{
+          ...snapshot,
+          compute: { ...snapshot.compute, swarmCpuPercent: null },
+        }}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>,
+  );
+  await expect.element(page.getByText("Swarm n/a / 50% · Host 92.4% (12 cores)")).toBeVisible();
+});

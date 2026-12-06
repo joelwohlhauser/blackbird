@@ -49,6 +49,9 @@ export interface AgentScopeShape {
   readonly swarmSliceStatus?: () => Effect.Effect<{
     readonly sliceName: string | null;
     readonly linuxCgroupActive: boolean;
+    readonly cpuUsageMicros?: number | null | undefined;
+    readonly cpuCapacityCores?: number | null | undefined;
+    readonly appliedMaxCpuPercent?: number | null | undefined;
   }>;
 }
 

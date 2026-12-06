@@ -93,6 +93,20 @@ function makeRuntimeHarness(options?: {
     Array<{ readonly targetCount: number; readonly ready: Deferred.Deferred<void> }>
   >([]);
   const registeredSwarmThreadsRef = Ref.makeUnsafe<Array<string>>([]);
+  const appliedSwarmLimitsRef = Ref.makeUnsafe<
+    Array<{ readonly maxCpuPercent: number; readonly maxMemoryPercent: number }>
+  >([]);
+  const appliedLimitsWaitersRef = Ref.makeUnsafe<
+    Array<{
+      readonly predicate: (
+        limits: ReadonlyArray<{
+          readonly maxCpuPercent: number;
+          readonly maxMemoryPercent: number;
+        }>,
+      ) => boolean;
+      readonly ready: Deferred.Deferred<void>;
+    }>
+  >([]);
   const removedWorktreesRef = Ref.makeUnsafe<Array<string>>([]);
   const remoteStatusByPathRef = Ref.makeUnsafe<Record<string, VcsStatusRemoteResult | null>>({});
   const launchedInitialMessagesRef = Ref.makeUnsafe<Array<string>>([]);
@@ -445,12 +459,24 @@ function makeRuntimeHarness(options?: {
         registerSwarmThread: (threadId) =>
           Ref.update(registeredSwarmThreadsRef, (arr) => [...arr, threadId]),
         unregisterSwarmThread: () => Effect.void,
-        updateSwarmLimits: () => Effect.void,
-        swarmSliceStatus: () =>
-          Effect.succeed({
-            sliceName: options?.linuxCgroupActive ? "blackbird-swarm.slice" : null,
-            linuxCgroupActive: options?.linuxCgroupActive === true,
+        updateSwarmLimits: (limits) =>
+          Effect.gen(function* () {
+            const next = yield* Ref.updateAndGet(appliedSwarmLimitsRef, (arr) => [...arr, limits]);
+            const waiters = yield* Ref.get(appliedLimitsWaitersRef);
+            for (const waiter of waiters) {
+              if (waiter.predicate(next)) {
+                yield* Deferred.succeed(waiter.ready, undefined);
+              }
+            }
           }),
+        swarmSliceStatus: () =>
+          Ref.get(appliedSwarmLimitsRef).pipe(
+            Effect.map((history) => ({
+              sliceName: options?.linuxCgroupActive ? "blackbird-swarm.slice" : null,
+              linuxCgroupActive: options?.linuxCgroupActive === true,
+              appliedMaxCpuPercent: history.at(-1)?.maxCpuPercent ?? null,
+            })),
+          ),
       }),
     ),
   );
@@ -490,6 +516,21 @@ function makeRuntimeHarness(options?: {
       yield* Deferred.await(ready);
     });
 
+  const waitForAppliedLimits = (
+    predicate: (
+      limits: ReadonlyArray<{ readonly maxCpuPercent: number; readonly maxMemoryPercent: number }>,
+    ) => boolean,
+  ) =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      yield* Ref.update(appliedLimitsWaitersRef, (arr) => [...arr, { predicate, ready }]);
+      const current = yield* Ref.get(appliedSwarmLimitsRef);
+      if (predicate(current)) {
+        yield* Deferred.succeed(ready, undefined);
+      }
+      yield* Deferred.await(ready);
+    });
+
   return {
     layer,
     rootThreadId,
@@ -504,6 +545,8 @@ function makeRuntimeHarness(options?: {
     waitForTagEvents,
     shellsRef,
     registeredSwarmThreadsRef,
+    appliedSwarmLimitsRef,
+    waitForAppliedLimits,
     removedWorktreesRef,
     remoteStatusByPathRef,
     launchedInitialMessagesRef,
@@ -2396,6 +2439,104 @@ it.effect(
                 ),
             );
             assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+          }),
+        );
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "re-syncs the shared Linux swarm slice CPU cap when a tighter concurrent swarm stops or finishes",
+  () =>
+    Effect.gen(function* () {
+      const h = makeRuntimeHarness({ linuxCgroupActive: true });
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const wide = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Wide 80% swarm",
+          limits: {
+            ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
+            providerQuotas: {
+              codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            },
+          },
+        });
+        assert.equal(wide.compute.effectiveMaxCpuPercent, 80);
+
+        const tightRootId = ThreadId.make("thread-orchestrator-tight-50");
+        const tight = yield* runtime.createSwarm({
+          rootThreadId: tightRootId,
+          projectId: h.projectId,
+          title: "Tight 50% swarm",
+          limits: {
+            ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
+            providerQuotas: {
+              codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            },
+          },
+        });
+        assert.equal(tight.compute.effectiveMaxCpuPercent, 50);
+        const wideWhileBothActive = yield* runtime.getSnapshot(wide.swarm.id);
+        assert.equal(wideWhileBothActive.compute.maxCpuPercent, 80);
+        assert.equal(wideWhileBothActive.compute.effectiveMaxCpuPercent, 50);
+
+        // Stopping the 50% swarm re-syncs the shared slice back to 80% for both panels.
+        yield* runtime.control({ swarmId: tight.swarm.id, action: "stop" });
+        const wideAfterStop = yield* runtime.getSnapshot(wide.swarm.id);
+        const tightAfterStop = yield* runtime.getSnapshot(tight.swarm.id);
+        assert.equal(wideAfterStop.compute.effectiveMaxCpuPercent, 80);
+        assert.equal(tightAfterStop.compute.effectiveMaxCpuPercent, 80);
+
+        // Resuming the 50% swarm tightens back to 50%, and finishing it relaxes back to 80%.
+        yield* runtime.control({
+          swarmId: tight.swarm.id,
+          action: "resume",
+          skipSelfWake: true,
+        });
+        const wideAfterResume = yield* runtime.getSnapshot(wide.swarm.id);
+        assert.equal(wideAfterResume.compute.effectiveMaxCpuPercent, 50);
+
+        yield* runtime.control({ swarmId: tight.swarm.id, action: "finish" });
+        const wideAfterFinish = yield* runtime.getSnapshot(wide.swarm.id);
+        const tightAfterFinish = yield* runtime.getSnapshot(tight.swarm.id);
+        assert.equal(wideAfterFinish.compute.effectiveMaxCpuPercent, 80);
+        assert.equal(tightAfterFinish.compute.effectiveMaxCpuPercent, 80);
+
+        const appliedCaps = (yield* Ref.get(h.appliedSwarmLimitsRef)).map((l) => l.maxCpuPercent);
+        assert.deepEqual(appliedCaps, [80, 50, 80, 50, 80]);
+
+        // Purging a tighter active swarm via BoardStore also relaxes the shared Linux slice back to 80%.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            const purgedRootId = ThreadId.make("thread-orchestrator-purged-40");
+            yield* runtime.createSwarm({
+              rootThreadId: purgedRootId,
+              projectId: h.projectId,
+              title: "Purged 40% swarm",
+              limits: {
+                ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+                compute: { maxCpuPercent: 40, maxMemoryPercent: 80 },
+                providerQuotas: {
+                  codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+                },
+              },
+            });
+            const wideWhilePurgedActive = yield* runtime.getSnapshot(wide.swarm.id);
+            assert.equal(wideWhilePurgedActive.compute.effectiveMaxCpuPercent, 40);
+
+            const countBeforePurge = (yield* Ref.get(h.appliedSwarmLimitsRef)).length;
+            const boardStore = yield* BoardStore;
+            yield* boardStore.purgeByRootThreadIds([purgedRootId]);
+            yield* h.waitForAppliedLimits(
+              (limits) => limits.length > countBeforePurge && limits.at(-1)?.maxCpuPercent === 80,
+            );
+            const wideAfterPurge = yield* runtime.getSnapshot(wide.swarm.id);
+            assert.equal(wideAfterPurge.compute.effectiveMaxCpuPercent, 80);
           }),
         );
       }).pipe(Effect.provide(h.layer));
