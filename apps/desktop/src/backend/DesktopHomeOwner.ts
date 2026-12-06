@@ -108,30 +108,18 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
       if (owner.serviceManaged) {
         return owner.serverVersion
           ? m(
-              msg(
-                "The Blackbird background service is using this home (PID {pid}, port {port}, version {version}). Stop it with `blackbird service uninstall`, passing `--base-dir` with this home, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.",
-              ),
-              variables,
+              msg`The Blackbird background service is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`blackbird service uninstall\`, passing \`--base-dir\` with this home, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
             )
           : m(
-              msg(
-                "The Blackbird background service is using this home (PID {pid}, port {port}). Stop it with `blackbird service uninstall`, passing `--base-dir` with this home, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.",
-              ),
-              variables,
+              msg`The Blackbird background service is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`blackbird service uninstall\`, passing \`--base-dir\` with this home, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
             );
       }
       return owner.serverVersion
         ? m(
-            msg(
-              "Another Blackbird server (for example `blackbird serve`, or one started over SSH) is using this home (PID {pid}, port {port}, version {version}). If a Blackbird app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.",
-            ),
-            variables,
+            msg`Another Blackbird server (for example \`blackbird serve\`, or one started over SSH) is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). If a Blackbird app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
           )
         : m(
-            msg(
-              "Another Blackbird server (for example `blackbird serve`, or one started over SSH) is using this home (PID {pid}, port {port}). If a Blackbird app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.",
-            ),
-            variables,
+            msg`Another Blackbird server (for example \`blackbird serve\`, or one started over SSH) is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). If a Blackbird app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
           );
     },
   });

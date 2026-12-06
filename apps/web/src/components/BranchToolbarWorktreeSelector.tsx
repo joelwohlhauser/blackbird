@@ -90,7 +90,7 @@ export const BranchToolbarWorktreeSelector = memo(function BranchToolbarWorktree
       <ComboboxTrigger
         render={<Button variant="ghost" size="xs" />}
         className="min-w-0 flex-1 justify-start"
-        aria-label={gt("Existing worktree")}
+        aria-label={gt`Existing worktree`}
       >
         <FolderGitIcon className="size-3 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-left">
@@ -110,7 +110,7 @@ export const BranchToolbarWorktreeSelector = memo(function BranchToolbarWorktree
             />
             <ComboboxInput
               autoFocus
-              placeholder={gt("Search worktrees...")}
+              placeholder={gt`Search worktrees...`}
               showTrigger={false}
               size="sm"
               unstyled

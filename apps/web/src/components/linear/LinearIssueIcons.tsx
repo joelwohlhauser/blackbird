@@ -4,7 +4,7 @@ import {
   type IssueSummary,
   type LinearPriority,
 } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 
 import { cn } from "../../lib/utils";
 
@@ -17,12 +17,12 @@ const linearStateType = (state: IssueState) =>
 const linearPriority = (priority: number | undefined): LinearPriority =>
   LINEAR_PRIORITY_ORDER.find((candidate) => candidate === priority) ?? 0;
 
-export const LINEAR_PRIORITY_LABELS: Record<LinearPriority, string> = {
+export const LINEAR_PRIORITY_LABELS: Record<LinearPriority, string | Msg> = {
   0: msg("No priority"),
-  1: msg("Urgent", { $context: "issue priority" }),
-  2: msg("High", { $context: "issue priority" }),
-  3: msg("Medium", { $context: "issue priority" }),
-  4: msg("Low", { $context: "issue priority" }),
+  1: msg({ context: "issue priority" })`Urgent`,
+  2: msg({ context: "issue priority" })`High`,
+  3: msg({ context: "issue priority" })`Medium`,
+  4: msg({ context: "issue priority" })`Low`,
 };
 
 const FILLED_CIRCLE = "M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Z";
@@ -66,7 +66,7 @@ export function LinearStatusIcon({ state, className }: { state: IssueState; clas
       fill="currentColor"
       style={{ color: state.color ?? MUTED_COLOR }}
       role="img"
-      aria-label={gt("Status: {status}", { status: state.name })}
+      aria-label={gt`Status: ${{ status: state.name }}`}
     >
       <title>{state.name}</title>
       <StatusShape type={linearStateType(state)} />
@@ -93,7 +93,7 @@ export function LinearPriorityIcon({
       fill="currentColor"
       style={{ color: priority === 1 && !closed ? "#ff6b26" : MUTED_COLOR }}
       role="img"
-      aria-label={gt("Priority: {priority}", { priority: label })}
+      aria-label={gt`Priority: ${{ priority: label }}`}
     >
       <title>{label}</title>
       {priority === 0 ? (

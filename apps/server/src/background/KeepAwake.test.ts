@@ -24,6 +24,7 @@ const runHold = Effect.fn("runHold")(function* (desktopOwnsKeepAwake: boolean) {
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.never,
+          exitStatus: Effect.never,
           isRunning: Effect.succeed(true),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),

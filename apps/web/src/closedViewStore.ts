@@ -30,6 +30,7 @@ interface ClosedViewStoreState {
   defer: (id: string) => void;
   remove: (id: string) => void;
   removeThread: (ref: ScopedThreadRef) => void;
+  forget: (view: ClosedView) => void;
 }
 
 const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
@@ -114,6 +115,12 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
         (surface.host === undefined || typeof surface.host === "string") &&
         (surface.url === undefined || typeof surface.url === "string")
       );
+    case "workflow-run":
+      return (
+        typeof surface.environmentId === "string" &&
+        typeof surface.runId === "string" &&
+        typeof surface.title === "string"
+      );
     default:
       return false;
   }
@@ -155,6 +162,11 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           const entries = state.entries.filter(
             (entry) => scopedThreadKey(entry.threadRef) !== threadKey,
           );
+          return entries.length === state.entries.length ? state : { entries };
+        }),
+      forget: (view) =>
+        set((state) => {
+          const entries = state.entries.filter((entry) => !sameTarget(entry, view));
           return entries.length === state.entries.length ? state : { entries };
         }),
     }),

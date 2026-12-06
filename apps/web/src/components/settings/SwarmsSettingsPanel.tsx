@@ -44,11 +44,11 @@ const SWARM_MODEL_TIERS: ReadonlyArray<SwarmModelTier> = ["primary", "rare", "sp
 function tierLabel(tier: SwarmModelTier, gt: ReturnType<typeof useGT>): string {
   switch (tier) {
     case "primary":
-      return gt("Primary");
+      return gt`Primary`;
     case "rare":
-      return gt("Rare");
+      return gt`Rare`;
     case "specialized":
-      return gt("Specialized");
+      return gt`Specialized`;
   }
 }
 
@@ -152,18 +152,16 @@ export function SwarmsSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection title={gt("Swarm Defaults")}>
+      <SettingsSection title={gt`Swarm Defaults`}>
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Default Orchestrator heartbeat")}
-          description={gt(
-            "How often each swarm Orchestrator checks for open tasks, stalled claims, or new messages (in seconds, 30–3600).",
-          )}
+          title={gt`Default Orchestrator heartbeat`}
+          description={gt`How often each swarm Orchestrator checks for open tasks, stalled claims, or new messages (in seconds, 30–3600).`}
           resetAction={
             swarmDefaults.defaultHeartbeatSec !== DEFAULT_SWARM_DEFAULTS.defaultHeartbeatSec ? (
               <SettingResetButton
-                ariaLabel={gt("Reset default heartbeat interval")}
+                ariaLabel={gt`Reset default heartbeat interval`}
                 onClick={() =>
                   patchDefaults({ defaultHeartbeatSec: DEFAULT_SWARM_DEFAULTS.defaultHeartbeatSec })
                 }
@@ -190,7 +188,7 @@ export function SwarmsSettingsPanel() {
                   })
                 }
               />
-              <span className="text-xs text-muted-foreground">{gt("sec")}</span>
+              <span className="text-xs text-muted-foreground">{gt`sec`}</span>
             </div>
           }
         />
@@ -198,8 +196,8 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Default max host CPU (%)")}
-          description={gt("Default host CPU limit applied to new swarms on this environment.")}
+          title={gt`Default max host CPU (%)`}
+          description={gt`Default host CPU limit applied to new swarms on this environment.`}
           control={
             <Input
               type="number"
@@ -225,8 +223,8 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Default max host RAM (%)")}
-          description={gt("Default host memory limit applied to new swarms on this environment.")}
+          title={gt`Default max host RAM (%)`}
+          description={gt`Default host memory limit applied to new swarms on this environment.`}
           control={
             <Input
               type="number"
@@ -252,10 +250,8 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Default weekly soft limit (%)")}
-          description={gt(
-            "Stops new swarm chat spawns on a provider once weekly usage reaches this percentage.",
-          )}
+          title={gt`Default weekly soft limit (%)`}
+          description={gt`Stops new swarm chat spawns on a provider once weekly usage reaches this percentage.`}
           control={
             <Input
               type="number"
@@ -283,10 +279,8 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Default weekly hard limit (%)")}
-          description={gt(
-            "Pauses active swarm chats on a provider and releases task leases when reached.",
-          )}
+          title={gt`Default weekly hard limit (%)`}
+          description={gt`Pauses active swarm chats on a provider and releases task leases when reached.`}
           control={
             <Input
               type="number"
@@ -312,10 +306,8 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Auto-resume on weekly reset")}
-          description={gt(
-            "Automatically resume quota-paused swarms once a provider's weekly quota resets.",
-          )}
+          title={gt`Auto-resume on weekly reset`}
+          description={gt`Automatically resume quota-paused swarms once a provider's weekly quota resets.`}
           control={
             <Switch
               checked={swarmDefaults.defaultAutoResumeOnReset}
@@ -327,7 +319,7 @@ export function SwarmsSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection title={gt("Per-Provider Default Quotas")}>
+      <SettingsSection title={gt`Per-Provider Default Quotas`}>
         {providers
           .filter((entry) => entry.enabled)
           .map((entry) => {
@@ -344,13 +336,8 @@ export function SwarmsSettingsPanel() {
                 title={entry.displayName}
                 description={
                   policy.enabled
-                    ? gt("Soft {soft}% · Hard {hard}%", {
-                        soft: policy.softLimitPercent,
-                        hard: policy.hardLimitPercent,
-                      })
-                    : gt(
-                        "Disabled by default (selected orchestrator provider is always enabled automatically)",
-                      )
+                    ? gt`Soft ${{ soft: policy.softLimitPercent }}% · Hard ${{ hard: policy.hardLimitPercent }}%`
+                    : gt`Disabled by default (selected orchestrator provider is always enabled automatically)`
                 }
                 control={
                   <div className="flex items-center gap-2">
@@ -363,9 +350,7 @@ export function SwarmsSettingsPanel() {
                           min={1}
                           max={100}
                           value={policy.softLimitPercent}
-                          aria-label={gt("{provider} soft cap percent", {
-                            provider: entry.displayName,
-                          })}
+                          aria-label={gt`${{ provider: entry.displayName }} soft cap percent`}
                           onChange={(e) =>
                             patchProviderDefault(entry.instanceId, {
                               softLimitPercent: clampInt(
@@ -384,9 +369,7 @@ export function SwarmsSettingsPanel() {
                           min={1}
                           max={100}
                           value={policy.hardLimitPercent}
-                          aria-label={gt("{provider} hard cap percent", {
-                            provider: entry.displayName,
-                          })}
+                          aria-label={gt`${{ provider: entry.displayName }} hard cap percent`}
                           onChange={(e) =>
                             patchProviderDefault(entry.instanceId, {
                               hardLimitPercent: clampInt(
@@ -405,9 +388,7 @@ export function SwarmsSettingsPanel() {
                       onCheckedChange={(checked) =>
                         patchProviderDefault(entry.instanceId, { enabled: Boolean(checked) })
                       }
-                      aria-label={gt("Allow {provider} in new swarms", {
-                        provider: entry.displayName,
-                      })}
+                      aria-label={gt`Allow ${{ provider: entry.displayName }} in new swarms`}
                     />
                   </div>
                 }
@@ -416,19 +397,17 @@ export function SwarmsSettingsPanel() {
           })}
       </SettingsSection>
 
-      <SettingsSection title={gt("Model Policy")}>
+      <SettingsSection title={gt`Model Policy`}>
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Model buckets")}
-          description={gt(
-            "Group allowed swarm models into Primary, Rare, and Specialized tiers. Providers with at least one model here reject unlisted models; providers with zero entries stay unrestricted.",
-          )}
+          title={gt`Model buckets`}
+          description={gt`Group allowed swarm models into Primary, Rare, and Specialized tiers. Providers with at least one model here reject unlisted models; providers with zero entries stay unrestricted.`}
         >
           <div className="mt-3 space-y-2 pb-3">
             {swarmDefaults.modelBuckets.length === 0 ? (
               <div className="rounded-md border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
-                {gt("No bucket entries yet. All enabled providers allow any model.")}
+                {gt`No bucket entries yet. All enabled providers allow any model.`}
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -466,7 +445,7 @@ export function SwarmsSettingsPanel() {
                           <SelectTrigger
                             size="xs"
                             className="w-28"
-                            aria-label={gt("Model tier for {model}", { model: entry.model })}
+                            aria-label={gt`Model tier for ${{ model: entry.model }}`}
                           >
                             <SelectValue>{tierLabel(entry.tier, gt)}</SelectValue>
                           </SelectTrigger>
@@ -482,16 +461,14 @@ export function SwarmsSettingsPanel() {
                           size="sm"
                           className="w-44"
                           value={entry.note ?? ""}
-                          placeholder={gt("Role note (optional)")}
-                          aria-label={gt("Note for {model}", { model: entry.model })}
+                          placeholder={gt`Role note (optional)`}
+                          aria-label={gt`Note for ${{ model: entry.model }}`}
                           onCommit={(note) => updateBucket({ note: note.trim() })}
                         />
                         <Button
                           size="xs"
                           variant="ghost"
-                          aria-label={gt("Remove {model} from model buckets", {
-                            model: entry.model,
-                          })}
+                          aria-label={gt`Remove ${{ model: entry.model }} from model buckets`}
                           onClick={() =>
                             patchDefaults({
                               modelBuckets: swarmDefaults.modelBuckets.filter(
@@ -515,9 +492,7 @@ export function SwarmsSettingsPanel() {
 
             {unrestrictedEnabledProviders.length > 0 && swarmDefaults.modelBuckets.length > 0 ? (
               <p className="text-2xs text-muted-foreground">
-                {gt("Unrestricted (0 bucket models): {providers}", {
-                  providers: unrestrictedEnabledProviders.map((p) => p.displayName).join(", "),
-                })}
+                {gt`Unrestricted (0 bucket models): ${{ providers: unrestrictedEnabledProviders.map((p) => p.displayName).join(", ") }}`}
               </p>
             ) : null}
 
@@ -542,7 +517,7 @@ export function SwarmsSettingsPanel() {
                     if (value) setAddTier(value as SwarmModelTier);
                   }}
                 >
-                  <SelectTrigger size="xs" className="w-28" aria-label={gt("New model tier")}>
+                  <SelectTrigger size="xs" className="w-28" aria-label={gt`New model tier`}>
                     <SelectValue>{tierLabel(addTier, gt)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="start">
@@ -556,7 +531,7 @@ export function SwarmsSettingsPanel() {
                 <Input
                   size="sm"
                   className="min-w-40 flex-1"
-                  placeholder={gt("Usage note (e.g. Fast tests, Deep architecture)")}
+                  placeholder={gt`Usage note (e.g. Fast tests, Deep architecture)`}
                   value={addNote}
                   onChange={(e) => setAddNote(e.target.value)}
                 />
@@ -583,7 +558,7 @@ export function SwarmsSettingsPanel() {
                   }}
                 >
                   <PlusIcon className="size-3.5" />
-                  {gt("Add model")}
+                  {gt`Add model`}
                 </Button>
               </div>
             ) : null}
@@ -593,14 +568,12 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Model policy guidance note")}
-          description={gt(
-            "Shared guidance injected into swarm orchestrators alongside model tiers and quota reset countdowns.",
-          )}
+          title={gt`Model policy guidance note`}
+          description={gt`Shared guidance injected into swarm orchestrators alongside model tiers and quota reset countdowns.`}
           resetAction={
             swarmDefaults.modelPolicyNote.trim().length > 0 ? (
               <SettingResetButton
-                ariaLabel={gt("Clear model policy note")}
+                ariaLabel={gt`Clear model policy note`}
                 onClick={() => patchDefaults({ modelPolicyNote: "" })}
               />
             ) : null
@@ -610,11 +583,9 @@ export function SwarmsSettingsPanel() {
             <Textarea
               key={`${environment?.environmentId ?? "local"}:${swarmDefaults.modelPolicyNote}`}
               rows={3}
-              aria-label={gt("Model policy guidance note")}
+              aria-label={gt`Model policy guidance note`}
               defaultValue={swarmDefaults.modelPolicyNote}
-              placeholder={gt(
-                "e.g. Use Primary models for implementation, reserve Rare for reviews & architecture, and deploy providers close to reset for extra ideation.",
-              )}
+              placeholder={gt`e.g. Use Primary models for implementation, reserve Rare for reviews & architecture, and deploy providers close to reset for extra ideation.`}
               onBlur={(e) => {
                 const next = e.target.value.trim();
                 if (next !== swarmDefaults.modelPolicyNote) {
@@ -626,18 +597,16 @@ export function SwarmsSettingsPanel() {
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection title={gt("Dashboard")}>
+      <SettingsSection title={gt`Dashboard`}>
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt("Dashboard reporter model")}
-          description={gt(
-            "Model used by the hidden read-only reporter to synthesize live swarm HTML dashboards. Runs on any enabled provider independently of a swarm's worker limits.",
-          )}
+          title={gt`Dashboard reporter model`}
+          description={gt`Model used by the hidden read-only reporter to synthesize live swarm HTML dashboards. Runs on any enabled provider independently of a swarm's worker limits.`}
           resetAction={
             swarmDefaults.dashboardModel !== null ? (
               <SettingResetButton
-                ariaLabel={gt("Reset dashboard reporter model to automatic")}
+                ariaLabel={gt`Reset dashboard reporter model to automatic`}
                 onClick={() => patchDefaults({ dashboardModel: null })}
               />
             ) : null
@@ -652,15 +621,13 @@ export function SwarmsSettingsPanel() {
                 instanceEntries={enabledProviders}
                 modelOptionsByInstance={dashboardModelOptions}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                {...(swarmDefaults.dashboardModel === null
-                  ? { triggerLabel: gt("Automatic") }
-                  : {})}
+                {...(swarmDefaults.dashboardModel === null ? { triggerLabel: gt`Automatic` } : {})}
                 onInstanceModelChange={(instanceId, model) =>
                   patchDefaults({ dashboardModel: { instanceId, model } })
                 }
               />
             ) : (
-              <span className="text-xs text-muted-foreground">{gt("No enabled providers")}</span>
+              <span className="text-xs text-muted-foreground">{gt`No enabled providers`}</span>
             )
           }
         />

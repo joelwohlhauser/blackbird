@@ -26,7 +26,7 @@ export function ChatNotificationToggle({ threadRef }: { threadRef: ScopedThreadR
             size="icon-sm"
             variant={enabled ? "ghost" : "ghost-muted"}
             data-toolbar-control=""
-            aria-label={gt("Desktop notifications for this chat")}
+            aria-label={gt`Desktop notifications for this chat`}
             aria-pressed={enabled}
             onClick={() =>
               setPreferences((current) => ({

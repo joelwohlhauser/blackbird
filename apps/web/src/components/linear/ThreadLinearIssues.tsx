@@ -142,7 +142,7 @@ export function ThreadLinearIssueBadge(props: ThreadLinearIssuesProps) {
       <Tooltip>
         <TooltipTrigger
           render={<ComposerControl size="xs" render={<a {...linkProps(latest)} />} />}
-          aria-label={gt("Open {key} in Linear", { key: latest.displayKey })}
+          aria-label={gt`Open ${{ key: latest.displayKey }} in Linear`}
           data-composer-context-control
         >
           <IssueBadgeContent issue={latestIssue} text={latest.displayKey} />
@@ -159,7 +159,7 @@ export function ThreadLinearIssueBadge(props: ThreadLinearIssuesProps) {
     <Menu>
       <MenuTrigger
         render={<ComposerControl size="xs" />}
-        aria-label={gt("Linked Linear issues")}
+        aria-label={gt`Linked Linear issues`}
         data-composer-context-control
       >
         <IssueBadgeContent issue={latestIssue} text={`${latest.displayKey} +${links.length - 1}`} />
@@ -191,7 +191,7 @@ export function ThreadDetailsLinearRows(props: ThreadLinearIssuesProps) {
             size="sm"
             part="primary"
             render={<a {...linkProps(issue)} />}
-            aria-label={gt("Open {key} in Linear", { key: issue.displayKey })}
+            aria-label={gt`Open ${{ key: issue.displayKey }} in Linear`}
           >
             <span className="flex size-4 shrink-0 items-center justify-center">
               <LinearIssueStatusIcon
@@ -216,14 +216,14 @@ export function ThreadDetailsLinearRows(props: ThreadLinearIssuesProps) {
                       variant="ghost"
                       size="sm"
                       part="secondary"
-                      aria-label={gt("Unlink {key}", { key: issue.displayKey })}
+                      aria-label={gt`Unlink ${{ key: issue.displayKey }}`}
                       onClick={() => unlink(issue)}
                     />
                   }
                 >
                   <UnlinkIcon aria-hidden className="size-4" />
                 </TooltipTrigger>
-                <TooltipPopup side="top">{gt("Unlink from this thread")}</TooltipPopup>
+                <TooltipPopup side="top">{gt`Unlink from this thread`}</TooltipPopup>
               </Tooltip>
             </span>
           ) : null}
@@ -231,7 +231,7 @@ export function ThreadDetailsLinearRows(props: ThreadLinearIssuesProps) {
       ))}
       {connection.connected && canOperate && projectId !== null ? (
         <LinearIssuePicker
-          label={gt("Link issue")}
+          label={gt`Link issue`}
           displayMode="panel"
           disabled={false}
           environmentId={environmentId}

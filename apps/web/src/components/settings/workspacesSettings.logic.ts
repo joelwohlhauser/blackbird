@@ -3,7 +3,7 @@ import {
   type ThreadRuntimeSummary,
 } from "@t3tools/client-runtime/state/shell";
 import type { IssueState } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { LinearIssuesStatus } from "../linear/linearIssues";
 
@@ -109,8 +109,8 @@ export function linearWorkspaceStatusLabel(
   return {
     label: issueId,
     detail: closed
-      ? resolve(msg("Closed · {state}", { state: state.name }))
-      : resolve(msg("Open · {state}", { state: state.name })),
+      ? resolve(msg`Closed · ${{ state: state.name }}`)
+      : resolve(msg`Open · ${{ state: state.name }}`),
     tone: closed ? "text-muted-foreground" : "text-foreground",
   };
 }
@@ -161,7 +161,7 @@ export function formatWorkspaceStorageSize(
   sizeBytes: number | null,
   resolve: MessageResolver = m,
 ): string {
-  if (sizeBytes === null) return resolve(msg("Unavailable", { $context: "storage size" }));
+  if (sizeBytes === null) return resolve(msg({ context: "storage size" })`Unavailable`);
   if (sizeBytes < 1024) return `${sizeBytes} B`;
 
   const units = ["KB", "MB", "GB", "TB"] as const;
@@ -183,29 +183,41 @@ export function formatWorkspaceLastUsed(
 ): string {
   if (!value) return resolve(msg("No chats"));
   const timestamp = new Date(value).getTime();
-  if (!Number.isFinite(timestamp)) return resolve(msg("Unknown", { $context: "last used time" }));
+  if (!Number.isFinite(timestamp)) return resolve(msg({ context: "last used time" })`Unknown`);
   const elapsedDays = Math.max(0, Math.floor((now - timestamp) / 86_400_000));
   if (elapsedDays === 0) return resolve(msg("Today"));
   if (elapsedDays === 1) return resolve(msg("Yesterday"));
   if (elapsedDays < 30) {
     return resolve(
-      msg("{count, plural, one {{count} day ago} other {{count} days ago}}", {
-        count: elapsedDays,
-      }),
+      msg`${plural(
+        { count: elapsedDays },
+        {
+          one: part`${{ count: elapsedDays }} day ago`,
+          other: part`${{ count: elapsedDays }} days ago`,
+        },
+      )}`,
     );
   }
   const elapsedMonths = Math.floor(elapsedDays / 30);
   if (elapsedMonths < 12) {
     return resolve(
-      msg("{count, plural, one {{count} month ago} other {{count} months ago}}", {
-        count: elapsedMonths,
-      }),
+      msg`${plural(
+        { count: elapsedMonths },
+        {
+          one: part`${{ count: elapsedMonths }} month ago`,
+          other: part`${{ count: elapsedMonths }} months ago`,
+        },
+      )}`,
     );
   }
   const elapsedYears = Math.floor(elapsedMonths / 12);
   return resolve(
-    msg("{count, plural, one {{count} year ago} other {{count} years ago}}", {
-      count: elapsedYears,
-    }),
+    msg`${plural(
+      { count: elapsedYears },
+      {
+        one: part`${{ count: elapsedYears }} year ago`,
+        other: part`${{ count: elapsedYears }} years ago`,
+      },
+    )}`,
   );
 }

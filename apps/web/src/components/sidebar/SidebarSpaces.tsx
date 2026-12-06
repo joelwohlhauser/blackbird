@@ -206,7 +206,7 @@ export function SidebarSpaces({
       </div>
       {navContainer
         ? createPortal(
-            <nav aria-label={gt("Spaces")} className="overflow-x-auto [scrollbar-width:none]">
+            <nav aria-label={gt`Spaces`} className="overflow-x-auto [scrollbar-width:none]">
               <div className="relative flex w-max gap-0.5">
                 <span
                   ref={pillRef}

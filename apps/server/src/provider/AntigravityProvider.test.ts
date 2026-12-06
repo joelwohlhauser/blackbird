@@ -1194,7 +1194,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* republished)?.usageLimits).toEqual(failed);
     }),
   );
-
   it.effect("re-probes usage limits immediately when the Antigravity runtime version changes", () =>
     Effect.gen(function* () {
       const unsupported: ServerProviderUsageLimits = {

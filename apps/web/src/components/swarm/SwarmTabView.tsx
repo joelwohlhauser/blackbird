@@ -56,17 +56,17 @@ export type SwarmRailSection =
 function swarmStatusMeta(status: SwarmStatus, gt: ReturnType<typeof useGT>) {
   switch (status) {
     case "running":
-      return { label: gt("Running"), variant: "success" as const };
+      return { label: gt`Running`, variant: "success" as const };
     case "draining":
-      return { label: gt("Draining"), variant: "warning" as const };
+      return { label: gt`Draining`, variant: "warning" as const };
     case "paused_user":
-      return { label: gt("Paused"), variant: "outline" as const };
+      return { label: gt`Paused`, variant: "outline" as const };
     case "paused_budget":
-      return { label: gt("Paused (Quota)"), variant: "error" as const };
+      return { label: gt`Paused (Quota)`, variant: "error" as const };
     case "completed":
-      return { label: gt("Completed"), variant: "info" as const };
+      return { label: gt`Completed`, variant: "info" as const };
     case "stopped":
-      return { label: gt("Stopped"), variant: "outline" as const };
+      return { label: gt`Stopped`, variant: "outline" as const };
   }
 }
 
@@ -166,13 +166,13 @@ export function SwarmTabViewContent({
     <div className="flex h-full min-h-0 min-w-0 overflow-hidden border-t border-border/60 bg-background text-foreground">
       {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS */}
       <aside
-        aria-label={gt("Swarm navigation")}
+        aria-label={gt`Swarm navigation`}
         className="flex w-64 shrink-0 flex-col border-r border-border/60 bg-card/20 text-xs"
       >
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden p-3">
           <section data-swarm-rail-section="RESOURCES" className="space-y-1">
             <div className="px-2 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-              {gt("RESOURCES")}
+              {gt`RESOURCES`}
             </div>
             <button
               type="button"
@@ -185,7 +185,7 @@ export function SwarmTabViewContent({
             >
               <span className="inline-flex items-center gap-2">
                 <GaugeIcon className="size-3.5" />
-                {gt("Quota")}
+                {gt`Quota`}
               </span>
               {activeQuotaCount > 0 ? (
                 <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
@@ -204,7 +204,7 @@ export function SwarmTabViewContent({
             >
               <span className="inline-flex items-center gap-2">
                 <CpuIcon className="size-3.5" />
-                {gt("Compute")}
+                {gt`Compute`}
               </span>
               {compute.cpuPercent !== null ? (
                 <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
@@ -216,7 +216,7 @@ export function SwarmTabViewContent({
 
           <section data-swarm-rail-section="BOARD" className="space-y-1">
             <div className="px-2 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-              {gt("BOARD")}
+              {gt`BOARD`}
             </div>
             <button
               type="button"
@@ -229,7 +229,7 @@ export function SwarmTabViewContent({
             >
               <span className="inline-flex items-center gap-2">
                 <LayoutDashboardIcon className="size-3.5" />
-                {gt("Dashboard")}
+                {gt`Dashboard`}
               </span>
               {snapshot.dashboardUpdating ? (
                 <span
@@ -249,7 +249,7 @@ export function SwarmTabViewContent({
             >
               <span className="inline-flex items-center gap-2">
                 <FileTextIcon className="size-3.5" />
-                {gt("Brief")}
+                {gt`Brief`}
               </span>
             </button>
             <button
@@ -263,7 +263,7 @@ export function SwarmTabViewContent({
             >
               <span className="inline-flex items-center gap-2">
                 <KanbanIcon className="size-3.5" />
-                {gt("Tasks")}
+                {gt`Tasks`}
               </span>
               {openTaskCount > 0 ? (
                 <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
@@ -282,7 +282,7 @@ export function SwarmTabViewContent({
             >
               <span className="inline-flex items-center gap-2">
                 <BotIcon className="size-3.5" />
-                {gt("Agents")}
+                {gt`Agents`}
               </span>
               <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
                 {participantChats.length}
@@ -293,13 +293,13 @@ export function SwarmTabViewContent({
           <section data-swarm-rail-section="CHANNELS" className="space-y-1">
             <div className="flex items-center justify-between px-2">
               <span className="text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-                {gt("CHANNELS")}
+                {gt`CHANNELS`}
               </span>
               <button
                 type="button"
                 onClick={() => setAddingChannel((v) => !v)}
                 className="cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                aria-label={gt("Add channel")}
+                aria-label={gt`Add channel`}
               >
                 <PlusIcon className="size-3" />
               </button>
@@ -318,27 +318,27 @@ export function SwarmTabViewContent({
                 <Input
                   size="sm"
                   autoFocus
-                  placeholder={gt("channel-name")}
+                  placeholder={gt`channel-name`}
                   value={newChannelName}
                   onChange={(e) => setNewChannelName(e.target.value)}
                 />
                 <Input
                   size="sm"
                   maxLength={120}
-                  placeholder={gt("Short description (optional)")}
+                  placeholder={gt`Short description (optional)`}
                   value={newChannelDescription}
                   onChange={(e) => setNewChannelDescription(e.target.value)}
                 />
                 <div className="flex justify-end gap-1">
                   <Button type="button" size="xs" variant="ghost" onClick={closeAddChannel}>
-                    {gt("Cancel")}
+                    {gt`Cancel`}
                   </Button>
                   <Button
                     type="submit"
                     size="xs"
                     disabled={!newChannelName.trim() || creatingChannel}
                   >
-                    {gt("Create")}
+                    {gt`Create`}
                   </Button>
                 </div>
               </form>
@@ -368,7 +368,7 @@ export function SwarmTabViewContent({
 
         <div className="shrink-0 space-y-2 border-t border-border/60 p-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-2xs text-muted-foreground">{gt("Status")}</span>
+            <span className="text-2xs text-muted-foreground">{gt`Status`}</span>
             <Badge variant={statusInfo.variant} size="sm">
               {statusInfo.label}
             </Badge>
@@ -382,7 +382,7 @@ export function SwarmTabViewContent({
                   className="flex-1"
                   onClick={() => void onControl("drain")}
                 >
-                  {gt("Drain")}
+                  {gt`Drain`}
                 </Button>
                 <Button
                   size="xs"
@@ -391,7 +391,7 @@ export function SwarmTabViewContent({
                   onClick={() => void onControl("pause")}
                 >
                   <PauseIcon className="size-3" />
-                  {gt("Pause")}
+                  {gt`Pause`}
                 </Button>
               </>
             ) : (
@@ -402,13 +402,13 @@ export function SwarmTabViewContent({
                 onClick={() => void onControl("resume")}
               >
                 <PlayIcon className="size-3" />
-                {gt("Resume")}
+                {gt`Resume`}
               </Button>
             )}
             {swarm.status !== "stopped" && swarm.status !== "completed" ? (
               <Button size="xs" variant="ghost" onClick={() => void onControl("stop")}>
                 <SquareIcon className="size-3" />
-                {gt("Stop")}
+                {gt`Stop`}
               </Button>
             ) : null}
           </div>
@@ -420,7 +420,7 @@ export function SwarmTabViewContent({
               onClick={() => void onControl("reset_session")}
             >
               <RotateCcwIcon className="size-3" />
-              {gt("Reset context")}
+              {gt`Reset context`}
             </Button>
           ) : null}
         </div>
@@ -522,7 +522,7 @@ export function SwarmTabView({
   if (!snapshot) {
     return (
       <div className="flex h-full items-center justify-center border-t border-border/60 text-xs text-muted-foreground">
-        {snapshotResult._tag === "Initial" ? gt("Loading swarm…") : gt("Swarm not found.")}
+        {snapshotResult._tag === "Initial" ? gt`Loading swarm…` : gt`Swarm not found.`}
       </div>
     );
   }

@@ -63,7 +63,7 @@ function localStatusLabel(
   if (local?.status === "downloading") {
     return local.percent === null
       ? resolve(msg("downloading"))
-      : resolve(msg("downloading {percent}%", { percent: Math.floor(local.percent) }));
+      : resolve(msg`downloading ${{ percent: Math.floor(local.percent) }}%`);
   }
   return resolve(msg("waiting for the servers"));
 }
@@ -95,11 +95,7 @@ export function SidebarUpdateCapsule({
   const settled = !hasActiveMachine && run.localVersion === null;
 
   const actionLabel =
-    view.action === "restart"
-      ? gt("Restart")
-      : view.action === "retry"
-        ? gt("Retry")
-        : gt("Dismiss");
+    view.action === "restart" ? gt`Restart` : view.action === "retry" ? gt`Retry` : gt`Dismiss`;
   const runAction = () => {
     if (view.action === "restart") confirmUpdateRestart();
     else if (view.action === "retry") {

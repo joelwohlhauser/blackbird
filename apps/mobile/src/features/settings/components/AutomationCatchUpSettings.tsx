@@ -70,7 +70,7 @@ export function AutomationCatchUpSettings() {
     <>
       {projectSelected ? (
         <SettingsProjectOverridesSection
-          projectLabel={project?.label ?? gt("Unavailable project")}
+          projectLabel={project?.label ?? gt`Unavailable project`}
           hasOverrides={targets.some(
             (target) => target.sources.automationCatchUpEnabled === "project",
           )}
@@ -79,13 +79,11 @@ export function AutomationCatchUpSettings() {
           onClear={() => save(null)}
         />
       ) : null}
-      <SettingsSection title={gt("Scheduling")}>
+      <SettingsSection title={gt`Scheduling`}>
         <SettingsSwitchRow
           icon="clock"
-          label={gt("Catch up missed automations")}
-          subtitle={gt(
-            "When this environment starts or wakes, run each missed fixed-time automation once, then resume its normal schedule. Paused automations are excluded.",
-          )}
+          label={gt`Catch up missed automations`}
+          subtitle={gt`When this environment starts or wakes, run each missed fixed-time automation once, then resume its normal schedule. Paused automations are excluded.`}
           value={uniformMobileSetting(targets, "automationCatchUpEnabled")}
           disabled={disabled}
           onValueChange={(value) => save({ automationCatchUpEnabled: value })}

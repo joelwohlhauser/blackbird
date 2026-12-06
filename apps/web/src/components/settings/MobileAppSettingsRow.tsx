@@ -29,9 +29,7 @@ export function MobileAppSettingsRow() {
   return (
     <SettingsRow
       {...searchableSetting("mobile-app")}
-      description={gt(
-        "Blackbird has no mobile app of its own. The official T3 Code app works with Blackbird hosts, so you can use it to connect from your phone or tablet.",
-      )}
+      description={gt`Blackbird has no mobile app of its own. The official T3 Code app works with Blackbird hosts, so you can use it to connect from your phone or tablet.`}
       control={
         <div className="flex items-center gap-2">
           {stores.map(({ label, store, url, Icon }) => (
@@ -52,7 +50,7 @@ export function MobileAppSettingsRow() {
                       size={128}
                       level="M"
                       marginSize={1}
-                      title={gt("{store} link", { store })}
+                      title={gt`${{ store }} link`}
                     />
                   </div>
                   <Button

@@ -58,7 +58,7 @@ export function SwarmChannelsPanel({
   if (!channel) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        {gt("Select a channel to view messages.")}
+        {gt`Select a channel to view messages.`}
       </div>
     );
   }
@@ -105,8 +105,8 @@ export function SwarmChannelsPanel({
         {channelMessages.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
             {channel.name === "general"
-              ? gt("Post instructions here to steer the Orchestrator and swarm.")
-              : gt("No messages in #{name} yet.", { name: channel.name })}
+              ? gt`Post instructions here to steer the Orchestrator and swarm.`
+              : gt`No messages in #${{ name: channel.name }} yet.`}
           </div>
         ) : (
           channelMessages.map((msgItem) => {
@@ -146,7 +146,7 @@ export function SwarmChannelsPanel({
                     </span>
                     {isUser ? (
                       <Badge variant="outline" size="sm" className="shrink-0">
-                        {gt("You")}
+                        {gt`You`}
                       </Badge>
                     ) : null}
                   </div>
@@ -175,15 +175,15 @@ export function SwarmChannelsPanel({
           className="flex-1"
           placeholder={
             channel.name === "general"
-              ? gt("Message #general (wakes Orchestrator)…")
-              : gt("Message #{name}…", { name: channel.name })
+              ? gt`Message #general (wakes Orchestrator)…`
+              : gt`Message #${{ name: channel.name }}…`
           }
           value={body}
           onChange={(e) => setBody(e.target.value)}
         />
         <Button type="submit" size="sm" disabled={!body.trim() || posting}>
           <SendIcon className="size-3.5" />
-          {gt("Send")}
+          {gt`Send`}
         </Button>
       </form>
     </div>

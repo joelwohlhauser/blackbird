@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { formatCount } from "@t3tools/shared/usageFormat";
 import { ChevronDownIcon } from "lucide-react";
-import { T, useGT, useLocale } from "gt-react";
+import { part, plural, T, useGT, useLocale } from "gt-react";
 import { useState } from "react";
 
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
@@ -78,8 +78,8 @@ export function UsagePullRequestFilters({
     <>
       <WorkspaceBreadcrumbItem className="min-w-10 shrink">
         <ScopeMenu
-          label={scope.organization ?? gt("All organizations")}
-          allLabel={gt("All organizations")}
+          label={scope.organization ?? gt`All organizations`}
+          allLabel={gt`All organizations`}
           value={scope.organization}
           options={organizations}
           onChange={(organization) => onScopeChange({ organization, repository: null })}
@@ -90,12 +90,12 @@ export function UsagePullRequestFilters({
         <ScopeMenu
           label={
             scope.repository === null
-              ? gt("All repositories")
+              ? gt`All repositories`
               : scope.organization === null
                 ? scope.repository
                 : repositoryName(scope.repository)
           }
-          allLabel={gt("All repositories")}
+          allLabel={gt`All repositories`}
           value={scope.repository}
           options={repositories}
           optionLabel={scope.organization === null ? undefined : repositoryName}
@@ -205,28 +205,28 @@ export function UsagePullRequestsSection({
   }[] = [
     {
       period: "today",
-      label: gt("Today"),
-      detail: gt("{count} yesterday", { count: count(summary.yesterday) }),
+      label: gt`Today`,
+      detail: gt`${{ count: count(summary.yesterday) }} yesterday`,
     },
     {
       period: "week",
-      label: gt("This week"),
-      detail: gt("{count} by now last week", { count: count(summary.lastWeekSoFar) }),
+      label: gt`This week`,
+      detail: gt`${{ count: count(summary.lastWeekSoFar) }} by now last week`,
     },
     {
       period: "month",
-      label: gt("This month"),
-      detail: gt("{count} per day", {
+      label: gt`This month`,
+      detail: gt`${{
         count: (summary.periods.month.length / now.getDate()).toLocaleString(locale, {
           maximumFractionDigits: 1,
         }),
-      }),
+      }} per day`,
     },
   ];
 
   return (
     <div aria-busy={query.isPending} className="flex flex-col gap-6">
-      <div role="radiogroup" aria-label={gt("Period")} className="grid gap-3 sm:grid-cols-3">
+      <div role="radiogroup" aria-label={gt`Period`} className="grid gap-3 sm:grid-cols-3">
         {tiles.map((tile) => (
           <button
             key={tile.period}
@@ -282,10 +282,13 @@ export function UsagePullRequestsSection({
                 />
                 <TooltipPopup>
                   {dayLabel.format(day.start)} ·{" "}
-                  {gt("{count, plural, one {{formatted} PR} other {{formatted} PRs}}", {
-                    count: day.count,
-                    formatted: count(day.count),
-                  })}
+                  {gt`${plural(
+                    { count: day.count },
+                    {
+                      one: part`${{ formatted: count(day.count) }} PR`,
+                      other: part`${{ formatted: count(day.count) }} PRs`,
+                    },
+                  )}`}
                 </TooltipPopup>
               </Tooltip>
             );
@@ -293,7 +296,7 @@ export function UsagePullRequestsSection({
         </div>
         <div aria-hidden className="flex justify-between text-2xs text-muted-foreground">
           <span>{summary.days[0] && dayLabel.format(summary.days[0].start)}</span>
-          <span>{gt("Today")}</span>
+          <span>{gt`Today`}</span>
         </div>
       </section>
 

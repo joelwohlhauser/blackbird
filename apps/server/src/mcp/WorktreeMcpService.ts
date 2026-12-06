@@ -343,6 +343,9 @@ const make = Effect.gen(function* () {
     const taskPlan = yield* taskFolders
       .plan({ projectId: project.id })
       .pipe(asOperationFailed("Unable to read the project's repositories"));
+    yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
+      Effect.mapError((error) => failure("invalid_request", error.detail)),
+    );
     const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
     if (projectIsRepository && !localStatus.isRepo) {
       return yield* failure(
@@ -490,6 +493,7 @@ const make = Effect.gen(function* () {
     threadId: string,
     project: Project,
     worktreePath: string,
+    canWriteCommand: Effect.Effect<boolean>,
   ): Effect.Effect<WorktreeMcpSetupScriptStatus> =>
     setupScriptRunner
       .runForThread({
@@ -497,6 +501,7 @@ const make = Effect.gen(function* () {
         projectId: project.id,
         projectCwd: project.workspaceRoot,
         worktreePath,
+        canWriteCommand,
         project: {
           id: project.id,
           workspaceRoot: project.workspaceRoot,
@@ -663,17 +668,17 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
-        // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupWaitsForFullAccess =
-          createdWorktree !== null &&
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsNow) === "agent-below-full-access";
-        if (
-          createdWorktree !== null &&
-          (input.runSetupScript ?? true) &&
-          !setupWaitsForFullAccess
-        ) {
-          setupScript = yield* runSetupScript(scope.thread.threadId, project, worktreePath);
+        const setupPermission =
+          createdWorktree === null || input.runSetupScript === false
+            ? null
+            : yield* projectCommandsNow;
+        if (setupPermission === "permitted") {
+          setupScript = yield* runSetupScript(
+            scope.thread.threadId,
+            project,
+            worktreePath,
+            projectCommandsNow.pipe(Effect.map((policy) => policy === "permitted")),
+          );
         }
 
         const result: WorktreeMcpHandoffResult = {
@@ -689,7 +694,7 @@ const make = Effect.gen(function* () {
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn in the new workspace with the conversation preserved. Worktrees are not removed automatically when the thread is deleted."
               : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues in the new workspace when the thread receives its next message. Pass continuationPrompt to resume automatically. Worktrees are not removed automatically when the thread is deleted."
           }${
-            setupWaitsForFullAccess
+            setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
               : ""
           }`,
@@ -741,11 +746,13 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const worktree = yield* restore(createPlannedWorktree(plan));
-        if (
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsNow) !== "agent-below-full-access"
-        ) {
-          yield* runSetupScript(scope.thread.threadId, project, worktree.path);
+        if ((input.runSetupScript ?? true) && (yield* projectCommandsNow) === "permitted") {
+          yield* runSetupScript(
+            scope.thread.threadId,
+            project,
+            worktree.path,
+            projectCommandsNow.pipe(Effect.map((policy) => policy === "permitted")),
+          );
         }
         return { path: worktree.path, branch: worktree.refName, created: true };
       }),

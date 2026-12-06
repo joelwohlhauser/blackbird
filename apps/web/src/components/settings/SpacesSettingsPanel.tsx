@@ -41,7 +41,7 @@ function SpaceNameInput({
   return (
     <Input
       size="sm"
-      aria-label={gt("Space name")}
+      aria-label={gt`Space name`}
       maxLength={24}
       value={draft}
       onChange={(event) => setDraft(event.target.value)}
@@ -69,8 +69,7 @@ export function SpacesSettingsPanel() {
         ...spaces,
         {
           id: randomUUID(),
-          name:
-            spaces.length === 0 ? gt("Work") : gt("Space {number}", { number: spaces.length + 1 }),
+          name: spaces.length === 0 ? gt`Work` : gt`Space ${{ number: spaces.length + 1 }}`,
         },
       ],
     });
@@ -116,20 +115,18 @@ export function SpacesSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection
         id="sidebar-spaces"
-        title={gt("Spaces")}
+        title={gt`Spaces`}
         headerAction={
           <Button size="xs" variant="outline" onClick={addSpace}>
             <PlusIcon />
-            {gt("Add space")}
+            {gt`Add space`}
           </Button>
         }
       >
         {spaces.length === 0 ? (
           <SettingsRow
-            title={gt("No spaces yet")}
-            description={gt(
-              "Add two spaces to swipe between them in the sidebar. Projects without a space appear in the first one.",
-            )}
+            title={gt`No spaces yet`}
+            description={gt`Add two spaces to swipe between them in the sidebar. Projects without a space appear in the first one.`}
           />
         ) : (
           spaces.map((space, index) => (
@@ -137,7 +134,7 @@ export function SpacesSettingsPanel() {
               <Button
                 size="icon-sm"
                 variant="outline"
-                aria-label={gt("Icon for {space}", { space: space.name })}
+                aria-label={gt`Icon for ${{ space: space.name }}`}
                 onClick={() => setIconSpaceId(space.id)}
               >
                 <SidebarSpaceIcon space={space} />
@@ -149,7 +146,7 @@ export function SpacesSettingsPanel() {
                 size="icon-xs"
                 variant="ghost"
                 disabled={index === 0}
-                aria-label={gt("Move {space} up", { space: space.name })}
+                aria-label={gt`Move ${{ space: space.name }} up`}
                 onClick={() => moveSpaceUp(index)}
               >
                 <ArrowUpIcon />
@@ -157,7 +154,7 @@ export function SpacesSettingsPanel() {
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Delete {space}", { space: space.name })}
+                aria-label={gt`Delete ${{ space: space.name }}`}
                 onClick={() => deleteSpace(space.id)}
               >
                 <Trash2Icon />
@@ -167,7 +164,7 @@ export function SpacesSettingsPanel() {
         )}
       </SettingsSection>
       {spaces.length > 1 ? (
-        <SettingsSection title={gt("Projects")}>
+        <SettingsSection title={gt`Projects`}>
           {projectGroups.map((group) => {
             const spaceId = sharedProjects.includes(group.projectKey)
               ? ALL_SPACES
@@ -195,11 +192,11 @@ export function SpacesSettingsPanel() {
                     <SelectTrigger
                       size="sm"
                       className="w-40"
-                      aria-label={gt("Space for {project}", { project: group.displayName })}
+                      aria-label={gt`Space for ${{ project: group.displayName }}`}
                     >
                       <SelectValue>
                         {spaceId === ALL_SPACES
-                          ? gt("All spaces")
+                          ? gt`All spaces`
                           : spaces.find((space) => space.id === spaceId)?.name}
                       </SelectValue>
                     </SelectTrigger>
@@ -210,7 +207,7 @@ export function SpacesSettingsPanel() {
                         </SelectItem>
                       ))}
                       <SelectItem hideIndicator value={ALL_SPACES}>
-                        {gt("All spaces")}
+                        {gt`All spaces`}
                       </SelectItem>
                     </SelectPopup>
                   </Select>

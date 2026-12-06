@@ -142,12 +142,7 @@ Leaving reasoning level or service tier unset uses the provider's own configurat
 
 ## Quote an assistant response
 
-On web and desktop, select text within one assistant response with the mouse and a comment field
-opens right away. Selections made with the keyboard show a **Cite** button that opens it. The quote
-joins your draft when you save: press Enter, click **Save**, or click away after typing a comment.
-Command/Ctrl+Enter saves and sends. Escape, or clicking away with an empty comment, adds nothing,
-and Command/Ctrl+C with an empty comment copies the selected text instead. You can write
-instructions around the quote in the draft.
+On web and desktop, select text within one assistant response or an expanded proposed plan with the mouse and a comment field opens right away. Selections made with the keyboard show a **Cite** button that opens it. The quote joins your draft when you save: press Enter, click **Save**, or click away after typing a comment. Command/Ctrl+Enter saves and sends. Escape, or clicking away with an empty comment, adds nothing, and Command/Ctrl+C with an empty comment copies the selected text instead. You can write instructions around the quote in the draft.
 
 Select the quote in a draft or sent message to return to its source. If the source
 is unavailable or has changed, the saved quote remains readable.
@@ -159,25 +154,13 @@ delete it like other inline context. Copying, reloading, and restoring a
 with its quote, and sending tells the agent which words were quoted and which comment you wrote.
 The quoted text and comment count toward the message limit.
 
-On mobile, long-press an assistant response, adjust the text selection, and choose
-**Cite** to insert a quote at the composer cursor. If the passage appears more than
-once in that section, choose its source occurrence. Select more surrounding text
-if a short passage appears too often. Tap a quote in a draft to add
-or edit its comment, or to remove it. To open the source message, tap a quote in
-a draft or sent message, then choose **Go to message**.
+On mobile, long-press an assistant response or proposed plan, adjust the text selection, and choose **Cite** to insert a quote at the composer cursor. If the passage appears more than once in that section, choose its source occurrence. Select more surrounding text if a short passage appears too often. Tap a quote in a draft to add or edit its comment, or to remove it. To open the source message, tap a quote in a draft or sent message, then choose **Go to message**.
 
 ## Recall a sent prompt
 
-Press `ArrowUp` in an empty composer to bring back the last prompt you sent in this thread. Press
-`ArrowUp` again to go further back, and `ArrowDown` to come forward. Moving forward past the newest
-prompt clears the composer. Recall walks the prompts loaded in the thread. Attachments, terminal
-context, and other extras from the original message are not restored, only the text you typed. A
-composer that holds an attachment or a picked element does not count as empty.
+On web and desktop, press `ArrowUp` in an empty composer to bring back the last prompt you sent in this thread. Press `ArrowUp` again to go further back, and `ArrowDown` to come forward. Moving forward past the newest prompt clears the composer. Older prompts load as you reach them. Recall restores prompt text along with thread and machine mentions; attachments, terminal context, and other extras from the original message are not restored. A composer that holds an attachment or a picked element does not count as empty.
 
-When the composer has text, the arrow keys move the caret as usual. Recall takes over only while
-the text is an unedited recalled prompt, with the caret on the first visual line for `ArrowUp` or
-the last visual line for `ArrowDown`, counting wrapped lines. Editing a recalled prompt turns it
-into a normal draft.
+When the composer has text, the arrow keys move the caret as usual. Recall takes over only while the text is an unedited recalled prompt, with the caret on the first visual line for `ArrowUp` or the last visual line for `ArrowDown`, counting wrapped lines. Editing a recalled prompt turns it into a normal draft.
 
 ## Suggested next prompt
 
@@ -371,54 +354,23 @@ its brief details. Select a terminal excerpt to open its captured output, or sel
 comment, picked element, or preview annotation to open its full details. Chips read as "Terminal
 excerpt, Terminal 1 lines 3-4" and similar to screen readers.
 
-A pull request appears as its icon and number. Its color reflects whether it was open, draft,
-merged, or closed when it was attached. Select it to inspect the captured title and branches,
-then choose **Open pull request** to visit the pull request. On web and desktop, type `#` to browse the newest
-pull requests in the current project's repository. Pull requests linked to the thread are included
-from any repository and listed first, after any exact number match. Continue typing digits to filter the recent list
-by any part of its pull request numbers. A complete number is also resolved directly, even when that
-pull request is older than the recent list. Type a single word after `#` to search pull requests in
-the repository by text. Choose a result to insert it as a chip.
+A pull request appears as its icon and number. Its color reflects whether it was open, draft, merged, or closed when it was attached. Select it to inspect the captured title and branches, then choose **Open pull request** to visit the pull request. On web and desktop, type `#` to browse the newest pull requests in the current project's repository. Pull requests linked to the thread are included from any repository and listed first, after any exact number match. Continue typing digits to filter the recent list by any part of its pull request numbers. A complete number is also resolved directly, even when that pull request is older than the recent list. Type a single word after `#` to search pull requests in the repository by text. Choose a result to insert it as a chip.
 
-Another thread can be context too. Type `@` followed by part of its title to pick one from
-the same server, or from a machine it links to while the Linked environments beta is on; those
-show the machine's name. On web and desktop you can also drag a thread out of the sidebar and
-drop it on the composer; a multi-selection drops together. On any client, **Copy thread** copies a
-link to the thread that pastes into a composer as its chip. The chip shows the thread's
-current title and opens it when selected. Your prompt only carries a reference: the agent reads the thread's
-history on demand, so attaching a long thread costs nothing until the agent looks. Attaching a
-thread does not change it, and the agent cannot send messages to it unless you ask.
+Another thread can be context too. Type `@` followed by part of its title to pick one from the same server, or from a machine it links to while the Linked environments beta is on; those show the machine's name. On web and desktop you can also drag a thread out of the sidebar and drop it on the composer; a multi-selection drops together. On any client, **Copy thread** copies a link to the thread that pastes into a composer as its chip. The chip shows the thread's current title and opens it when selected. Your prompt only carries a reference: the agent reads the thread's history on demand, so attaching a long thread costs nothing until the agent looks. Attaching a thread does not change it, and the agent cannot send messages to it unless you ask.
 
-A thread from a linked machine, picked, pasted or dropped, stays a reference that the agent reads
-on that machine. A pasted link to a thread on any other machine stays a link. Dropping a thread
-from any other environment attaches a saved transcript file. The source
-environment must be connected and up to date. The transcript includes the visible history and
-saved text context at the time of the drop; later messages and the contents of attached files
-are not copied. The agent can read the saved transcript after the source disconnects. Normal
-file attachment limits apply.
+A thread from a linked machine, picked, pasted or dropped, stays a reference that the agent reads on that machine. A pasted link to a thread on any other machine stays a link. Dropping a thread from any other environment attaches a saved transcript file. The source environment must be connected and up to date. The transcript includes the visible history and saved text context at the time of the drop; later messages and the contents of attached files are not copied. The agent can read the saved transcript after the source disconnects. Normal file attachment limits apply.
 
-Type `@` and part of a model or provider name, such as `@opus`, to name that model for the
-agent, for example when delegating. It does not change the thread's model. Join words with
-`:`, `/` or `-`, as in `@opus:opencode`.
+Type `@` and part of a project name to insert its folder path. Projects on the thread's machine appear with their full paths, even outside the current workspace. This references the project folder without changing the thread's workspace; the agent's file access permissions still apply.
 
-Images keep their thumbnail shelf above the text and also get a chip at your cursor, so you can
-say exactly which image you mean. Deleting an image chip leaves the image on the shelf; removing
-the thumbnail asks first when the image is still mentioned in your text, then removes both. Files
-exist only as chips: deleting a file's last chip removes the file from the message.
+Type `@` and part of a model or provider name, such as `@opus`, to name that model for the agent, for example when delegating. It does not change the thread's model. Join words with `:`, `/` or `-`, as in `@opus:opencode`.
 
-Copy text that holds chips and paste it into another draft, in the same thread or another one,
-and the chips come along with what they point to. Images and files are fetched again from the
-environment they came from; while that happens the chip shows a dashed outline, and if it cannot
-complete T3 Code tells you and leaves the chip for you to remove or replace. A chip whose
-context is no longer available shows the same dashed outline; hover it for what to do.
+Images keep their thumbnail shelf above the text and also get a chip at your cursor, so you can say exactly which image you mean. Deleting an image chip leaves the image on the shelf; removing the thumbnail asks first when the image is still mentioned in your text, then removes both. Files exist only as chips: deleting a file's last chip removes the file from the message.
 
-Copying a message with the copy button, or copying text out of it, gives other apps readable
-Markdown with a link in place of each chip. Older messages that were sent before chips still
-show their context. Stashing a prompt keeps its chips and what they point to; restoring brings
-them back.
+Copy text that holds chips and paste it into another draft, in the same thread or another one, and the chips come along with what they point to. Images and files are fetched again from the environment they came from; while that happens the chip shows a dashed outline, and if it cannot complete T3 Code tells you and leaves the chip for you to remove or replace. A chip whose context is no longer available shows the same dashed outline; hover it for what to do.
 
-On mobile, tap a chip to inspect its content. File references open the current file; attached
-files show the copy that was attached to the message.
+Copying a message with the copy button, or copying text out of it, gives other apps readable Markdown with a link in place of each chip. Older messages that were sent before chips still show their context. Stashing a prompt keeps its chips and what they point to; restoring brings them back.
+
+On mobile, tap a chip to inspect its content. File references open the current file; attached files show the copy that was attached to the message.
 
 ## Attached files
 

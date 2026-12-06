@@ -18,7 +18,7 @@ import {
   SettingsSection,
   SettingsUnavailableGroup,
 } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 function awakeStatus(
@@ -52,6 +52,7 @@ function awakeStatus(
 }
 
 function KeepAwakeWhileAgentsWorkRow() {
+  const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -60,13 +61,11 @@ function KeepAwakeWhileAgentsWorkRow() {
       serverScoped
       settingKeys={["keepAwakeWhileAgentsWork"]}
       {...searchableSetting("keep-awake-while-agents-work")}
-      description={gt(
-        "While agents work, the computer doesn't idle-sleep. It can sleep again a minute after they finish. Closing a laptop lid still sleeps it, unless a Mac is set up to stay awake with the lid closed.",
-      )}
+      description={gt`While agents work, the computer doesn't idle-sleep. It can sleep again a minute after they finish. Closing a laptop lid still sleeps it, unless a Mac is set up to stay awake with the lid closed.`}
       resetAction={
         settings.keepAwakeWhileAgentsWork !== DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork ? (
           <SettingResetButton
-            ariaLabel={gt("keep awake while agents work")}
+            ariaLabel={gt`keep awake while agents work`}
             onClick={() =>
               updateSettings({
                 keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
@@ -82,7 +81,7 @@ function KeepAwakeWhileAgentsWorkRow() {
           onCheckedChange={(checked) =>
             updateSettings({ keepAwakeWhileAgentsWork: Boolean(checked) })
           }
-          aria-label={gt("Keep awake while agents work")}
+          aria-label={gt`Keep awake while agents work`}
         />
       }
     />
@@ -117,6 +116,7 @@ function PercentSetting({
 }
 
 export function AwakeSettings() {
+  const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
   const settings = useClientSettings();
@@ -140,9 +140,9 @@ export function AwakeSettings() {
             type: "error",
             title:
               action === "setup"
-                ? gt("Could not set up Keep awake")
-                : gt("Could not remove Keep awake"),
-            description: error instanceof Error ? error.message : gt("Something went wrong."),
+                ? gt`Could not set up Keep awake`
+                : gt`Could not remove Keep awake`,
+            description: error instanceof Error ? error.message : gt`Something went wrong.`,
           }),
         );
       })
@@ -151,19 +151,17 @@ export function AwakeSettings() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="awake" title={gt("Keep awake")}>
+      <SettingsSection id="awake" title={gt`Keep awake`}>
         <KeepAwakeWhileAgentsWorkRow />
       </SettingsSection>
 
-      <SettingsSection id="awake-lid-closed" title={gt("Lid closed")}>
+      <SettingsSection id="awake-lid-closed" title={gt`Lid closed`}>
         <SettingsUnavailableGroup
-          message={available ? undefined : gt("Available only in the macOS desktop app.")}
+          message={available ? undefined : gt`Available only in the macOS desktop app.`}
         >
           <SettingsRow
             {...searchableSetting("awake-enabled")}
-            description={gt(
-              "Also keep the Mac awake with the lid closed while agents work. Blackbird turns macOS sleep off and turns it back on a minute after they finish.",
-            )}
+            description={gt`Also keep the Mac awake with the lid closed while agents work. Blackbird turns macOS sleep off and turns it back on a minute after they finish.`}
             status={
               available
                 ? awakeStatus(state, settings.awakeEnabled, settings.awakeAlways, messages)
@@ -177,12 +175,12 @@ export function AwakeSettings() {
                   disabled={!available || pending}
                   onClick={() => change(installed ? "remove" : "setup")}
                 >
-                  {installed ? gt("Remove") : gt("Set up…")}
+                  {installed ? gt`Remove` : gt`Set up…`}
                 </Button>
                 <Switch
                   checked={installed && settings.awakeEnabled}
                   disabled={!available || !installed}
-                  aria-label={gt("Keep the Mac awake with the lid closed")}
+                  aria-label={gt`Keep the Mac awake with the lid closed`}
                   onCheckedChange={(checked) =>
                     void updateClientSettings({ awakeEnabled: checked })
                   }
@@ -192,14 +190,12 @@ export function AwakeSettings() {
           />
           <SettingsRow
             {...searchableSetting("awake-always")}
-            description={gt(
-              "Keep the Mac awake with the lid closed all the time, even when no agents are working. Battery and heat rules still apply.",
-            )}
+            description={gt`Keep the Mac awake with the lid closed all the time, even when no agents are working. Battery and heat rules still apply.`}
             control={
               <Switch
                 checked={settings.awakeAlways}
                 disabled={!available || !installed || !settings.awakeEnabled}
-                aria-label={gt("Keep the Mac awake all the time")}
+                aria-label={gt`Keep the Mac awake all the time`}
                 onCheckedChange={(checked) => void updateClientSettings({ awakeAlways: checked })}
               />
             }
@@ -209,16 +205,14 @@ export function AwakeSettings() {
 
       {available ? (
         <>
-          <SettingsSection id="awake-power" title={gt("Battery and heat")}>
+          <SettingsSection id="awake-power" title={gt`Battery and heat`}>
             <SettingsRow
               {...searchableSetting("awake-low-power")}
-              description={gt(
-                "With the lid-closed setup, turn on Low Power Mode when the battery drops below this level.",
-              )}
+              description={gt`With the lid-closed setup, turn on Low Power Mode when the battery drops below this level.`}
               control={
                 <PercentSetting
                   value={settings.awakeLowPowerBelowPercent}
-                  label={gt("Low Power Mode below percent")}
+                  label={gt`Low Power Mode below percent`}
                   onCommit={(value) =>
                     void updateClientSettings({ awakeLowPowerBelowPercent: value })
                   }
@@ -227,26 +221,22 @@ export function AwakeSettings() {
             />
             <SettingsRow
               {...searchableSetting("awake-sleep-below")}
-              description={gt(
-                "Let the Mac sleep when the battery drops below this level, even while agents work. 0 turns this off.",
-              )}
+              description={gt`Let the Mac sleep when the battery drops below this level, even while agents work. 0 turns this off.`}
               control={
                 <PercentSetting
                   value={settings.awakeSleepBelowPercent}
-                  label={gt("Sleep below percent")}
+                  label={gt`Sleep below percent`}
                   onCommit={(value) => void updateClientSettings({ awakeSleepBelowPercent: value })}
                 />
               }
             />
             <SettingsRow
               {...searchableSetting("awake-heat")}
-              description={gt(
-                "Let the Mac sleep at critical heat, even while agents work. With the lid-closed setup, also turn on Low Power Mode when it gets seriously hot.",
-              )}
+              description={gt`Let the Mac sleep at critical heat, even while agents work. With the lid-closed setup, also turn on Low Power Mode when it gets seriously hot.`}
               control={
                 <Switch
                   checked={settings.awakeHeatRules}
-                  aria-label={gt("Heat rules")}
+                  aria-label={gt`Heat rules`}
                   onCheckedChange={(checked) =>
                     void updateClientSettings({ awakeHeatRules: checked })
                   }
@@ -255,16 +245,14 @@ export function AwakeSettings() {
             />
           </SettingsSection>
 
-          <SettingsSection id="awake-hotspot" title={gt("Hotspot failover")}>
+          <SettingsSection id="awake-hotspot" title={gt`Hotspot failover`}>
             <SettingsRow
               {...searchableSetting("awake-hotspot")}
-              description={gt(
-                "When the internet drops while the lid-closed setup keeps the Mac awake, join the hotspot of a nearby iPhone on your Apple Account until known Wi-Fi is back. Asks once for Location Services.",
-              )}
+              description={gt`When the internet drops while the lid-closed setup keeps the Mac awake, join the hotspot of a nearby iPhone on your Apple Account until known Wi-Fi is back. Asks once for Location Services.`}
               control={
                 <Switch
                   checked={settings.awakeHotspotFailover}
-                  aria-label={gt("Hotspot failover")}
+                  aria-label={gt`Hotspot failover`}
                   onCheckedChange={(checked) =>
                     void updateClientSettings({ awakeHotspotFailover: checked })
                   }

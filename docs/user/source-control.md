@@ -1,7 +1,6 @@
 # Source control
 
-T3 Code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, and Cursor
-Origin to clone and publish repositories, create pull requests, and review changes.
+T3 Code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, Cursor Origin, Linear, and Jira Cloud to clone and publish repositories, create and review pull requests, manage issues, and watch CI.
 
 ## Review turn changes
 
@@ -198,9 +197,7 @@ GitLab, GitCafe, Codeberg or Bitbucket also works: T3 Code clones that repositor
 On other hosts, paste the repository's clone URL. The project opens right away while the
 clone runs in the background: you can write your first prompt, and sending waits until the files
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
-toast or from the banner above the composer. When the host refuses the machine's SSH key, T3 Code
-clones over HTTPS with Git's credentials for that host instead, and the project's remote uses the
-HTTPS URL.
+toast or from the banner above the composer. When the host refuses the machine's SSH key, T3 Code clones over HTTPS with Git's credentials for that host instead, and the project's remote uses the HTTPS URL; if GitHub HTTPS authentication fails, it falls back to SSH.
 
 To lay clones out like [ghq](https://github.com/x-motemen/ghq), turn on **Clone into host folders**
 under **Settings → Threads** (or **Source control** on mobile). Clones then default to

@@ -48,18 +48,18 @@ export function SwarmDashboardPanel({
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-sm font-medium text-foreground">{gt("Swarm Dashboard")}</h3>
+          <h3 className="text-sm font-medium text-foreground">{gt`Swarm Dashboard`}</h3>
           <p className="text-xs text-muted-foreground">
             {updatedAt
-              ? gt("Updated {time}", {
+              ? gt`Updated ${{
                   time: new Date(updatedAt).toLocaleString([], {
                     month: "short",
                     day: "numeric",
                     hour: "2-digit",
                     minute: "2-digit",
                   }),
-                })
-              : gt("High-level overview of swarm progress.")}
+                }}`
+              : gt`High-level overview of swarm progress.`}
           </p>
         </div>
         <Button
@@ -70,13 +70,13 @@ export function SwarmDashboardPanel({
           onClick={triggerRefresh}
         >
           <RefreshCwIcon className={busy ? "size-3 animate-spin" : "size-3"} />
-          {busy ? gt("Updating…") : html ? gt("Refresh") : gt("Generate")}
+          {busy ? gt`Updating…` : html ? gt`Refresh` : gt`Generate`}
         </Button>
       </div>
 
       {html ? (
         <iframe
-          title={gt("Swarm dashboard")}
+          title={gt`Swarm dashboard`}
           sandbox="allow-scripts"
           srcDoc={buildDashboardSrcDoc(html)}
           className="min-h-[420px] w-full flex-1 rounded-lg border border-border/70 bg-background"
@@ -86,12 +86,10 @@ export function SwarmDashboardPanel({
           <LayoutDashboardIcon className="size-7 text-muted-foreground/70" />
           <div className="max-w-md space-y-1">
             <div className="text-xs font-medium text-foreground">
-              {busy ? gt("Generating initial dashboard…") : gt("No dashboard generated yet.")}
+              {busy ? gt`Generating initial dashboard…` : gt`No dashboard generated yet.`}
             </div>
             <p className="text-2xs text-muted-foreground">
-              {gt(
-                "A hidden reporter agent synthesizes a quick high-level overview whenever tasks finish or you click Generate.",
-              )}
+              {gt`A hidden reporter agent synthesizes a quick high-level overview whenever tasks finish or you click Generate.`}
             </p>
           </div>
           <Button
@@ -101,7 +99,7 @@ export function SwarmDashboardPanel({
             onClick={triggerRefresh}
           >
             <RefreshCwIcon className={busy ? "size-3.5 animate-spin" : "size-3.5"} />
-            {busy ? gt("Generating…") : gt("Generate dashboard")}
+            {busy ? gt`Generating…` : gt`Generate dashboard`}
           </Button>
         </div>
       )}

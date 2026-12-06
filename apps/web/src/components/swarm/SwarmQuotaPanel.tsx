@@ -28,15 +28,15 @@ const SERIES_COLORS = [
 function stateBadge(state: SwarmProviderLiveQuota["state"], gt: ReturnType<typeof useGT>) {
   switch (state) {
     case "ok":
-      return { label: gt("OK"), variant: "success" as const };
+      return { label: gt`OK`, variant: "success" as const };
     case "soft_limited":
-      return { label: gt("Soft limit"), variant: "warning" as const };
+      return { label: gt`Soft limit`, variant: "warning" as const };
     case "hard_limited":
-      return { label: gt("Hard limit"), variant: "error" as const };
+      return { label: gt`Hard limit`, variant: "error" as const };
     case "blocked":
-      return { label: gt("Blocked"), variant: "outline" as const };
+      return { label: gt`Blocked`, variant: "outline" as const };
     case "unavailable":
-      return { label: gt("Unavailable"), variant: "outline" as const };
+      return { label: gt`Unavailable`, variant: "outline" as const };
   }
 }
 
@@ -54,9 +54,9 @@ function formatQuotaResetLabel(
   const targetMs = Date.parse(resetsAt);
   if (!Number.isFinite(targetMs)) return null;
   const diffMs = targetMs - nowMs;
-  if (diffMs <= 0) return gt("Resets now");
-  if (diffMs < 60_000) return gt("Resets momentarily");
-  return gt("Resets in {duration}", { duration: formatDuration(diffMs, m) });
+  if (diffMs <= 0) return gt`Resets now`;
+  if (diffMs < 60_000) return gt`Resets momentarily`;
+  return gt`Resets in ${{ duration: formatDuration(diffMs, m) }}`;
 }
 
 export function SwarmQuotaPanel({
@@ -85,9 +85,9 @@ export function SwarmQuotaPanel({
     return () => window.clearInterval(id);
   }, []);
   const tierLabels = {
-    primary: gt("Primary"),
-    rare: gt("Rare"),
-    specialized: gt("Specialized"),
+    primary: gt`Primary`,
+    rare: gt`Rare`,
+    specialized: gt`Specialized`,
   };
 
   const updatePolicy = (providerId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
@@ -129,7 +129,7 @@ export function SwarmQuotaPanel({
     ...(firstSoft !== undefined
       ? [
           {
-            label: gt("Soft {pct}%", { pct: firstSoft }),
+            label: gt`Soft ${{ pct: firstSoft }}%`,
             value: firstSoft,
             color: "var(--warning, #f59e0b)",
           },
@@ -138,7 +138,7 @@ export function SwarmQuotaPanel({
     ...(firstHard !== undefined
       ? [
           {
-            label: gt("Hard {pct}%", { pct: firstHard }),
+            label: gt`Hard ${{ pct: firstHard }}%`,
             value: firstHard,
             color: "var(--destructive, #ef4444)",
           },
@@ -150,11 +150,9 @@ export function SwarmQuotaPanel({
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-medium text-foreground">{gt("Provider Weekly Quotas")}</h3>
+          <h3 className="text-sm font-medium text-foreground">{gt`Provider Weekly Quotas`}</h3>
           <p className="text-xs text-muted-foreground">
-            {gt(
-              "Caps enforce per-provider weekly windows live. 5-hour session windows are surfaced read-only for orchestrator pacing.",
-            )}
+            {gt`Caps enforce per-provider weekly windows live. 5-hour session windows are surfaced read-only for orchestrator pacing.`}
           </p>
         </div>
         <label
@@ -168,29 +166,29 @@ export function SwarmQuotaPanel({
               onUpdateLimits({ ...limits, autoResumeOnReset: Boolean(checked) })
             }
           />
-          <span>{gt("Auto-resume on reset")}</span>
+          <span>{gt`Auto-resume on reset`}</span>
         </label>
       </div>
 
       <SwarmMetricChart
-        title={gt("Weekly Quota History")}
-        subtitle={gt("Rolling 24h utilization per enabled provider")}
+        title={gt`Weekly Quota History`}
+        subtitle={gt`Rolling 24h utilization per enabled provider`}
         timestamps={samples.map((s) => s.sampledAt)}
         series={chartSeries}
         thresholds={thresholds}
-        emptyLabel={gt("Waiting for first quota telemetry sample (polls every 30s)…")}
+        emptyLabel={gt`Waiting for first quota telemetry sample (polls every 30s)…`}
       />
 
       {modelPolicyNote?.trim() ? (
         <div className="rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">{gt("Model Policy Note:")}</span>{" "}
+          <span className="font-medium text-foreground">{gt`Model Policy Note:`}</span>{" "}
           {modelPolicyNote.trim()}
         </div>
       ) : null}
 
       {sortedQuotas.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt("No enabled providers configured on this environment.")}
+          {gt`No enabled providers configured on this environment.`}
         </div>
       ) : (
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
@@ -220,10 +218,10 @@ export function SwarmQuotaPanel({
                       </div>
                       <p className="mt-0.5 text-2xs text-muted-foreground">
                         {weekly === null
-                          ? gt("Weekly reading unavailable")
-                          : gt("Weekly: {pct}% used", { pct: weekly.toFixed(1) })}
+                          ? gt`Weekly reading unavailable`
+                          : gt`Weekly: ${{ pct: weekly.toFixed(1) }}% used`}
                         {quota.weeklyBurnRatePerHour !== null
-                          ? gt(" · {rate}%/hr", { rate: quota.weeklyBurnRatePerHour.toFixed(1) })
+                          ? gt` · ${{ rate: quota.weeklyBurnRatePerHour.toFixed(1) }}%/hr`
                           : ""}
                       </p>
                       {bucketHint.summary ? (
@@ -237,7 +235,7 @@ export function SwarmQuotaPanel({
                       className="flex cursor-pointer select-none items-center gap-2"
                     >
                       <span className="text-2xs text-muted-foreground">
-                        {quota.enabled ? gt("Enabled") : gt("Blocked")}
+                        {quota.enabled ? gt`Enabled` : gt`Blocked`}
                       </span>
                       <Switch
                         checked={quota.enabled}
@@ -245,7 +243,7 @@ export function SwarmQuotaPanel({
                         onCheckedChange={(checked) =>
                           updatePolicy(quota.providerInstanceId, { enabled: Boolean(checked) })
                         }
-                        aria-label={gt("Allow {provider} in swarm", { provider: quota.label })}
+                        aria-label={gt`Allow ${{ provider: quota.label }} in swarm`}
                       />
                     </label>
                   </div>
@@ -284,7 +282,7 @@ export function SwarmQuotaPanel({
                       if (!resetLabel || !quota.weeklyResetsAt) {
                         return (
                           <span className="inline-flex items-center gap-1">
-                            <span>{gt("No reset timestamp")}</span>
+                            <span>{gt`No reset timestamp`}</span>
                           </span>
                         );
                       }
@@ -308,9 +306,7 @@ export function SwarmQuotaPanel({
                     })()}
                     {quota.sessionUsedPercent !== null ? (
                       <Badge variant="outline" size="sm">
-                        {gt("5h session: {pct}% (pacing only)", {
-                          pct: quota.sessionUsedPercent.toFixed(0),
-                        })}
+                        {gt`5h session: ${{ pct: quota.sessionUsedPercent.toFixed(0) }}% (pacing only)`}
                       </Badge>
                     ) : null}
                   </div>
@@ -319,7 +315,7 @@ export function SwarmQuotaPanel({
                 {quota.enabled ? (
                   <div className="grid grid-cols-2 gap-2 border-t border-border/50 pt-2.5">
                     <label className="space-y-1 text-2xs text-muted-foreground">
-                      <span>{gt("Soft cap (%)")}</span>
+                      <span>{gt`Soft cap (%)`}</span>
                       <DraftInput
                         type="number"
                         size="sm"
@@ -340,7 +336,7 @@ export function SwarmQuotaPanel({
                     <label className="space-y-1 text-2xs text-muted-foreground">
                       <span className="inline-flex items-center gap-1">
                         <ShieldAlertIcon className="size-3 text-error" />
-                        {gt("Hard cap (%)")}
+                        {gt`Hard cap (%)`}
                       </span>
                       <DraftInput
                         type="number"
@@ -363,7 +359,7 @@ export function SwarmQuotaPanel({
                 ) : (
                   <div className="flex items-center gap-1.5 border-t border-border/50 pt-2.5 text-2xs text-muted-foreground">
                     <BanIcon className="size-3.5" />
-                    <span>{gt("Blocked: orchestrator cannot spawn chats on this provider.")}</span>
+                    <span>{gt`Blocked: orchestrator cannot spawn chats on this provider.`}</span>
                   </div>
                 )}
               </div>

@@ -12,7 +12,7 @@ import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
 export function NoProjectsHero() {
   const gt = useGT();
-  const contentArea = workspaceAreaProps("home", 1, gt("Home"));
+  const contentArea = workspaceAreaProps("home", 1, gt`Home`);
   const { scratchEnvironmentId, startScratchThread } = useScratchProject();
   const scratchTargetEnvironmentId = scratchEnvironmentId;
 
@@ -33,8 +33,8 @@ export function NoProjectsHero() {
               </EmptyTitle>
               <EmptyDescription>
                 {scratchTargetEnvironmentId === null
-                  ? gt("Add a project to start your first thread.")
-                  : gt("Add a project, or start a quick chat.")}
+                  ? gt`Add a project to start your first thread.`
+                  : gt`Add a project, or start a quick chat.`}
               </EmptyDescription>
               <div className="mt-6 flex justify-center gap-2">
                 <Button size="sm" onClick={() => openCommandPalette({ open: "add-project" })}>

@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Stands in for an Electron debugger.
 import { describe, expect, it, vi } from "@effect/vitest";
 import { DesktopBrowserEvent } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -15,6 +17,11 @@ const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(DesktopBrowse
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeCdpReply = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ id: Schema.Number })),
+);
+const decodeScreenshotReply = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ id: Schema.Number, result: Schema.Struct({ data: Schema.String }) }),
+  ),
 );
 const decodeCdpError = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -76,7 +83,7 @@ const makeDebuggee = (
   const debuggee = Object.assign(emitter, {
     sendCommand: (
       method: string,
-      params?: { id?: number; enabled?: boolean; expression?: string },
+      params?: { id?: number; enabled?: boolean },
       sessionId?: string,
     ) =>
       new Promise((resolve, reject) => {
@@ -86,10 +93,6 @@ const makeDebuggee = (
         }
         if (method === "Target.getTargetInfo") {
           resolve({ targetInfo: { targetId: "GUEST" } });
-          return;
-        }
-        if (method === "Runtime.evaluate" && params?.expression !== undefined) {
-          resolve({ result: {} });
           return;
         }
         if (method === "Emulation.setFocusEmulationEnabled") {
@@ -111,7 +114,6 @@ const makeDebuggee = (
         sendWaiters.shift()?.();
       }),
   });
-  const insertedText: Array<string> = [];
   let destroyed = false;
   let nativeCaptures = 0;
   const webContents = Object.assign(new NodeEvents.EventEmitter(), {
@@ -124,9 +126,6 @@ const makeDebuggee = (
     getURL: () => "http://localhost/",
     getTitle: () => "Page",
     getUserAgent: () => "Electron",
-    sendInputEvent: () => {},
-    insertText: async (text: string) => void insertedText.push(text),
-    hostWebContents: { isDestroyed: () => false, send: () => {} },
     isLoadingMainFrame: () => options.loading === true,
     isDestroyed: () => destroyed,
   });
@@ -156,7 +155,6 @@ const makeDebuggee = (
     nextSend: () => new Promise<void>((resolve) => sendWaiters.push(resolve)),
     release: () => pending.splice(0).forEach((resolve) => resolve()),
     releaseFirst: () => pending.shift()?.(),
-    insertedText,
     settleFocus: () => focusChanges.splice(0).forEach((resolve) => resolve()),
   };
 };
@@ -181,6 +179,7 @@ const takeEvents = (host: DesktopBrowserHost.DesktopBrowserHost["Service"], coun
 const watchReplies = (
   host: DesktopBrowserHost.DesktopBrowserHost["Service"],
   frames: Array<string | undefined> = [],
+  downloads: string[] = [],
 ) =>
   Effect.gen(function* () {
     const replies = yield* Queue.unbounded<number>();
@@ -191,12 +190,33 @@ const watchReplies = (
         const { id, method, sessionId } = decodeCdpMessage(event.message);
         if (id !== undefined) return Queue.offer(replies, id);
         if (method === "Page.screencastFrame") frames.push(sessionId);
+        if (method === "Browser.downloadProgress") downloads.push(event.message);
         return Effect.void;
       }),
       Effect.forkScoped,
     );
     yield* Effect.yieldNow;
     return replies;
+  });
+
+const enableDownloadEvents = (
+  host: DesktopBrowserHost.DesktopBrowserHost["Service"],
+  replies: Queue.Queue<number>,
+) =>
+  Effect.gen(function* () {
+    for (const [id, method, params] of [
+      [1, "Target.setAutoAttach", {}],
+      [
+        2,
+        "Browser.setDownloadBehavior",
+        { behavior: "allowAndName", downloadPath: "/srv/downloads", eventsEnabled: true },
+      ],
+    ] as const) {
+      yield* host.handleCommandLine(
+        encodeJson({ type: "cdp", ...key, message: encodeJson({ id, method, params }) }),
+      );
+      expect(yield* Queue.take(replies)).toBe(id);
+    }
   });
 
 /** Whether the client should paint the guest, each time that changes. */
@@ -209,6 +229,20 @@ const watchPainting = (host: DesktopBrowserHost.DesktopBrowserHost["Service"]) =
     );
     yield* Effect.yieldNow;
     return painting;
+  });
+
+/** The viewer sizes the host hands the renderer, each time one changes. */
+const watchViewerSizes = (host: DesktopBrowserHost.DesktopBrowserHost["Service"]) =>
+  Effect.gen(function* () {
+    const sizes: Array<string | null> = [];
+    yield* host.viewerSizes.pipe(
+      Stream.runForEach(({ size }) =>
+        Effect.sync(() => sizes.push(size && `${size.width}x${size.height}`)),
+      ),
+      Effect.forkScoped,
+    );
+    yield* Effect.yieldNow;
+    return sizes;
   });
 
 describe("DesktopBrowserHost", () => {
@@ -325,6 +359,32 @@ describe("DesktopBrowserHost", () => {
     }),
   );
 
+  it.effect(
+    "hands the renderer the viewer size until the server lets go, exits, or the guest goes",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* DesktopBrowserHost.make;
+        const sizes = yield* watchViewerSizes(host);
+        const backend = yield* host.events.pipe(Stream.runDrain, Effect.forkScoped);
+        yield* Effect.yieldNow;
+        host.attach(key, makeDebuggee().tab);
+        const viewerSize = (size: { width: number; height: number } | null) =>
+          host.handleCommandLine(encodeJson({ type: "viewerSize", ...key, size }));
+
+        yield* viewerSize({ width: 1200, height: 900 });
+        yield* viewerSize({ width: 1200, height: 900 });
+        yield* viewerSize({ width: 1000, height: 700 });
+        yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
+        yield* viewerSize({ width: 800, height: 600 });
+        yield* Fiber.interrupt(backend);
+        yield* viewerSize({ width: 700, height: 500 });
+        host.detach(key);
+        yield* Effect.yieldNow;
+
+        expect(sizes).toEqual(["1200x900", "1000x700", null, "800x600", null, "700x500", null]);
+      }),
+  );
+
   it.effect("drops replies from a relay the server released", () =>
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
@@ -353,25 +413,48 @@ describe("DesktopBrowserHost", () => {
     }),
   );
 
-  it.effect("types an agent's page text into the guest instead of the focused window", () =>
+  it.effect("flattens PNG screenshots onto white and leaves JPEG ones alone", () =>
     Effect.gen(function* () {
-      const host = yield* DesktopBrowserHost.make;
-      const debuggee = makeDebuggee();
-      host.attach(key, debuggee.tab);
-      yield* host.handleCommandLine(
-        encodeJson({
-          type: "cdp",
-          ...key,
-          message: encodeJson({
-            id: 1,
-            method: "Input.insertText",
-            params: { text: "hello" },
-            sessionId: "t3-preview-page",
-          }),
-        }),
+      const host = yield* makeDrawnHost;
+      const debuggee = makeDebuggee({
+        answer: (method) =>
+          method === "Page.captureScreenshot" ? { data: "captured" } : undefined,
+      });
+      host.attach(key, { ...debuggee.tab, flattenScreenshot: (data) => `flattened ${data}` });
+      const reader = yield* host.events.pipe(
+        Stream.map((line) => decodeEvent(new TextDecoder().decode(line))),
+        Stream.filter((event) => event.type === "cdp"),
+        Stream.take(3),
+        Stream.runCollect,
+        Effect.forkScoped,
       );
-      yield* settle;
-      expect(debuggee.insertedText).toEqual(["hello"]);
+
+      yield* Effect.yieldNow;
+      const screenshot = (id: number, params: Record<string, unknown>) =>
+        host.handleCommandLine(
+          encodeJson({
+            type: "cdp",
+            ...key,
+            message: encodeJson({
+              id,
+              method: "Page.captureScreenshot",
+              params,
+              sessionId: "t3-preview-page",
+            }),
+          }),
+        );
+      yield* screenshot(1, { format: "png" });
+      yield* screenshot(2, {});
+      yield* screenshot(3, { format: "jpeg", quality: 80 });
+      const replies = (yield* Fiber.join(reader)).map((event) =>
+        decodeScreenshotReply((event as { message: string }).message),
+      );
+
+      expect(replies).toEqual([
+        { id: 1, result: { data: "flattened captured" } },
+        { id: 2, result: { data: "flattened captured" } },
+        { id: 3, result: { data: "captured" } },
+      ]);
     }),
   );
 
@@ -1615,6 +1698,125 @@ describe("DesktopBrowserHost", () => {
     }),
   );
 
+  it.effect.each(["CDP", "Electron"])(
+    "forwards a human download only after its copy finishes when %s completes first",
+    (first) =>
+      Effect.gen(function* () {
+        const host = yield* makeDrawnHost;
+        const debuggee = makeDebuggee({ answer: () => ({}) });
+        host.attach(key, debuggee.tab);
+        const downloads: string[] = [];
+        const replies = yield* watchReplies(host, [], downloads);
+        yield* enableDownloadEvents(host, replies);
+
+        const copied = yield* Deferred.make<void>();
+        let savePath = "";
+        const item = Object.assign(new NodeEvents.EventEmitter(), {
+          setSavePath: (path: string) => {
+            savePath = path;
+          },
+          getSavePath: () => savePath,
+          getFilename: () => "r.csv",
+        });
+        debuggee.emit("Page.downloadWillBegin", { guid: "human" });
+        expect(
+          host.placeDownload(
+            debuggee.tab.webContents,
+            item as unknown as Electron.DownloadItem,
+            (source, name) => {
+              expect([source, name]).toEqual(["/srv/downloads/human", "r.csv"]);
+              return Deferred.await(copied);
+            },
+          ),
+        ).toBe(true);
+
+        const completed = { guid: "human", state: "completed" };
+        if (first === "Electron") item.emit("done", {}, "completed");
+        debuggee.emit("Page.downloadProgress", completed);
+        yield* settle;
+        expect(downloads, "Playwright can delete the staged download before the copy").toEqual([]);
+        if (first === "CDP") item.emit("done", {}, "completed");
+
+        // Other downloads can complete even while this copy is waiting.
+        const agent = { guid: "agent", state: "completed" };
+        debuggee.emit("Page.downloadWillBegin", { guid: "agent" });
+        expect(
+          host.placeDownload(debuggee.tab.webContents, item as unknown as Electron.DownloadItem),
+        ).toBe(true);
+        debuggee.emit("Page.downloadProgress", agent);
+        const progress = (params: typeof completed) =>
+          encodeJson({ method: "Browser.downloadProgress", params });
+        yield* settle;
+        expect(downloads).toEqual([progress(agent)]);
+        yield* Deferred.succeed(copied, undefined);
+        yield* settle;
+        expect(downloads).toEqual([progress(agent), progress(completed)]);
+        yield* TestClock.adjust("30 seconds");
+        expect(downloads).toEqual([progress(agent), progress(completed)]);
+      }),
+  );
+
+  it.effect("forwards a held completion once when the copy outlasts 30 seconds", () => {
+    const warnings: unknown[] = [];
+    return Effect.gen(function* () {
+      const host = yield* makeDrawnHost;
+      const debuggee = makeDebuggee({ answer: () => ({}) });
+      host.attach(key, debuggee.tab);
+      const downloads: string[] = [];
+      const replies = yield* watchReplies(host, [], downloads);
+      yield* enableDownloadEvents(host, replies);
+
+      const copied = yield* Deferred.make<void>();
+      let copyFinished = false;
+      const item = Object.assign(new NodeEvents.EventEmitter(), {
+        setSavePath: () => {},
+        getSavePath: () => "/srv/downloads/human",
+        getFilename: () => "r.csv",
+      });
+      debuggee.emit("Page.downloadWillBegin", { guid: "human" });
+      expect(
+        host.placeDownload(debuggee.tab.webContents, item as unknown as Electron.DownloadItem, () =>
+          Deferred.await(copied).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                copyFinished = true;
+              }),
+            ),
+          ),
+        ),
+      ).toBe(true);
+      const params = { guid: "human", state: "completed" };
+      debuggee.emit("Page.downloadProgress", params);
+      item.emit("done", {}, "completed");
+      yield* TestClock.adjust("29999 millis");
+      expect(downloads).toEqual([]);
+      expect(warnings).toEqual([]);
+
+      yield* TestClock.adjust("1 millis");
+      const completion = encodeJson({ method: "Browser.downloadProgress", params });
+      expect(downloads).toEqual([completion]);
+      expect(warnings).toHaveLength(1);
+      expect(copyFinished).toBe(false);
+
+      yield* Deferred.succeed(copied, undefined);
+      yield* settle;
+      expect(copyFinished).toBe(true);
+      expect(downloads).toEqual([completion]);
+      expect(warnings).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        Logger.layer(
+          [
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(message);
+            }),
+          ],
+          { mergeWithExisting: false },
+        ),
+      ),
+    );
+  });
+
   it.effect("tells a download the person clicked from one the agent's input started", () =>
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
@@ -1724,7 +1926,7 @@ describe("DesktopBrowserHost", () => {
       annotating = false;
       yield* command(host, 21, "Input.insertText");
       yield* settle;
-      expect(debuggee.insertedText).toEqual([""]);
+      expect(debuggee.methods).toHaveLength(2);
       expect(refusals).toEqual([10, 11, 12]);
     }).pipe(Effect.scoped),
   );
@@ -1820,7 +2022,8 @@ describe("DesktopBrowserHost", () => {
       tabs[1]!.emit("Page.loadEventFired", { timestamp: 1 });
       const [detached, next] = yield* Queue.takeN(events, 2);
 
-      expect(detached).toEqual({ type: "detached", ...key });
+      const { type, threadId, tabId } = detached!;
+      expect({ type, threadId, tabId }).toEqual({ type: "detached", ...key });
       expect(send).toHaveBeenCalledWith("Target.setAutoAttach", {
         autoAttach: false,
         waitForDebuggerOnStart: false,

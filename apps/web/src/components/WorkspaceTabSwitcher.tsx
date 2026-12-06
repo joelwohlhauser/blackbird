@@ -71,7 +71,7 @@ export function WorkspaceTabSwitcherOverlay(props: {
   return (
     <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-black/10 px-6">
       <div
-        aria-label={gt("Switch tab")}
+        aria-label={gt`Switch tab`}
         aria-modal="true"
         className="pointer-events-auto w-full max-w-md overflow-hidden rounded-2xl border border-border/80 bg-popover/98 p-2 text-popover-foreground shadow-2xl backdrop-blur-xl"
         role="dialog"

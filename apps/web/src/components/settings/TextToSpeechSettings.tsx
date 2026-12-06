@@ -8,10 +8,11 @@ import { useGT } from "gt-react";
 import { DraftInput } from "../ui/draft-input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 export function TextToSpeechSettings() {
+  const searchableSetting = useSearchableSetting();
   const apiKey = useScopedSettings((settings) => settings.geminiApiKey);
   const voice = useScopedSettings((settings) => settings.textToSpeechVoice);
   const speed = useScopedSettings((settings) => settings.textToSpeechSpeed);
@@ -19,16 +20,14 @@ export function TextToSpeechSettings() {
   const gt = useGT();
 
   return (
-    <SettingsSection title={gt("Text to speech")}>
+    <SettingsSection title={gt`Text to speech`}>
       <SettingsRow
         {...searchableSetting("gemini-api-key")}
-        description={gt(
-          "Adds a read-aloud button next to the copy button on assistant messages. Stored on this device only.",
-        )}
+        description={gt`Adds a read-aloud button next to the copy button on assistant messages. Stored on this device only.`}
         resetAction={
           apiKey.length > 0 ? (
             <SettingResetButton
-              ariaLabel={gt("Gemini API key")}
+              ariaLabel={gt`Gemini API key`}
               onClick={() => updateSettings({ geminiApiKey: "" })}
             />
           ) : null
@@ -40,19 +39,19 @@ export function TextToSpeechSettings() {
             onCommit={(value) => updateSettings({ geminiApiKey: value.trim() })}
             type="password"
             autoComplete="off"
-            placeholder={gt("Gemini API key")}
+            placeholder={gt`Gemini API key`}
             spellCheck={false}
-            aria-label={gt("Gemini API key")}
+            aria-label={gt`Gemini API key`}
           />
         }
       />
       <SettingsRow
         {...searchableSetting("text-to-speech-voice")}
-        description={gt("Gemini voice used to read messages.")}
+        description={gt`Gemini voice used to read messages.`}
         resetAction={
           voice !== DEFAULT_TEXT_TO_SPEECH_VOICE ? (
             <SettingResetButton
-              ariaLabel={gt("voice", { $context: "text-to-speech voice setting" })}
+              ariaLabel={gt({ context: "text-to-speech voice setting" })`voice`}
               onClick={() => updateSettings({ textToSpeechVoice: DEFAULT_TEXT_TO_SPEECH_VOICE })}
             />
           ) : null
@@ -67,7 +66,7 @@ export function TextToSpeechSettings() {
             <SelectTrigger
               size="sm"
               className="w-full sm:w-48"
-              aria-label={gt("Voice", { $context: "text-to-speech voice setting" })}
+              aria-label={gt({ context: "text-to-speech voice setting" })`Voice`}
             >
               <SelectValue>{voice}</SelectValue>
             </SelectTrigger>
@@ -83,13 +82,11 @@ export function TextToSpeechSettings() {
       />
       <SettingsRow
         {...searchableSetting("text-to-speech-speed")}
-        description={gt(
-          "Playback speed messages start at. Change it while listening with the speed button.",
-        )}
+        description={gt`Playback speed messages start at. Change it while listening with the speed button.`}
         resetAction={
           speed !== 1 ? (
             <SettingResetButton
-              ariaLabel={gt("reading speed")}
+              ariaLabel={gt`reading speed`}
               onClick={() => updateSettings({ textToSpeechSpeed: 1 })}
             />
           ) : null
@@ -102,7 +99,7 @@ export function TextToSpeechSettings() {
               if (next !== undefined) updateSettings({ textToSpeechSpeed: next });
             }}
           >
-            <SelectTrigger size="sm" className="w-full sm:w-28" aria-label={gt("Reading speed")}>
+            <SelectTrigger size="sm" className="w-full sm:w-28" aria-label={gt`Reading speed`}>
               <SelectValue>{`${speed}×`}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>

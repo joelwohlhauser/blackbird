@@ -109,20 +109,20 @@ function GitStatusIcon({
   const status =
     hasChanges === false
       ? {
-          label: gt("Clean worktree. No uncommitted changes."),
+          label: gt`Clean worktree. No uncommitted changes.`,
           Icon: CheckIcon,
           tone: "text-success",
         }
       : hasChanges === true
         ? {
-            label: gt("Worktree has uncommitted changes."),
+            label: gt`Worktree has uncommitted changes.`,
             Icon: XIcon,
             tone: "text-destructive",
           }
         : pending
-          ? { label: gt("Checking Git status."), Icon: MinusIcon, tone: "text-muted-foreground" }
+          ? { label: gt`Checking Git status.`, Icon: MinusIcon, tone: "text-muted-foreground" }
           : {
-              label: gt("Git status is unavailable."),
+              label: gt`Git status is unavailable.`,
               Icon: XIcon,
               tone: "text-muted-foreground",
             };
@@ -312,9 +312,9 @@ export function WorkspacesSettingsPanel() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not delete worktree"),
+        title: gt`Could not delete worktree`,
         description:
-          error instanceof Error ? error.message : gt("The worktree could not be removed."),
+          error instanceof Error ? error.message : gt`The worktree could not be removed.`,
       });
       return;
     }
@@ -322,22 +322,22 @@ export function WorkspacesSettingsPanel() {
     workspaceDetailsQuery.refresh();
     toastManager.add({
       type: "success",
-      title: gt("Worktree deleted"),
-      description: gt("Associated chats were left unchanged."),
+      title: gt`Worktree deleted`,
+      description: gt`Associated chats were left unchanged.`,
     });
   };
 
   return (
     <SettingsPageContainer width="wide">
       {!onlyPrimaryDevice ? (
-        <SettingsSection title={gt("Devices")}>
+        <SettingsSection title={gt`Devices`}>
           {options.length === 0 ? (
             <SettingsRow
-              title={isReady ? gt("No connected devices") : gt("Loading devices")}
+              title={isReady ? gt`No connected devices` : gt`Loading devices`}
               description={
                 isReady
-                  ? gt("Connect an execution environment to inspect its worktrees.")
-                  : gt("Reading connected execution environments.")
+                  ? gt`Connect an execution environment to inspect its worktrees.`
+                  : gt`Reading connected execution environments.`
               }
             />
           ) : (
@@ -387,12 +387,12 @@ export function WorkspacesSettingsPanel() {
 
       {selectedEnvironment ? (
         <SettingsSection
-          title={gt("Workspaces")}
+          title={gt`Workspaces`}
           headerAction={
             <Button
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt("Refresh workspaces")}
+              aria-label={gt`Refresh workspaces`}
               disabled={workspaceQuery.isPending && workspaceQuery.data === null}
               onClick={() => {
                 workspaceQuery.refresh();
@@ -406,25 +406,20 @@ export function WorkspacesSettingsPanel() {
         >
           {selectedEnvironment.connection.phase !== "connected" ? (
             <SettingsRow
-              title={gt("Device unavailable")}
+              title={gt`Device unavailable`}
               description={connectionStatusText(selectedEnvironment.connection)}
             />
           ) : workspaceQuery.error ? (
-            <SettingsRow
-              title={gt("Could not load workspaces")}
-              description={workspaceQuery.error}
-            />
+            <SettingsRow title={gt`Could not load workspaces`} description={workspaceQuery.error} />
           ) : workspaceQuery.isPending && workspaceQuery.data === null ? (
             <SettingsRow
-              title={gt("Loading workspaces")}
-              description={gt("Finding registered worktrees.")}
+              title={gt`Loading workspaces`}
+              description={gt`Finding registered worktrees.`}
             />
           ) : rows.length === 0 ? (
             <SettingsRow
-              title={gt("No worktrees")}
-              description={gt(
-                "Main checkouts are not shown. Only existing registered worktrees appear here.",
-              )}
+              title={gt`No worktrees`}
+              description={gt`Main checkouts are not shown. Only existing registered worktrees appear here.`}
             />
           ) : (
             <div className="overflow-hidden rounded-xl border border-border/60 bg-background/40">
@@ -432,19 +427,19 @@ export function WorkspacesSettingsPanel() {
                 <TableHeader>
                   <TableRow>
                     <SortableWorkspaceHeader
-                      label={gt("Workspace", { $context: "table column header" })}
+                      label={gt({ context: "table column header" })`Workspace`}
                       sortKey="workspace"
                       sort={sort}
                       onSort={toggleSort}
                     />
                     <SortableWorkspaceHeader
-                      label={gt("Storage", { $context: "table column header, disk usage" })}
+                      label={gt({ context: "table column header, disk usage" })`Storage`}
                       sortKey="storage"
                       sort={sort}
                       onSort={toggleSort}
                     />
                     <SortableWorkspaceHeader
-                      label={gt("Chats", { $context: "table column header" })}
+                      label={gt({ context: "table column header" })`Chats`}
                       sortKey="chats"
                       sort={sort}
                       onSort={toggleSort}
@@ -456,13 +451,13 @@ export function WorkspacesSettingsPanel() {
                       onSort={toggleSort}
                     />
                     <SortableWorkspaceHeader
-                      label={gt("Git", { $context: "table column header, working tree status" })}
+                      label={gt({ context: "table column header, working tree status" })`Git`}
                       sortKey="git"
                       sort={sort}
                       onSort={toggleSort}
                     />
                     <SortableWorkspaceHeader
-                      label={gt("Last used", { $context: "table column header" })}
+                      label={gt({ context: "table column header" })`Last used`}
                       sortKey="lastUsed"
                       sort={sort}
                       onSort={toggleSort}
@@ -490,7 +485,7 @@ export function WorkspacesSettingsPanel() {
                         <TableCell>
                           <span className="font-mono tabular-nums">
                             {row.sizeBytes === null && workspaceDetailsQuery.isPending
-                              ? gt("Measuring…")
+                              ? gt`Measuring…`
                               : formatWorkspaceStorageSize(row.sizeBytes, messages)}
                           </span>
                         </TableCell>
@@ -520,15 +515,11 @@ export function WorkspacesSettingsPanel() {
                           <Button
                             size="icon-xs"
                             variant="ghost-muted"
-                            aria-label={gt("Delete {name} worktree", {
-                              name: workspacePathBasename(row.path),
-                            })}
+                            aria-label={gt`Delete ${{ name: workspacePathBasename(row.path) }} worktree`}
                             title={
                               row.chatSummary.hasLiveSession || row.hasLiveTerminal
-                                ? gt(
-                                    "Stop associated chat sessions and terminals before deleting this worktree",
-                                  )
-                                : gt("Delete worktree")
+                                ? gt`Stop associated chat sessions and terminals before deleting this worktree`
+                                : gt`Delete worktree`
                             }
                             disabled={
                               deletingPath !== null ||

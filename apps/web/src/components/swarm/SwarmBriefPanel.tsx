@@ -58,12 +58,10 @@ export function SwarmBriefPanel({
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
             <FileTextIcon className="size-4 text-muted-foreground" />
-            <span>{gt("Brief")}</span>
+            <span>{gt`Brief`}</span>
           </div>
           <p className="text-xs text-muted-foreground">
-            {gt(
-              "High-level goal and direction shared with every swarm agent. Keep it concise and avoid routine status updates or stats.",
-            )}
+            {gt`High-level goal and direction shared with every swarm agent. Keep it concise and avoid routine status updates or stats.`}
           </p>
         </div>
         {!editing ? (
@@ -75,7 +73,7 @@ export function SwarmBriefPanel({
             onClick={openEditor}
           >
             <PencilIcon className="size-3" />
-            {brief.trim() ? gt("Edit") : gt("Add brief")}
+            {brief.trim() ? gt`Edit` : gt`Add brief`}
           </Button>
         ) : null}
       </div>
@@ -101,7 +99,7 @@ export function SwarmBriefPanel({
             rows={8}
             maxLength={SWARM_BRIEF_MAX_CHARS}
             autoFocus
-            placeholder={gt("Describe the high-level goal and key direction for this swarm…")}
+            placeholder={gt`Describe the high-level goal and key direction for this swarm…`}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
           />
@@ -111,10 +109,10 @@ export function SwarmBriefPanel({
             </span>
             <div className="flex items-center gap-1.5">
               <Button type="button" size="xs" variant="ghost" onClick={cancelEditor}>
-                {gt("Cancel")}
+                {gt`Cancel`}
               </Button>
               <Button type="submit" size="xs" disabled={saving}>
-                {gt("Save")}
+                {gt`Save`}
               </Button>
             </div>
           </div>
@@ -130,9 +128,7 @@ export function SwarmBriefPanel({
         </div>
       ) : (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt(
-            "No swarm brief set yet. Add one to keep every agent aligned on the high-level goal.",
-          )}
+          {gt`No swarm brief set yet. Add one to keep every agent aligned on the high-level goal.`}
         </div>
       )}
     </div>

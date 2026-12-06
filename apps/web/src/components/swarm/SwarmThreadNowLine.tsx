@@ -1,6 +1,6 @@
 import type { ScopedThreadRef, SwarmControlAction, SwarmSnapshot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { CheckCircle2Icon, CirclePauseIcon, CircleStopIcon, TimerIcon } from "lucide-react";
 import { memo, type ReactNode, useState } from "react";
 
@@ -93,18 +93,28 @@ export function SwarmThreadNowContent({
 
     const chatsSummary =
       runningChats > 0
-        ? gt("{count, plural, one {# chat running} other {# chats running}}", {
-            count: runningChats,
-          })
+        ? gt`${plural(
+            { count: runningChats },
+            {
+              one: part`${{ count: runningChats }} chat running`,
+              other: part`${{ count: runningChats }} chats running`,
+            },
+          )}`
         : null;
     const tasksSummary =
       openTasks > 0
-        ? gt("{count, plural, one {# task open} other {# tasks open}}", { count: openTasks })
+        ? gt`${plural(
+            { count: openTasks },
+            {
+              one: part`${{ count: openTasks }} task open`,
+              other: part`${{ count: openTasks }} tasks open`,
+            },
+          )}`
         : null;
     const baseDescription =
       chatsSummary && tasksSummary
         ? `${chatsSummary} · ${tasksSummary}`
-        : (chatsSummary ?? tasksSummary ?? gt("Board quiet"));
+        : (chatsSummary ?? tasksSummary ?? gt`Board quiet`);
     const directEdits = snapshot.orchestratorDirectEditCount ?? 0;
     const description: ReactNode =
       directEdits >= 3 ? (
@@ -112,9 +122,13 @@ export function SwarmThreadNowContent({
           {baseDescription}
           {" · "}
           <span className="text-warning-foreground">
-            {gt("{count, plural, one {# direct edit} other {# direct edits}}", {
-              count: directEdits,
-            })}
+            {gt`${plural(
+              { count: directEdits },
+              {
+                one: part`${{ count: directEdits }} direct edit`,
+                other: part`${{ count: directEdits }} direct edits`,
+              },
+            )}`}
           </span>
         </>
       ) : (
@@ -128,43 +142,38 @@ export function SwarmThreadNowContent({
         <Popover>
           <PopoverTrigger openOnHover render={<InlineButton tone="muted" />}>
             {pendingAction === "check_now" ? (
-              gt("Checking swarm board…")
+              gt`Checking swarm board…`
             ) : nextHeartbeatMs !== null ? (
               <span
                 className="tabular-nums"
                 ref={tickTextContent((nowMs) => {
                   const remaining = formatSwarmCountdown(nextHeartbeatMs - nowMs);
                   return remaining
-                    ? gt("Waiting · next check in {time}", { time: remaining })
-                    : gt("Waiting · checking shortly…");
+                    ? gt`Waiting · next check in ${{ time: remaining }}`
+                    : gt`Waiting · checking shortly…`;
                 }, true)}
               />
             ) : (
-              gt("Waiting · swarm active")
+              gt`Waiting · swarm active`
             )}
           </PopoverTrigger>
           <PopoverPopup
             side="top"
             width="md"
             padding="compact"
-            aria-label={gt("Swarm heartbeat schedule")}
+            aria-label={gt`Swarm heartbeat schedule`}
           >
             <div className="space-y-1.5 text-xs">
               <div className="font-medium text-foreground">
                 {nextClockLabel
-                  ? gt("Checks every {interval} · next at {time}", {
-                      interval: intervalLabel,
-                      time: nextClockLabel,
-                    })
-                  : gt("Checks every {interval}", { interval: intervalLabel })}
+                  ? gt`Checks every ${{ interval: intervalLabel }} · next at ${{ time: nextClockLabel }}`
+                  : gt`Checks every ${{ interval: intervalLabel }}`}
               </div>
               <p className="text-muted-foreground">
-                {gt(
-                  "New messages in #general and finished tasks wake the orchestrator immediately. Quiet checks are skipped automatically.",
-                )}
+                {gt`New messages in #general and finished tasks wake the orchestrator immediately. Quiet checks are skipped automatically.`}
               </p>
               <div>
-                <InlineButton onClick={onOpenSwarmTab}>{gt("Open Swarm tab")}</InlineButton>
+                <InlineButton onClick={onOpenSwarmTab}>{gt`Open Swarm tab`}</InlineButton>
               </div>
             </div>
           </PopoverPopup>
@@ -177,7 +186,7 @@ export function SwarmThreadNowContent({
             disabled={pendingAction !== null}
             onClick={() => void runAction("check_now")}
           >
-            {pendingAction === "check_now" ? gt("Checking…") : gt("Check now")}
+            {pendingAction === "check_now" ? gt`Checking…` : gt`Check now`}
           </InlineButton>
           <span aria-hidden="true">·</span>
           <InlineButton
@@ -185,7 +194,7 @@ export function SwarmThreadNowContent({
             disabled={pendingAction !== null}
             onClick={() => void runAction("pause")}
           >
-            {gt("Pause")}
+            {gt`Pause`}
           </InlineButton>
         </>
       ),
@@ -197,18 +206,21 @@ export function SwarmThreadNowContent({
       title: (
         <span>
           {runningChats > 0
-            ? gt(
-                "{count, plural, one {Draining · waiting for # chat} other {Draining · waiting for # chats}}",
+            ? gt`${plural(
                 { count: runningChats },
-              )
-            : gt("Draining swarm")}
+                {
+                  one: part`Draining · waiting for ${{ count: runningChats }} chat`,
+                  other: part`Draining · waiting for ${{ count: runningChats }} chats`,
+                },
+              )}`
+            : gt`Draining swarm`}
         </span>
       ),
-      description: gt("No new chats will spawn"),
+      description: gt`No new chats will spawn`,
       actions: (
         <>
           <InlineButton disabled={pendingAction !== null} onClick={() => void runAction("resume")}>
-            {gt("Resume")}
+            {gt`Resume`}
           </InlineButton>
           <span aria-hidden="true">·</span>
           <InlineButton
@@ -216,7 +228,7 @@ export function SwarmThreadNowContent({
             disabled={pendingAction !== null}
             onClick={() => void runAction("stop")}
           >
-            {gt("Stop")}
+            {gt`Stop`}
           </InlineButton>
         </>
       ),
@@ -236,27 +248,27 @@ export function SwarmThreadNowContent({
             ref={tickTextContent((nowMs) => {
               const remaining = formatSwarmCountdown(earliestResetMs - nowMs);
               return remaining
-                ? gt("Paused · quota resets in {time}", { time: remaining })
-                : gt("Paused · quota resetting shortly…");
+                ? gt`Paused · quota resets in ${{ time: remaining }}`
+                : gt`Paused · quota resetting shortly…`;
             }, true)}
             className="tabular-nums"
           />
         ) : (
-          gt("Paused · weekly quota limit reached")
+          gt`Paused · weekly quota limit reached`
         ),
       description: swarm.limits.autoResumeOnReset
-        ? gt("Auto-resume enabled")
-        : gt("Manual resume required"),
+        ? gt`Auto-resume enabled`
+        : gt`Manual resume required`,
       actions: (
         <>
-          <InlineButton onClick={onOpenSwarmTab}>{gt("Open Swarm")}</InlineButton>
+          <InlineButton onClick={onOpenSwarmTab}>{gt`Open Swarm`}</InlineButton>
           <span aria-hidden="true">·</span>
           <InlineButton
             tone="muted"
             disabled={pendingAction !== null}
             onClick={() => void runAction("resume")}
           >
-            {gt("Resume")}
+            {gt`Resume`}
           </InlineButton>
         </>
       ),
@@ -270,18 +282,16 @@ export function SwarmThreadNowContent({
         ) : (
           <CircleStopIcon className="text-muted-foreground" />
         ),
-      title: (
-        <span>{swarm.status === "completed" ? gt("Swarm completed") : gt("Swarm stopped")}</span>
-      ),
-      description: gt("Solo mode · heartbeats off"),
+      title: <span>{swarm.status === "completed" ? gt`Swarm completed` : gt`Swarm stopped`}</span>,
+      description: gt`Solo mode · heartbeats off`,
       actions: (
         <>
           <InlineButton disabled={pendingAction !== null} onClick={() => void runAction("resume")}>
-            {gt("Resume")}
+            {gt`Resume`}
           </InlineButton>
           <span aria-hidden="true">·</span>
           <InlineButton tone="muted" onClick={onOpenSwarmTab}>
-            {gt("Open Swarm")}
+            {gt`Open Swarm`}
           </InlineButton>
         </>
       ),
@@ -290,19 +300,25 @@ export function SwarmThreadNowContent({
     item = {
       id: `swarm-now:${swarm.id}`,
       icon: <CirclePauseIcon />,
-      title: <span>{gt("Swarm paused")}</span>,
+      title: <span>{gt`Swarm paused`}</span>,
       description:
         openTasks > 0
-          ? gt("{count, plural, one {# task open} other {# tasks open}}", { count: openTasks })
-          : gt("Heartbeat paused"),
+          ? gt`${plural(
+              { count: openTasks },
+              {
+                one: part`${{ count: openTasks }} task open`,
+                other: part`${{ count: openTasks }} tasks open`,
+              },
+            )}`
+          : gt`Heartbeat paused`,
       actions: (
         <>
           <InlineButton disabled={pendingAction !== null} onClick={() => void runAction("resume")}>
-            {gt("Resume")}
+            {gt`Resume`}
           </InlineButton>
           <span aria-hidden="true">·</span>
           <InlineButton tone="muted" onClick={onOpenSwarmTab}>
-            {gt("Open Swarm")}
+            {gt`Open Swarm`}
           </InlineButton>
         </>
       ),

@@ -19,6 +19,7 @@ import { useClosedViewStore } from "./closedViewStore";
 import { m } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   decodeLinkedThreadSurface,
   linkedThreadSurface,
@@ -43,6 +44,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "swarm",
+  "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -119,7 +121,15 @@ export type RightPanelSurface =
   | ThreadSurface
   /** A linked environment's thread, read through `viaEnvironmentId`; it has no thread here. */
   | LinkedThreadSurface
-  | SwarmSurface;
+  | SwarmSurface
+  /** A run opened on the Workflows page, titled as the run is for its tab. */
+  | {
+      id: `workflow-run:${string}`;
+      kind: "workflow-run";
+      environmentId: string;
+      runId: string;
+      title: string;
+    };
 
 export type SwarmSurface = {
   id: `swarm:${string}`;
@@ -183,12 +193,20 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
   ThreadId.make("issues-panel"),
 );
 
+/** The Workflows page's shared panel, which shows the open run. */
+export const WORKFLOWS_PANEL_REF = scopeThreadRef(
+  EnvironmentId.make("workflows-panel"),
+  ThreadId.make("workflows-panel"),
+);
+
 /**
- * The pull-request and issues lists' shared panels are session
+ * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
  */
 const isPullRequestsPanelKey = (threadKey: string) =>
-  threadKey.endsWith(":pull-requests-panel") || threadKey.endsWith(":issues-panel");
+  threadKey.endsWith(":pull-requests-panel") ||
+  threadKey.endsWith(":issues-panel") ||
+  threadKey.endsWith(":workflows-panel");
 
 export interface ThreadRightPanelState {
   isOpen: boolean;
@@ -231,6 +249,8 @@ interface RightPanelStoreState {
   threadPanelVisibilityByThreadKey: Record<string, ThreadPanelVisibility>;
   userActionRevisionByThreadKey: Record<string, number>;
   closeRevisionByThreadKey: Record<string, number>;
+  /** Panel terminals the server last listed, per thread and terminal manager snapshot. */
+  terminalObservationsByThreadKey: Record<string, PanelTerminalObservation>;
   getUserActionRevision: (ref: ScopedThreadRef) => number;
   markUserAction: (ref: ScopedThreadRef) => number;
   /** Refused if the user chose a panel after expectedUserActionRevision was read. */
@@ -256,6 +276,7 @@ interface RightPanelStoreState {
       | "thread"
       | "linked-thread"
       | "swarm"
+      | "workflow-run"
     >,
   ) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null, url?: string | null) => void;
@@ -302,6 +323,14 @@ interface RightPanelStoreState {
     },
   ) => void;
   openIssue: (ref: ScopedThreadRef, target: IssueSurfaceTarget) => void;
+  /**
+   * Makes `target` the panel's one tab, in place of the run it held. The panel opens only the
+   * first time; after that it stays as the user left it.
+   */
+  openWorkflowRun: (
+    ref: ScopedThreadRef,
+    target: { environmentId: string; runId: string; title: string },
+  ) => void;
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
     surfaceId: string,
@@ -344,6 +373,12 @@ interface RightPanelStoreState {
   ) => void;
   replacePreviewSurfaceResource: (ref: ScopedThreadRef, surfaceId: string, tabId: string) => void;
   reconcileFileSurfaces: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
+  /** Drops panel terminals the server listed before, in the same snapshot, and no longer does. */
+  reconcileTerminalSurfaces: (
+    ref: ScopedThreadRef,
+    serverIds: readonly string[],
+    snapshotId: string | symbol,
+  ) => void;
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
   toggleVisibility: (ref: ScopedThreadRef) => void;
@@ -360,6 +395,7 @@ interface RightPanelStoreState {
       | "thread"
       | "linked-thread"
       | "swarm"
+      | "workflow-run"
     >,
   ) => void;
   setThreadPanelOpen: (
@@ -369,6 +405,11 @@ interface RightPanelStoreState {
   ) => void;
   toggleThreadPanel: (ref: ScopedThreadRef, presentation: ThreadPanelPresentation) => void;
   removeThread: (ref: ScopedThreadRef) => void;
+}
+
+interface PanelTerminalObservation {
+  readonly ids: readonly string[];
+  readonly snapshotId: string | symbol;
 }
 
 const EMPTY_THREAD_STATE: ThreadRightPanelState = {
@@ -397,6 +438,7 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "swarm"
+    | "workflow-run"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -521,6 +563,20 @@ function issueSurface(target: IssueSurfaceTarget): IssueSurface {
     key: target.key,
     ...(typeof target.url === "string" ? { url: target.url } : {}),
   };
+}
+
+/**
+ * A host-less pull request (a legacy thread link, an old saved tab) still names its host in its
+ * URL, which need not be the project's: a Source PR in a GitHub checkout is not a GitHub PR.
+ */
+export function withPullRequestUrlHost<
+  T extends { readonly host?: string | undefined; readonly url?: string; readonly number: number },
+>(target: T): T {
+  if (typeof target.host === "string" || typeof target.url !== "string") return target;
+  const link = sourceControlClients.parseChangeRequestUrl(target.url)?.link;
+  return link === undefined || link.number !== target.number
+    ? target
+    : { ...target, host: (link.authority ?? link.host).toLowerCase() };
 }
 
 export function pullRequestSurface(target: {
@@ -710,118 +766,137 @@ function normalizeRevealLine(line: number | undefined): number | null {
 const renamedSideChatId = (id: string | null | undefined) =>
   id?.startsWith("side-chat:") ? `thread:${id.slice("side-chat:".length)}` : id;
 
-function normalizePersistedSurfaces(persistedSurfaces: unknown): RightPanelSurface[] {
-  if (!Array.isArray(persistedSurfaces)) return [];
-  return (persistedSurfaces as RightPanelSurface[]).flatMap<RightPanelSurface>((surface) => {
-    if (!surface || typeof surface !== "object") return [];
-    const kind = (surface as { kind?: string }).kind;
-    if (kind === "thread" || kind === "side-chat") {
-      const decoded = decodeThreadSurface(surface);
-      return decoded === null ? [] : [decoded];
-    }
-    if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
-    if (surface.kind === "linked-thread") {
-      const decoded = decodeLinkedThreadSurface(surface);
-      return decoded === null ? [] : [decoded];
-    }
-    if (surface.kind === "swarm") {
+function normalizePersistedSurfaces(
+  persistedSurfaces: unknown,
+  savedActiveSurfaceId?: unknown,
+): { surfaces: RightPanelSurface[]; renamedSurfaceIds: Map<unknown, string> } {
+  const renamedSurfaceIds = new Map<unknown, string>();
+  if (!Array.isArray(persistedSurfaces)) return { surfaces: [], renamedSurfaceIds };
+  const savedIdOf = new Map<RightPanelSurface, unknown>();
+  const migratedSurfaces = (persistedSurfaces as RightPanelSurface[]).flatMap<RightPanelSurface>(
+    (surface) => {
+      if (!surface || typeof surface !== "object") return [];
+      const kind = (surface as { kind?: string }).kind;
+      if (kind === "thread" || kind === "side-chat") {
+        const decoded = decodeThreadSurface(surface);
+        return decoded === null ? [] : [decoded];
+      }
+      if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+      if (surface.kind === "linked-thread") {
+        const decoded = decodeLinkedThreadSurface(surface);
+        return decoded === null ? [] : [decoded];
+      }
+      if (surface.kind === "swarm") {
+        if (
+          typeof surface.swarmId !== "string" ||
+          typeof surface.rootThreadId !== "string" ||
+          surface.id !== `swarm:${surface.swarmId}`
+        ) {
+          return [];
+        }
+        return [swarmSurface(surface.swarmId as SwarmId, ThreadId.make(surface.rootThreadId))];
+      }
       if (
-        typeof surface.swarmId !== "string" ||
-        typeof surface.rootThreadId !== "string" ||
-        surface.id !== `swarm:${surface.swarmId}`
+        (surface.kind === "file" || surface.kind === "files") &&
+        "folderTrail" in surface &&
+        typeof surface.folderTrail !== "string"
+      ) {
+        const { folderTrail: _invalid, ...rest } = surface;
+        surface = rest;
+      }
+      if (surface.kind === "file") {
+        const revealLine =
+          typeof surface.revealLine === "number" && Number.isFinite(surface.revealLine)
+            ? Math.max(1, Math.trunc(surface.revealLine))
+            : null;
+        const revealRequestId =
+          typeof surface.revealRequestId === "number" &&
+          Number.isSafeInteger(surface.revealRequestId) &&
+          surface.revealRequestId >= 0
+            ? surface.revealRequestId
+            : 0;
+        return [{ ...surface, revealLine, revealRequestId }];
+      }
+      if (surface.kind === "pull-request") {
+        if (
+          typeof surface.projectId !== "string" ||
+          typeof surface.repository !== "string" ||
+          typeof surface.number !== "number" ||
+          !Number.isSafeInteger(surface.number) ||
+          surface.number < 1
+        ) {
+          return [];
+        }
+        const { environmentId, ...rest } = surface;
+        const migrated = pullRequestSurface(
+          withPullRequestUrlHost({
+            ...rest,
+            ...(typeof environmentId === "string" ? { environmentId } : {}),
+          }),
+        );
+        if (migrated.id !== surface.id) renamedSurfaceIds.set(surface.id, migrated.id);
+        savedIdOf.set(migrated, surface.id);
+        return [migrated];
+      }
+      if (surface.kind === "issue") {
+        if (
+          typeof surface.projectId !== "string" ||
+          typeof surface.tracker !== "string" ||
+          typeof surface.scope !== "string" ||
+          typeof surface.key !== "string"
+        ) {
+          return [];
+        }
+        const { environmentId, ...rest } = surface;
+        return [
+          issueSurface({
+            ...rest,
+            ...(typeof environmentId === "string" ? { environmentId } : {}),
+          }),
+        ];
+      }
+      if (surface.kind !== "terminal") return [surface];
+      if (
+        !("resourceId" in surface) ||
+        typeof surface.resourceId !== "string" ||
+        surface.id !== `terminal:${surface.resourceId}`
       ) {
         return [];
       }
-      return [swarmSurface(surface.swarmId as SwarmId, ThreadId.make(surface.rootThreadId))];
-    }
-    if (
-      (surface.kind === "file" || surface.kind === "files") &&
-      "folderTrail" in surface &&
-      typeof surface.folderTrail !== "string"
-    ) {
-      const { folderTrail: _invalid, ...rest } = surface;
-      surface = rest;
-    }
-    if (surface.kind === "file") {
-      const revealLine =
-        typeof surface.revealLine === "number" && Number.isFinite(surface.revealLine)
-          ? Math.max(1, Math.trunc(surface.revealLine))
-          : null;
-      const revealRequestId =
-        typeof surface.revealRequestId === "number" &&
-        Number.isSafeInteger(surface.revealRequestId) &&
-        surface.revealRequestId >= 0
-          ? surface.revealRequestId
-          : 0;
-      return [{ ...surface, revealLine, revealRequestId }];
-    }
-    if (surface.kind === "pull-request") {
-      if (
-        typeof surface.projectId !== "string" ||
-        typeof surface.repository !== "string" ||
-        typeof surface.number !== "number" ||
-        !Number.isSafeInteger(surface.number) ||
-        surface.number < 1
-      ) {
-        return [];
-      }
-      const { environmentId, ...rest } = surface;
-      return [
-        pullRequestSurface({
-          ...rest,
-          ...(typeof environmentId === "string" ? { environmentId } : {}),
-        }),
-      ];
-    }
-    if (surface.kind === "issue") {
-      if (
-        typeof surface.projectId !== "string" ||
-        typeof surface.tracker !== "string" ||
-        typeof surface.scope !== "string" ||
-        typeof surface.key !== "string"
-      ) {
-        return [];
-      }
-      const { environmentId, ...rest } = surface;
-      return [
-        issueSurface({
-          ...rest,
-          ...(typeof environmentId === "string" ? { environmentId } : {}),
-        }),
-      ];
-    }
-    if (surface.kind !== "terminal") return [surface];
-    if (
-      !("resourceId" in surface) ||
-      typeof surface.resourceId !== "string" ||
-      surface.id !== `terminal:${surface.resourceId}`
-    ) {
-      return [];
-    }
-    const terminalIds =
-      "terminalIds" in surface && Array.isArray(surface.terminalIds)
-        ? [
-            ...new Set(
-              surface.terminalIds.filter(
-                (terminalId): terminalId is string => typeof terminalId === "string",
+      const terminalIds =
+        "terminalIds" in surface && Array.isArray(surface.terminalIds)
+          ? [
+              ...new Set(
+                surface.terminalIds.filter(
+                  (terminalId): terminalId is string => typeof terminalId === "string",
+                ),
               ),
-            ),
-          ]
-        : [surface.resourceId];
-    const activeTerminalId =
-      "activeTerminalId" in surface &&
-      typeof surface.activeTerminalId === "string" &&
-      terminalIds.includes(surface.activeTerminalId)
-        ? surface.activeTerminalId
-        : (terminalIds[0] ?? surface.resourceId);
-    return [
-      {
-        ...surface,
-        terminalIds: terminalIds.length > 0 ? terminalIds : [surface.resourceId],
-        activeTerminalId,
-      },
-    ];
-  });
+            ]
+          : [surface.resourceId];
+      const activeTerminalId =
+        "activeTerminalId" in surface &&
+        typeof surface.activeTerminalId === "string" &&
+        terminalIds.includes(surface.activeTerminalId)
+          ? surface.activeTerminalId
+          : (terminalIds[0] ?? surface.resourceId);
+      return [
+        {
+          ...surface,
+          terminalIds: terminalIds.length > 0 ? terminalIds : [surface.resourceId],
+          activeTerminalId,
+        },
+      ];
+    },
+  );
+  // A host-less tab and a hosted one for the same pull request now share an id; one
+  // stays, the saved active one when it is among them.
+  const surfacesById = new Map<string, RightPanelSurface>();
+  for (const surface of migratedSurfaces) {
+    if (!surfacesById.has(surface.id) || savedIdOf.get(surface) === savedActiveSurfaceId) {
+      surfacesById.set(surface.id, surface);
+    }
+  }
+  return { surfaces: [...surfacesById.values()], renamedSurfaceIds };
 }
 
 export function migratePersistedRightPanelState(persistedState: unknown): {
@@ -841,10 +916,20 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
             .map(([threadKey, threadState]) => {
               const validThreadState =
                 threadState && typeof threadState === "object" ? threadState : null;
-              const surfaces = normalizePersistedSurfaces(validThreadState?.surfaces);
+              const { surfaces, renamedSurfaceIds } = normalizePersistedSurfaces(
+                validThreadState?.surfaces,
+                validThreadState?.activeSurfaceId,
+              );
               // Main-area tabs arrived in v11; older states have none.
-              const mainSurfaces = normalizePersistedSurfaces(validThreadState?.mainSurfaces);
-              const rawActiveSurfaceId = renamedSideChatId(validThreadState?.activeSurfaceId);
+              const { surfaces: mainSurfaces, renamedSurfaceIds: renamedMainSurfaceIds } =
+                normalizePersistedSurfaces(
+                  validThreadState?.mainSurfaces,
+                  validThreadState?.activeMainSurfaceId,
+                );
+              const rawActiveSurfaceId = renamedSideChatId(
+                renamedSurfaceIds.get(validThreadState?.activeSurfaceId) ??
+                  validThreadState?.activeSurfaceId,
+              );
               const persistedActiveSurfaceId = surfaces.some(
                 (surface) => surface.id === rawActiveSurfaceId,
               )
@@ -861,7 +946,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                 persistedActiveSurfaceId ??
                 (isOpen || rawActiveSurfaceId === "agents" ? (surfaces[0]?.id ?? null) : null);
               const savedActiveMainSurfaceId = renamedSideChatId(
-                validThreadState?.activeMainSurfaceId,
+                renamedMainSurfaceIds.get(validThreadState?.activeMainSurfaceId) ??
+                  validThreadState?.activeMainSurfaceId,
               );
               const activeMainSurfaceId = mainSurfaces.some(
                 (surface) => surface.id === savedActiveMainSurfaceId,
@@ -1016,6 +1102,60 @@ const userActionOnThread = (
     : {}),
 });
 
+const withoutTerminal = (
+  current: ThreadRightPanelState,
+  surfaceId: string,
+  terminalId: string,
+): ThreadRightPanelState => {
+  const container = surfaceContainer(current, surfaceId);
+  if (!container) return current;
+  const containerSurfaces = container === "main" ? current.mainSurfaces : current.surfaces;
+  const surface = containerSurfaces.find(
+    (entry) => entry.id === surfaceId && entry.kind === "terminal",
+  );
+  if (!surface || surface.kind !== "terminal") return current;
+  const terminalIds = surface.terminalIds.filter((id) => id !== terminalId);
+  if (terminalIds.length === 0) {
+    const index = containerSurfaces.findIndex((entry) => entry.id === surfaceId);
+    const surfaces = containerSurfaces.filter((entry) => entry.id !== surfaceId);
+    const fallback = surfaces[Math.min(index, surfaces.length - 1)] ?? null;
+    if (container === "main") {
+      return {
+        ...current,
+        mainSurfaces: surfaces,
+        activeMainSurfaceId:
+          current.activeMainSurfaceId === surfaceId
+            ? (fallback?.id ?? null)
+            : current.activeMainSurfaceId,
+      };
+    }
+    return {
+      ...current,
+      isOpen: surfaces.length > 0 && current.isOpen,
+      surfaces,
+      activeSurfaceId:
+        current.activeSurfaceId === surfaceId ? (fallback?.id ?? null) : current.activeSurfaceId,
+    };
+  }
+  const shrinkSurface = (entry: RightPanelSurface): RightPanelSurface =>
+    entry.id === surfaceId && entry.kind === "terminal"
+      ? {
+          ...entry,
+          terminalIds,
+          activeTerminalId:
+            entry.activeTerminalId === terminalId
+              ? terminalIds[
+                  Math.min(entry.terminalIds.indexOf(terminalId), terminalIds.length - 1)
+                ]!
+              : entry.activeTerminalId,
+        }
+      : entry;
+  if (container === "main") {
+    return { ...current, mainSurfaces: current.mainSurfaces.map(shrinkSurface) };
+  }
+  return { ...current, surfaces: current.surfaces.map(shrinkSurface) };
+};
+
 const activated = (current: ThreadRightPanelState, surfaceId: string): ThreadRightPanelState => {
   const container = surfaceContainer(current, surfaceId);
   if (container === "main") return { ...current, activeMainSurfaceId: surfaceId };
@@ -1038,6 +1178,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       threadPanelVisibilityByThreadKey: {},
       userActionRevisionByThreadKey: {},
       closeRevisionByThreadKey: {},
+      terminalObservationsByThreadKey: {},
       getUserActionRevision: (ref) =>
         get().userActionRevisionByThreadKey[scopedThreadKey(ref)] ?? 0,
       markUserAction: (ref) => {
@@ -1212,7 +1353,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                     title:
                       title.trim() ||
                       surface.target?.name ||
-                      m(msg("Device", { $context: "a simulator or emulator" })),
+                      m(msg({ context: "a simulator or emulator" })`Device`),
                   }
                 : surface;
             return {
@@ -1339,6 +1480,31 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               ...next,
               surfaces: next.surfaces.map(replace),
               mainSurfaces: next.mainSurfaces.map(replace),
+            };
+          }),
+        ),
+      openWorkflowRun: (ref, target) =>
+        set((state) =>
+          automaticUpdate(state, scopedThreadKey(ref), (current) => {
+            const surface = {
+              id: `workflow-run:${target.environmentId}:${target.runId}`,
+              kind: "workflow-run",
+              ...target,
+            } as const;
+            const [shown] = current.surfaces;
+            if (
+              current.surfaces.length === 1 &&
+              shown?.kind === "workflow-run" &&
+              shown.id === surface.id &&
+              shown.title === surface.title
+            ) {
+              return current;
+            }
+            return {
+              ...current,
+              isOpen: current.isOpen || current.surfaces.length === 0,
+              activeSurfaceId: surface.id,
+              surfaces: [surface],
             };
           }),
         ),
@@ -1548,60 +1714,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           }),
         })),
       closeTerminal: (ref, surfaceId, terminalId) =>
-        set((state) => ({
-          ...closeAction(state, scopedThreadKey(ref), (current) => {
-            const container = surfaceContainer(current, surfaceId);
-            if (!container) return current;
-            const containerSurfaces =
-              container === "main" ? current.mainSurfaces : current.surfaces;
-            const surface = containerSurfaces.find(
-              (entry) => entry.id === surfaceId && entry.kind === "terminal",
-            );
-            if (!surface || surface.kind !== "terminal") return current;
-            const terminalIds = surface.terminalIds.filter((id) => id !== terminalId);
-            if (terminalIds.length === 0) {
-              const index = containerSurfaces.findIndex((entry) => entry.id === surfaceId);
-              const surfaces = containerSurfaces.filter((entry) => entry.id !== surfaceId);
-              const fallback = surfaces[Math.min(index, surfaces.length - 1)] ?? null;
-              if (container === "main") {
-                return {
-                  ...current,
-                  mainSurfaces: surfaces,
-                  activeMainSurfaceId:
-                    current.activeMainSurfaceId === surfaceId
-                      ? (fallback?.id ?? null)
-                      : current.activeMainSurfaceId,
-                };
-              }
-              return {
-                ...current,
-                isOpen: surfaces.length > 0 && current.isOpen,
-                surfaces,
-                activeSurfaceId:
-                  current.activeSurfaceId === surfaceId
-                    ? (fallback?.id ?? null)
-                    : current.activeSurfaceId,
-              };
-            }
-            const shrinkSurface = (entry: RightPanelSurface): RightPanelSurface =>
-              entry.id === surfaceId && entry.kind === "terminal"
-                ? {
-                    ...entry,
-                    terminalIds,
-                    activeTerminalId:
-                      entry.activeTerminalId === terminalId
-                        ? terminalIds[
-                            Math.min(entry.terminalIds.indexOf(terminalId), terminalIds.length - 1)
-                          ]!
-                        : entry.activeTerminalId,
-                  }
-                : entry;
-            if (container === "main") {
-              return { ...current, mainSurfaces: current.mainSurfaces.map(shrinkSurface) };
-            }
-            return { ...current, surfaces: current.surfaces.map(shrinkSurface) };
-          }),
-        })),
+        set((state) =>
+          closeAction(state, scopedThreadKey(ref), (current) =>
+            withoutTerminal(current, surfaceId, terminalId),
+          ),
+        ),
       activateSurface: (ref, surfaceId) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
@@ -2078,6 +2195,43 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         })),
+      reconcileTerminalSurfaces: (ref, serverIds, snapshotId) => {
+        const state = get();
+        const threadKey = scopedThreadKey(ref);
+        const current = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+        const previous = state.terminalObservationsByThreadKey[threadKey];
+        const listed = new Set(serverIds);
+        let next = current;
+        // A different manager can start empty before old sessions reattach.
+        for (const terminalId of previous?.snapshotId === snapshotId ? previous.ids : []) {
+          if (listed.has(terminalId)) continue;
+          for (const surface of [...next.surfaces, ...next.mainSurfaces]) {
+            if (surface.kind === "terminal" && surface.terminalIds.includes(terminalId)) {
+              next = withoutTerminal(next, surface.id, terminalId);
+            }
+          }
+        }
+        const observedIds = [...next.surfaces, ...next.mainSurfaces]
+          .flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : []))
+          .filter((terminalId) => listed.has(terminalId))
+          .toSorted();
+        const observationUnchanged =
+          observedIds.length === 0
+            ? previous === undefined
+            : previous?.snapshotId === snapshotId &&
+              previous.ids.length === observedIds.length &&
+              previous.ids.every((terminalId, index) => terminalId === observedIds[index]);
+        if (next === current && observationUnchanged) return;
+        const { [threadKey]: _previous, ...otherObservations } =
+          state.terminalObservationsByThreadKey;
+        set({
+          ...(next === current ? {} : automaticUpdate(state, threadKey, () => next)),
+          terminalObservationsByThreadKey:
+            observedIds.length === 0
+              ? otherObservations
+              : { ...otherObservations, [threadKey]: { ids: observedIds, snapshotId } },
+        });
+      },
       show: (ref) =>
         set((state) => ({
           ...userAction(state, scopedThreadKey(ref), (current) =>
@@ -2138,25 +2292,30 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       removeThread: (ref) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
-          const { [threadKey]: _removedPanel, ...restPanels } = state.byThreadKey;
-          const { [threadKey]: _removedVisibility, ...restVisibility } =
-            state.threadPanelVisibilityByThreadKey;
-          const { [threadKey]: _removedRevision, ...restRevisions } =
-            state.userActionRevisionByThreadKey;
-          const { [threadKey]: _removedCloseRevision, ...restCloseRevisions } =
-            state.closeRevisionByThreadKey;
           if (
-            _removedPanel === undefined &&
-            _removedVisibility === undefined &&
-            _removedRevision === undefined &&
-            _removedCloseRevision === undefined
-          )
+            !(threadKey in state.byThreadKey) &&
+            !(threadKey in state.threadPanelVisibilityByThreadKey) &&
+            !(threadKey in state.userActionRevisionByThreadKey) &&
+            !(threadKey in state.closeRevisionByThreadKey) &&
+            !(threadKey in state.terminalObservationsByThreadKey)
+          ) {
             return state;
+          }
+          const { [threadKey]: _removed, ...byThreadKey } = state.byThreadKey;
+          const { [threadKey]: _visibility, ...threadPanelVisibilityByThreadKey } =
+            state.threadPanelVisibilityByThreadKey;
+          const { [threadKey]: _removedRevision, ...userActionRevisionByThreadKey } =
+            state.userActionRevisionByThreadKey;
+          const { [threadKey]: _removedCloseRevision, ...closeRevisionByThreadKey } =
+            state.closeRevisionByThreadKey;
+          const { [threadKey]: _observation, ...terminalObservationsByThreadKey } =
+            state.terminalObservationsByThreadKey;
           return {
-            byThreadKey: restPanels,
-            threadPanelVisibilityByThreadKey: restVisibility,
-            userActionRevisionByThreadKey: restRevisions,
-            closeRevisionByThreadKey: restCloseRevisions,
+            byThreadKey,
+            threadPanelVisibilityByThreadKey,
+            userActionRevisionByThreadKey,
+            closeRevisionByThreadKey,
+            terminalObservationsByThreadKey,
           };
         }),
     }),
@@ -2187,6 +2346,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           Object.entries(state.threadPanelVisibilityByThreadKey).flatMap(
             ([threadKey, visibility]) =>
               visibility.inlineOpen ? [[threadKey, { inlineOpen: true, popoverOpen: false }]] : [],
+          ),
+        ),
+        terminalObservationsByThreadKey: Object.fromEntries(
+          Object.entries(state.terminalObservationsByThreadKey).filter(
+            ([, observation]) => typeof observation.snapshotId === "string",
           ),
         ),
       }),
@@ -2244,6 +2408,10 @@ export function selectThreadRightPanelState(
 ): ThreadRightPanelState {
   if (!ref) return EMPTY_THREAD_STATE;
   return byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE;
+}
+
+export function isRightPanelOpen(ref: ScopedThreadRef | null): boolean {
+  return selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen;
 }
 
 export function selectThreadPanelVisibility(

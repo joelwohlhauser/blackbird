@@ -85,7 +85,7 @@ function withoutDuplicates(issues: ReadonlyArray<IssueListEntry>): ReadonlyArray
 function LinearAssigneeAvatar({ assignee }: { assignee: IssueActor | undefined }) {
   const gt = useGT();
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const name = assignee?.name ?? assignee?.login ?? gt("Unassigned");
+  const name = assignee?.name ?? assignee?.login ?? gt`Unassigned`;
   const avatarUrl = assignee?.avatarUrl ?? null;
   return (
     <Tooltip>
@@ -95,18 +95,14 @@ function LinearAssigneeAvatar({ assignee }: { assignee: IssueActor | undefined }
         {avatarUrl !== null && avatarUrl !== failedUrl ? (
           <img
             src={avatarUrl}
-            alt={gt("Assignee: {name}", { name })}
+            alt={gt`Assignee: ${{ name }}`}
             className="size-4 rounded-full object-cover"
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setFailedUrl(avatarUrl)}
           />
         ) : (
-          <UserRoundIcon
-            className="size-3.5"
-            role="img"
-            aria-label={gt("Assignee: {name}", { name })}
-          />
+          <UserRoundIcon className="size-3.5" role="img" aria-label={gt`Assignee: ${{ name }}`} />
         )}
       </TooltipTrigger>
       <TooltipPopup>{name}</TooltipPopup>
@@ -135,7 +131,7 @@ function LoadMoreRow({ onVisible }: { onVisible: () => void }) {
   }, []);
   return (
     <div ref={rowRef} className="py-1.5 text-center text-xs text-muted-foreground">
-      {gt("Loading more…")}
+      {gt`Loading more…`}
     </div>
   );
 }
@@ -208,7 +204,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
     loadPage({ environmentId, input }).then((result) => {
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
-        return { error: failure instanceof Error ? failure.message : gt("Couldn't reach Linear") };
+        return { error: failure instanceof Error ? failure.message : gt`Couldn't reach Linear` };
       }
       const [firstError] = result.value.errors;
       return result.value.entries.length === 0 && firstError !== undefined
@@ -261,7 +257,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
   const pickCreatedIssue = useEffectEvent((issue: IssueListEntry) => onSelect(issue));
   const giveUpOnCreation = useEffectEvent(() =>
     setCreation((current) =>
-      current === null ? null : { ...current, error: gt("No new issue showed up in Linear.") },
+      current === null ? null : { ...current, error: gt`No new issue showed up in Linear.` },
     ),
   );
   const findCreatedIssue = useEffectEvent((since: string) =>
@@ -327,13 +323,13 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
   };
 
   const views = [
-    { value: "assigned", label: gt("Assigned to me"), placeholder: gt("Search my issues") },
-    { value: "triage", label: gt("Triage"), placeholder: gt("Search triage") },
-    { value: "all", label: gt("All issues"), placeholder: gt("Search all issues") },
+    { value: "assigned", label: gt`Assigned to me`, placeholder: gt`Search my issues` },
+    { value: "triage", label: gt`Triage`, placeholder: gt`Search triage` },
+    { value: "all", label: gt`All issues`, placeholder: gt`Search all issues` },
   ] as const;
   const keys = issues.map((issue) => issue.key);
   const placeholder =
-    views.find((view) => view.value === preferences.view)?.placeholder ?? gt("Search issues");
+    views.find((view) => view.value === preferences.view)?.placeholder ?? gt`Search issues`;
 
   return (
     <Combobox
@@ -365,7 +361,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
             <ComposerControl size="xs" />
           )
         }
-        aria-label={gt("Linear issue")}
+        aria-label={gt`Linear issue`}
         data-composer-context-control
       >
         {displayMode === "panel" ? (
@@ -374,7 +370,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
           <LinearIcon className="size-2.5" />
         )}
         <ComposerContextLabel displayMode={displayMode}>
-          {waitingForCreation ? gt("Waiting for new issue…") : label}
+          {waitingForCreation ? gt`Waiting for new issue…` : label}
         </ComposerContextLabel>
       </ComboboxTrigger>
       <ComboboxPopup
@@ -391,7 +387,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
         <div className="flex items-center gap-1 px-2 pt-2">
           <div
             role="tablist"
-            aria-label={gt("Issue views")}
+            aria-label={gt`Issue views`}
             className="flex min-w-0 flex-1 gap-0.5 rounded-md bg-muted/60 p-0.5"
           >
             {views.map((view) => (
@@ -421,10 +417,10 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
           <div className="mx-2 mt-2 flex items-center gap-2 rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1">
               {creation.error ??
-                gt("Create the issue in the Linear tab. It's picked here once you save it.")}
+                gt`Create the issue in the Linear tab. It's picked here once you save it.`}
             </span>
             <Button size="xs" variant="ghost" onClick={() => setCreation(null)}>
-              {creation.error ? gt("Dismiss") : gt("Cancel")}
+              {creation.error ? gt`Dismiss` : gt`Cancel`}
             </Button>
           </div>
         ) : null}
@@ -437,13 +433,13 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
                 variant="outline"
                 onClick={() => setAttempt((current) => current + 1)}
               >
-                {gt("Retry")}
+                {gt`Retry`}
               </Button>
             </div>
           ) : (
             <>
               <ComboboxEmpty>
-                {status === "ready" ? gt("No matching issues") : gt("Loading issues…")}
+                {status === "ready" ? gt`No matching issues` : gt`Loading issues…`}
               </ComboboxEmpty>
               <ComboboxList className="min-w-0">
                 {issues.map((issue) => (
@@ -472,7 +468,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
                       className="w-full py-1.5 text-center text-xs text-muted-foreground hover:text-foreground"
                       onClick={loadMore}
                     >
-                      {gt("Couldn't load more. Retry")}
+                      {gt`Couldn't load more. Retry`}
                     </button>
                   ) : (
                     <LoadMoreRow key={issues.length} onVisible={loadMore} />
@@ -503,7 +499,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
                 }}
               >
                 <UnlinkIcon />
-                {gt("Unlink")}
+                {gt`Unlink`}
               </Button>
             ) : null}
             {onOpenLinear ? (
@@ -514,7 +510,7 @@ export const LinearIssuePicker = memo(function LinearIssuePicker({
                 onClick={createIssue}
               >
                 <PlusIcon />
-                {gt("Create issue")}
+                {gt`Create issue`}
               </Button>
             ) : null}
           </div>

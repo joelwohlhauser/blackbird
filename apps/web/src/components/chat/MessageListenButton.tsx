@@ -31,7 +31,7 @@ export const MessageListenButton = memo(function MessageListenButton({
 
   if (apiKey.trim().length === 0) return null;
 
-  const label = playback ? gt("Stop reading") : gt("Read aloud");
+  const label = playback ? gt`Stop reading` : gt`Read aloud`;
   const nextSpeed = playback
     ? (TEXT_TO_SPEECH_SPEEDS[
         (TEXT_TO_SPEECH_SPEEDS.indexOf(playback.speed) + 1) % TEXT_TO_SPEECH_SPEEDS.length
@@ -79,7 +79,7 @@ export const MessageListenButton = memo(function MessageListenButton({
           <TooltipTrigger
             render={
               <Button
-                aria-label={gt("Change reading speed")}
+                aria-label={gt`Change reading speed`}
                 onClick={() => setTextToSpeechSpeed(nextSpeed)}
                 type="button"
                 size="xs"

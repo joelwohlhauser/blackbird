@@ -26,7 +26,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { useSettingsScope } from "./SettingsScopeContext";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 const SYNC_LABELS: Record<SkillSourceSyncMode, string> = {
@@ -47,14 +47,14 @@ export function SkillsSettingsPanel() {
   if (scope.kind !== "environment" || !environment) {
     return (
       <SettingsScopeNotice target="environment">
-        {gt("Choose one environment to manage its skills.")}
+        {gt`Choose one environment to manage its skills.`}
       </SettingsScopeNotice>
     );
   }
   if (environment.serverConfig?.environment.capabilities.skillSync !== true) {
     return (
       <SettingsScopeNotice target="environment">
-        {gt("Update this environment to manage its skills.")}
+        {gt`Update this environment to manage its skills.`}
       </SettingsScopeNotice>
     );
   }
@@ -65,6 +65,7 @@ export function SkillsSettingsPanel() {
 
 function SkillsSettingsForm({ environmentId }: { readonly environmentId: EnvironmentId }) {
   useNowMinute();
+  const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
   const sources = useScopedSettings((settings) => settings.skillSources);
@@ -99,7 +100,7 @@ function SkillsSettingsForm({ environmentId }: { readonly environmentId: Environ
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add({
         type: "error",
-        title: gt("Could not sync skills"),
+        title: gt`Could not sync skills`,
         description: String(squashAtomCommandFailure(result)),
       });
     }
@@ -113,21 +114,19 @@ function SkillsSettingsForm({ environmentId }: { readonly environmentId: Environ
   return (
     <SettingsPageContainer>
       {status !== null && status.conflicts.length > 0 && (
-        <SettingsSection id="skills-conflicts" title={gt("Conflicts")}>
+        <SettingsSection id="skills-conflicts" title={gt`Conflicts`}>
           {status.conflicts.map((conflict) => (
             <SettingsRow key={conflict} title={conflict} />
           ))}
         </SettingsSection>
       )}
-      <SettingsSection {...searchableSetting("skills-autopilot")} title={gt("Autopilot")}>
+      <SettingsSection {...searchableSetting("skills-autopilot")} title={gt`Autopilot`}>
         <SettingsRow
-          title={gt("Autopilot")}
-          description={gt(
-            "Gives agents Blackbird's shape, build, and ship skills and the instructions on when to use them.",
-          )}
+          title={gt`Autopilot`}
+          description={gt`Gives agents Blackbird's shape, build, and ship skills and the instructions on when to use them.`}
           control={
             <Switch
-              aria-label={gt("Use autopilot")}
+              aria-label={gt`Use autopilot`}
               checked={autopilotEnabled}
               onCheckedChange={(enabled) => updateSettings({ autopilotEnabled: enabled })}
             />
@@ -136,7 +135,7 @@ function SkillsSettingsForm({ environmentId }: { readonly environmentId: Environ
       </SettingsSection>
       <SettingsSection
         {...searchableSetting("skills-sources")}
-        title={gt("Sources")}
+        title={gt`Sources`}
         headerAction={
           <Button
             variant="outline"
@@ -197,11 +196,8 @@ function SkillsSettingsForm({ environmentId }: { readonly environmentId: Environ
           />
         ) : (
           <SettingsRow
-            title={gt("Add a source")}
-            description={gt(
-              "A folder or git checkout with {skillPath} and an optional AGENTS.md.",
-              { skillPath: "skills/<name>/SKILL.md" },
-            )}
+            title={gt`Add a source`}
+            description={gt`A folder or git checkout with ${{ skillPath: "skills/<name>/SKILL.md" }} and an optional AGENTS.md.`}
             control={
               <Button variant="outline" size="sm" onClick={() => setEditing("")}>
                 <T>Add source</T>
@@ -210,9 +206,9 @@ function SkillsSettingsForm({ environmentId }: { readonly environmentId: Environ
           />
         )}
       </SettingsSection>
-      <SettingsSection {...searchableSetting("skills-list")} title={gt("Skills")}>
+      <SettingsSection {...searchableSetting("skills-list")} title={gt`Skills`}>
         {skillRows.length === 0 ? (
-          <SettingsRow title={gt("No skills found yet")} />
+          <SettingsRow title={gt`No skills found yet`} />
         ) : (
           skillRows.map(({ source, name }) => (
             <SettingsRow
@@ -221,7 +217,7 @@ function SkillsSettingsForm({ environmentId }: { readonly environmentId: Environ
               description={source.label}
               control={
                 <Switch
-                  aria-label={gt("Use {name}", { name })}
+                  aria-label={gt`Use ${{ name }}`}
                   checked={!disabledSkills.includes(name)}
                   onCheckedChange={(enabled) => setSkillEnabled(name, enabled)}
                 />
@@ -251,9 +247,7 @@ function describe(
         ? resolve(msg("Not found on this environment"))
         : status.lastSyncedAt
           ? resolve(
-              msg("Synced {time}", {
-                time: formatRelativeTimeLabel(status.lastSyncedAt, undefined, resolve),
-              }),
+              msg`Synced ${{ time: formatRelativeTimeLabel(status.lastSyncedAt, undefined, resolve) }}`,
             )
           : null,
   ].filter((detail): detail is string => detail !== null && detail.length > 0);
@@ -302,11 +296,9 @@ function SourceEditor({
   );
   const error =
     path.trim() === "" && remote.trim() === ""
-      ? gt("Enter a folder, a git remote, or both.")
+      ? gt`Enter a folder, a git remote, or both.`
       : instructions === "link" && otherLinkSource
-        ? gt("{source} already provides the global instructions.", {
-            source: otherLinkSource.label || otherLinkSource.id,
-          })
+        ? gt`${{ source: otherLinkSource.label || otherLinkSource.id }} already provides the global instructions.`
         : null;
   const save = () => {
     if (error !== null) return;
@@ -323,29 +315,27 @@ function SourceEditor({
 
   return (
     <SettingsRow
-      title={
-        initial ? gt("Edit {source}", { source: initial.label || initial.id }) : gt("New source")
-      }
+      title={initial ? gt`Edit ${{ source: initial.label || initial.id }}` : gt`New source`}
       description={
-        error ?? gt("Leave the folder empty to clone the remote into Blackbird's data folder.")
+        error ?? gt`Leave the folder empty to clone the remote into Blackbird's data folder.`
       }
     >
       <div className="grid max-w-2xl gap-2 pb-3.5 sm:grid-cols-2">
         <Input
-          aria-label={gt("Label")}
-          placeholder={gt("Label, for example Team")}
+          aria-label={gt`Label`}
+          placeholder={gt`Label, for example Team`}
           value={label}
           onChange={(event) => setLabel(event.target.value)}
         />
         <Input
-          aria-label={gt("Folder")}
-          placeholder={gt("Folder, for example {path}", { path: "~/repositories/agent-config" })}
+          aria-label={gt`Folder`}
+          placeholder={gt`Folder, for example ${{ path: "~/repositories/agent-config" }}`}
           value={path}
           onChange={(event) => setPath(event.target.value)}
         />
         <Input
-          aria-label={gt("Git remote")}
-          placeholder={gt("Git remote (optional)")}
+          aria-label={gt`Git remote`}
+          placeholder={gt`Git remote (optional)`}
           value={remote}
           onChange={(event) => setRemote(event.target.value)}
         />
@@ -355,7 +345,7 @@ function SourceEditor({
             if (next) setSync(next);
           }}
         >
-          <SelectTrigger size="sm" aria-label={gt("Git sync")}>
+          <SelectTrigger size="sm" aria-label={gt`Git sync`}>
             <SelectValue>{messages(SYNC_LABELS[sync])}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="start" alignItemWithTrigger={false}>
@@ -372,7 +362,7 @@ function SourceEditor({
             if (next) setInstructions(next);
           }}
         >
-          <SelectTrigger size="sm" aria-label={gt("Instructions")}>
+          <SelectTrigger size="sm" aria-label={gt`Instructions`}>
             <SelectValue>{messages(INSTRUCTIONS_LABELS[instructions])}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="start" alignItemWithTrigger={false}>

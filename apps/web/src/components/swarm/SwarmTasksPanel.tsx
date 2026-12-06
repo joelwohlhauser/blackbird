@@ -49,17 +49,17 @@ function statusVariant(status: BoardTaskStatus) {
 function statusLabel(status: BoardTaskStatus, gt: ReturnType<typeof useGT>): string {
   switch (status) {
     case "backlog":
-      return gt("Backlog");
+      return gt`Backlog`;
     case "open":
-      return gt("Open", { $context: "task status" });
+      return gt({ context: "task status" })`Open`;
     case "in_progress":
-      return gt("In progress");
+      return gt`In progress`;
     case "blocked":
-      return gt("Blocked");
+      return gt`Blocked`;
     case "done":
-      return gt("Done");
+      return gt`Done`;
     case "cancelled":
-      return gt("Cancelled");
+      return gt`Cancelled`;
   }
 }
 
@@ -167,7 +167,7 @@ export function SwarmTasksPanel({
         <div className="flex flex-wrap items-center gap-1" data-swarm-task-tabs>
           {([...TASK_STATUSES, "all"] as const).map((status) => {
             const count = status === "all" ? tasks.length : (countByStatus.get(status) ?? 0);
-            const label = status === "all" ? gt("All") : statusLabel(status, gt);
+            const label = status === "all" ? gt`All` : statusLabel(status, gt);
             return (
               <Button
                 key={status}
@@ -186,7 +186,7 @@ export function SwarmTasksPanel({
         </div>
         <Button size="xs" variant="outline" onClick={() => setComposerOpen((v) => !v)}>
           <PlusIcon className="size-3.5" />
-          {gt("New task")}
+          {gt`New task`}
         </Button>
       </div>
 
@@ -199,7 +199,7 @@ export function SwarmTasksPanel({
             <Input
               size="sm"
               className="flex-1"
-              placeholder={gt("Task title")}
+              placeholder={gt`Task title`}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
@@ -223,16 +223,16 @@ export function SwarmTasksPanel({
           </div>
           <Textarea
             rows={2}
-            placeholder={gt("Optional description & acceptance criteria")}
+            placeholder={gt`Optional description & acceptance criteria`}
             value={newDescription}
             onChange={(e) => setNewDescription(e.target.value)}
           />
           <div className="flex justify-end gap-2">
             <Button type="button" size="xs" variant="ghost" onClick={() => setComposerOpen(false)}>
-              {gt("Cancel")}
+              {gt`Cancel`}
             </Button>
             <Button type="submit" size="xs" disabled={!newTitle.trim() || submitting}>
-              {gt("Create task")}
+              {gt`Create task`}
             </Button>
           </div>
         </form>
@@ -242,7 +242,7 @@ export function SwarmTasksPanel({
         <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-2xs text-muted-foreground">
           <span className="inline-flex items-center gap-1 font-medium text-foreground">
             <LockIcon className="size-3 shrink-0" />
-            {gt("Locks")}
+            {gt`Locks`}
           </span>
           {locks.map((lock) => (
             <span
@@ -253,7 +253,7 @@ export function SwarmTasksPanel({
               <span className="truncate">· {lock.holderLabel}</span>
               {lock.waiters.length > 0 ? (
                 <span className="shrink-0 text-warning-foreground">
-                  {gt("+{count} waiting", { count: lock.waiters.length })}
+                  {gt`+${{ count: lock.waiters.length }} waiting`}
                 </span>
               ) : null}
             </span>
@@ -269,7 +269,7 @@ export function SwarmTasksPanel({
         <div className="min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
           {visibleTasks.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-              {gt("No tasks match this filter.")}
+              {gt`No tasks match this filter.`}
             </div>
           ) : (
             visibleTasks.map((task) => {
@@ -313,7 +313,7 @@ export function SwarmTasksPanel({
                       return (
                         <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
                           <span className={resolved ? "line-through opacity-65" : undefined}>
-                            {gt("after {key}", { key: dep })}
+                            {gt`after ${{ key: dep }}`}
                           </span>
                         </Badge>
                       );
@@ -381,7 +381,7 @@ export function SwarmTasksPanel({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={gt("Close task details")}
+                  aria-label={gt`Close task details`}
                   onClick={() => setSelectedTaskId(null)}
                 >
                   <XIcon className="size-3.5" />
@@ -417,16 +417,16 @@ export function SwarmTasksPanel({
                       </span>
                     </Button>
                   ) : (
-                    <span>{gt("Unassigned")}</span>
+                    <span>{gt`Unassigned`}</span>
                   )}
                   {selectedTask.leaseExpiresAt ? (
                     <span>
-                      {gt("Lease until {time}", {
+                      {gt`Lease until ${{
                         time: new Date(selectedTask.leaseExpiresAt).toLocaleTimeString([], {
                           hour: "2-digit",
                           minute: "2-digit",
                         }),
-                      })}
+                      }}`}
                     </span>
                   ) : null}
                   {selectedTask.blockedBy?.map((dep) => {
@@ -434,7 +434,7 @@ export function SwarmTasksPanel({
                     return (
                       <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
                         <span className={resolved ? "line-through opacity-65" : undefined}>
-                          {gt("after {key}", { key: dep })}
+                          {gt`after ${{ key: dep }}`}
                         </span>
                       </Badge>
                     );
@@ -444,7 +444,7 @@ export function SwarmTasksPanel({
 
               <div className="space-y-2">
                 {selectedComments.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{gt("No comments yet.")}</p>
+                  <p className="text-xs text-muted-foreground">{gt`No comments yet.`}</p>
                 ) : (
                   selectedComments.map((comment) => (
                     <div key={comment.id} className="min-w-0 rounded-md bg-muted/30 p-2 text-xs">
@@ -478,14 +478,14 @@ export function SwarmTasksPanel({
               <Input
                 size="sm"
                 className="flex-1"
-                placeholder={gt("Comment on task (wakes assignee)…")}
+                placeholder={gt`Comment on task (wakes assignee)…`}
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
               />
               <Button
                 type="submit"
                 size="sm"
-                aria-label={gt("Add comment")}
+                aria-label={gt`Add comment`}
                 disabled={!commentBody.trim() || submitting}
               >
                 <SendIcon className="size-3.5" />

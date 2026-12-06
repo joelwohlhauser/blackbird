@@ -76,10 +76,10 @@ export function LinearTeamSelect(props: {
         variant="ghost"
         size="compact"
         className="w-24 shrink-0"
-        aria-label={gt("Filter by team")}
+        aria-label={gt`Filter by team`}
       >
         <SelectValue>
-          {props.value === null ? gt("All teams") : (selected?.key ?? gt("Saved team"))}
+          {props.value === null ? gt`All teams` : (selected?.key ?? gt`Saved team`)}
         </SelectValue>
       </SelectTrigger>
       <SelectPopup alignItemWithTrigger={false} {...composerFloatingLayerProps}>
@@ -134,7 +134,7 @@ export function LinearIssueFilterMenu(props: {
     <Menu onOpenChange={setOpen}>
       <MenuTrigger
         render={<Button variant="ghost" size="icon-xs" className="relative" />}
-        aria-label={filtered ? gt("Filter issues (active)") : gt("Filter issues")}
+        aria-label={filtered ? gt`Filter issues (active)` : gt`Filter issues`}
       >
         <ListFilterIcon />
         {filtered ? <ActiveDot /> : null}
@@ -145,11 +145,11 @@ export function LinearIssueFilterMenu(props: {
             <T context="issue status">Status</T>
           </MenuGroupLabel>
           {states.data === null && states.isPending ? (
-            <MenuItem disabled>{gt("Loading statuses…")}</MenuItem>
+            <MenuItem disabled>{gt`Loading statuses…`}</MenuItem>
           ) : null}
           {states.data === null && states.error !== null ? (
             <MenuItem closeOnClick={false} onClick={states.refresh}>
-              {gt("Couldn't load statuses. Retry")}
+              {gt`Couldn't load statuses. Retry`}
             </MenuItem>
           ) : null}
           {stateItems.map((state) => (
@@ -215,7 +215,7 @@ export function LinearIssueSortMenu(props: {
     <Menu>
       <MenuTrigger
         render={<Button variant="ghost" size="icon-xs" className="relative" />}
-        aria-label={value.sort === "priority" ? gt("Sort issues (by priority)") : gt("Sort issues")}
+        aria-label={value.sort === "priority" ? gt`Sort issues (by priority)` : gt`Sort issues`}
       >
         <ArrowDownWideNarrowIcon />
         {value.sort === "priority" ? <ActiveDot /> : null}

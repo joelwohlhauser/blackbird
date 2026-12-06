@@ -26,6 +26,7 @@ import {
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
+  WorkflowIcon,
   X,
 } from "lucide-react";
 import { msg, useGT, useMessages } from "gt-react";
@@ -94,14 +95,14 @@ export function surfaceTitle(
   terminalLabelsById: ReadonlyMap<string, string>,
   resolve: MessageResolver = m,
 ): string {
-  const browserTitle = () => resolve(msg("Browser", { $context: "workspace tab title" }));
+  const browserTitle = () => resolve(msg({ context: "workspace tab title" })`Browser`);
   switch (surface.kind) {
     case "new-tab":
       return resolve(msg("New Tab"));
     case "diff":
-      return resolve(msg("Diff", { $context: "workspace tab title" }));
+      return resolve(msg({ context: "workspace tab title" })`Diff`);
     case "files":
-      return resolve(msg("Files", { $context: "workspace tab title" }));
+      return resolve(msg({ context: "workspace tab title" })`Files`);
     case "file":
       return surface.relativePath.slice(surface.relativePath.lastIndexOf("/") + 1);
     case "linear":
@@ -123,17 +124,16 @@ export function surfaceTitle(
       return (
         surface.title ??
         surface.target?.name ??
-        resolve(msg("Device", { $context: "workspace tab title" }))
+        resolve(msg({ context: "workspace tab title" })`Device`)
       );
     case "thread":
-      return resolve(msg("Thread", { $context: "workspace tab title" }));
+      return resolve(msg({ context: "workspace tab title" })`Thread`);
     case "linked-thread":
-      return linkedThreadTitle(
-        surface,
-        resolve(msg("Thread on {label}", { label: surface.label })),
-      );
+      return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "swarm":
-      return resolve(msg("Swarm", { $context: "workspace tab title" }));
+      return resolve(msg({ context: "workspace tab title" })`Swarm`);
+    case "workflow-run":
+      return surface.title;
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return browserTitle();
@@ -247,6 +247,8 @@ export function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "swarm":
       return <NetworkIcon className="size-3 shrink-0 text-warning" />;
+    case "workflow-run":
+      return <WorkflowIcon className="size-3 shrink-0" />;
   }
 }
 
@@ -392,7 +394,7 @@ function MainChatTab(props: MainChatTabProps) {
         ref={renameInputRef}
         type="text"
         dir="auto"
-        aria-label={gt("Rename chat")}
+        aria-label={gt`Rename chat`}
         value={renameTitle}
         disabled={renamePending}
         className="h-6 w-56 shrink-0 rounded-md border border-border bg-background px-1.5 text-xs text-foreground outline-hidden [-webkit-app-region:no-drag] focus:border-ring focus:ring-1 focus:ring-inset focus:ring-ring disabled:opacity-60"
@@ -423,8 +425,8 @@ function MainChatTab(props: MainChatTabProps) {
         if (!api || (!onRename && !props.onFind)) return;
         event.preventDefault();
         const items: ContextMenuItem[] = [];
-        if (onRename) items.push({ id: "rename", label: gt("Rename chat") });
-        if (props.onFind) items.push({ id: "find", label: gt("Find in thread") });
+        if (onRename) items.push({ id: "rename", label: gt`Rename chat` });
+        if (props.onFind) items.push({ id: "find", label: gt`Find in thread` });
         void api.contextMenu.show(items, { x: event.clientX, y: event.clientY }).then((action) => {
           if (action === "rename") beginRename();
           if (action === "find") props.onFind?.();
@@ -449,7 +451,7 @@ function MainChatTab(props: MainChatTabProps) {
           }
         />
         <TooltipPopup>
-          {onRename ? gt("{label} · Double-click to rename", { label: props.label }) : props.label}
+          {onRename ? gt`${{ label: props.label }} · Double-click to rename` : props.label}
         </TooltipPopup>
       </Tooltip>
     </div>
@@ -536,7 +538,7 @@ function WorkspaceSurfaceTab(props: {
         <button
           type="button"
           className="group/close relative flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
-          aria-label={gt("Close {title}", { title })}
+          aria-label={gt`Close ${{ title }}`}
           onClick={() => props.onCloseSurface(props.surface)}
         >
           <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
@@ -567,11 +569,7 @@ function WorkspaceSurfaceTab(props: {
               <button
                 type="button"
                 className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
-                aria-label={
-                  audio === "muted"
-                    ? gt("Unmute {title}", { title })
-                    : gt("Mute {title}", { title })
-                }
+                aria-label={audio === "muted" ? gt`Unmute ${{ title }}` : gt`Mute ${{ title }}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   void previewBridge
@@ -587,7 +585,7 @@ function WorkspaceSurfaceTab(props: {
               <Volume2Icon className="size-3" />
             )}
           </TooltipTrigger>
-          <TooltipPopup>{audio === "muted" ? gt("Unmute tab") : gt("Mute tab")}</TooltipPopup>
+          <TooltipPopup>{audio === "muted" ? gt`Unmute tab` : gt`Mute tab`}</TooltipPopup>
         </Tooltip>
       )}
       <Tooltip>
@@ -658,10 +656,10 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
 
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
-      items.push({ id: "open-in-main-view", label: gt("Open in main view") });
+      items.push({ id: "open-in-main-view", label: gt`Open in main view` });
     }
     if (surface.kind === "file") {
-      items.push({ id: "copy-path", label: gt("Copy path") });
+      items.push({ id: "copy-path", label: gt`Copy path` });
     }
     const menuPreviewTabId = previewTabIdOf(surface, props.previewSessions);
     const menuOverlay = menuPreviewTabId ? (props.desktopByTabId[menuPreviewTabId] ?? null) : null;
@@ -669,7 +667,7 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
     if (surface.kind === "preview") {
       items.push({
         id: "duplicate",
-        label: gt("Duplicate"),
+        label: gt`Duplicate`,
         disabled: !menuPreviewTabId || !props.onDuplicateBrowser,
       });
       items.push({
@@ -688,22 +686,22 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
       .some((entry) => !isNonClosableSurface(entry));
     const hasAnyClosable = props.surfaces.some((entry) => !isNonClosableSurface(entry));
     if (!isNonClosableSurface(surface)) {
-      items.push({ id: "close", label: gt("Close", { $context: "verb, closes a tab" }) });
+      items.push({ id: "close", label: gt({ context: "verb, closes a tab" })`Close` });
     }
     items.push(
       {
         id: "close-others",
-        label: gt("Close others"),
+        label: gt`Close others`,
         disabled: !hasOtherClosable,
       },
       {
         id: "close-to-right",
-        label: gt("Close to the right"),
+        label: gt`Close to the right`,
         disabled: !hasClosableToRight,
       },
       {
         id: "close-all",
-        label: gt("Close all"),
+        label: gt`Close all`,
         disabled: !hasAnyClosable,
       },
     );

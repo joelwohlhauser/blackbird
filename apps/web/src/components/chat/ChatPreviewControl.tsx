@@ -75,7 +75,7 @@ export function ChatPreviewControl({
             <Button
               size="xs"
               variant="outline"
-              aria-label={gt("Open preview {label}", { label: only.label })}
+              aria-label={gt`Open preview ${{ label: only.label }}`}
               data-toolbar-control=""
               onClick={(event) => void open(only.url, event)}
               onAuxClick={(event) => {
@@ -89,16 +89,14 @@ export function ChatPreviewControl({
             <T context="deployment preview button">Preview</T>
           </span>
         </TooltipTrigger>
-        <TooltipPopup side="top">{gt("Open {label}", { label: only.label })}</TooltipPopup>
+        <TooltipPopup side="top">{gt`Open ${{ label: only.label }}`}</TooltipPopup>
       </Tooltip>
     );
   }
 
   return (
     <Menu>
-      <MenuTrigger
-        render={<Button size="xs" variant="outline" aria-label={gt("Open a preview")} />}
-      >
+      <MenuTrigger render={<Button size="xs" variant="outline" aria-label={gt`Open a preview`} />}>
         <GlobeIcon className="size-3.5" />
         <span className={LABEL_CLASS}>
           <T context="deployment preview button">Preview</T>

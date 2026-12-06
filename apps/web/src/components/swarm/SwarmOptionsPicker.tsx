@@ -84,23 +84,17 @@ function OtherRunningSwarmsNotice({
     <div className="space-y-0.5 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2 text-2xs text-muted-foreground">
       <div className="font-medium text-foreground">
         {active.length === 1
-          ? gt("1 other active swarm on this environment: {titles}", { titles })
-          : gt("{count} other active swarms on this environment: {titles}", {
-              count: active.length,
+          ? gt`1 other active swarm on this environment: ${{ titles }}`
+          : gt`${{ count: active.length }} other active swarms on this environment: ${{
               titles: active.length > 3 ? `${titles}…` : titles,
-            })}
+            }}`}
       </div>
       <div>
-        {gt("Strictest cap: {cpu}% CPU · {ram}% RAM (shared Linux cgroup when active)", {
-          cpu: strictestCpu,
-          ram: strictestRam,
-        })}
+        {gt`Strictest cap: ${{ cpu: strictestCpu }}% CPU · ${{ ram: strictestRam }}% RAM (shared Linux cgroup when active)`}
       </div>
       {usedProviders.size > 0 ? (
         <div className="truncate">
-          {gt("Enabled providers: {providers}", {
-            providers: Array.from(usedProviders).join(", "),
-          })}
+          {gt`Enabled providers: ${{ providers: Array.from(usedProviders).join(", ") }}`}
         </div>
       ) : null}
     </div>
@@ -130,9 +124,9 @@ export function SwarmLimitsEditor({
   const [addingProvider, setAddingProvider] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const tierLabels = {
-    primary: gt("Primary"),
-    rare: gt("Rare"),
-    specialized: gt("Specialized"),
+    primary: gt`Primary`,
+    rare: gt`Rare`,
+    specialized: gt`Specialized`,
   };
 
   const configuredProviders = providerInstanceEntries.filter((entry) => entry.enabled);
@@ -183,12 +177,10 @@ export function SwarmLimitsEditor({
   return (
     <div className="space-y-3 text-xs">
       <div className="space-y-1.5">
-        <div className="text-2xs font-medium text-muted-foreground">
-          {gt("Host Compute Limits")}
-        </div>
+        <div className="text-2xs font-medium text-muted-foreground">{gt`Host Compute Limits`}</div>
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1 text-2xs text-muted-foreground">
-            <span>{gt("Max CPU (%)")}</span>
+            <span>{gt`Max CPU (%)`}</span>
             <DraftInput
               type="number"
               size="sm"
@@ -214,7 +206,7 @@ export function SwarmLimitsEditor({
             />
           </label>
           <label className="space-y-1 text-2xs text-muted-foreground">
-            <span>{gt("Max RAM (%)")}</span>
+            <span>{gt`Max RAM (%)`}</span>
             <DraftInput
               type="number"
               size="sm"
@@ -245,14 +237,14 @@ export function SwarmLimitsEditor({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
           <span className="font-medium">
-            {gt("Allowed Providers ({count})", { count: activeProviders.length })}
+            {gt`Allowed Providers (${{ count: activeProviders.length }})`}
           </span>
-          <span>{gt("Soft / Hard weekly %")}</span>
+          <span>{gt`Soft / Hard weekly %`}</span>
         </div>
 
         {activeProviders.length === 0 ? (
           <div className="rounded-md border border-dashed border-border/60 px-2.5 py-2 text-2xs text-muted-foreground">
-            {gt("No providers enabled. Add at least one provider below.")}
+            {gt`No providers enabled. Add at least one provider below.`}
           </div>
         ) : (
           <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
@@ -280,7 +272,7 @@ export function SwarmLimitsEditor({
                       </span>
                       {isOrchestrator ? (
                         <Badge variant="warning" size="sm">
-                          {gt("Orchestrator")}
+                          {gt`Orchestrator`}
                         </Badge>
                       ) : null}
                     </div>
@@ -297,9 +289,7 @@ export function SwarmLimitsEditor({
                       className="w-13 text-center"
                       min={1}
                       max={100}
-                      aria-label={gt("{provider} soft cap percent", {
-                        provider: entry.displayName,
-                      })}
+                      aria-label={gt`${{ provider: entry.displayName }} soft cap percent`}
                       value={String(policy.softLimitPercent)}
                       onCommit={(raw) =>
                         updateProviderPolicy(entry.instanceId, {
@@ -318,9 +308,7 @@ export function SwarmLimitsEditor({
                       className="w-13 text-center"
                       min={1}
                       max={100}
-                      aria-label={gt("{provider} hard cap percent", {
-                        provider: entry.displayName,
-                      })}
+                      aria-label={gt`${{ provider: entry.displayName }} hard cap percent`}
                       value={String(policy.hardLimitPercent)}
                       onCommit={(raw) =>
                         updateProviderPolicy(entry.instanceId, {
@@ -336,7 +324,7 @@ export function SwarmLimitsEditor({
                       type="button"
                       onClick={() => updateProviderPolicy(entry.instanceId, { enabled: false })}
                       className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      aria-label={gt("Remove {provider}", { provider: entry.displayName })}
+                      aria-label={gt`Remove ${{ provider: entry.displayName }}`}
                     >
                       <XIcon className="size-3.5" />
                     </button>
@@ -360,8 +348,8 @@ export function SwarmLimitsEditor({
               className="flex h-7.5 w-full cursor-pointer items-center justify-center rounded-md border border-dashed border-border/70 text-2xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-accent/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               {addingProvider
-                ? gt("Hide provider list")
-                : gt("+ Add provider ({count} more)", { count: availableProviders.length })}
+                ? gt`Hide provider list`
+                : gt`+ Add provider (${{ count: availableProviders.length }} more)`}
             </button>
 
             {addingProvider ? (
@@ -369,14 +357,14 @@ export function SwarmLimitsEditor({
                 <Input
                   size="sm"
                   autoFocus
-                  placeholder={gt("Search configured providers…")}
+                  placeholder={gt`Search configured providers…`}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
                 <div className="max-h-36 space-y-0.5 overflow-y-auto">
                   {filteredAvailableProviders.length === 0 ? (
                     <div className="px-2 py-1.5 text-2xs text-muted-foreground">
-                      {gt("No matching providers.")}
+                      {gt`No matching providers.`}
                     </div>
                   ) : (
                     filteredAvailableProviders.map((entry) => {
@@ -395,9 +383,7 @@ export function SwarmLimitsEditor({
                           <span className="truncate font-medium">{entry.displayName}</span>
                           {liveQuota && liveQuota.weeklyUsedPercent !== null ? (
                             <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                              {gt("{pct}% weekly", {
-                                pct: liveQuota.weeklyUsedPercent.toFixed(0),
-                              })}
+                              {gt`${{ pct: liveQuota.weeklyUsedPercent.toFixed(0) }}% weekly`}
                             </span>
                           ) : (
                             <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -417,7 +403,7 @@ export function SwarmLimitsEditor({
         data-slot="label"
         className="-mx-1.5 flex cursor-pointer select-none items-center justify-between gap-2 rounded-md border-t border-border/50 px-1.5 pt-2 pb-0.5 transition-colors hover:bg-accent/50"
       >
-        <span className="text-2xs text-muted-foreground">{gt("Auto-resume on weekly reset")}</span>
+        <span className="text-2xs text-muted-foreground">{gt`Auto-resume on weekly reset`}</span>
         <Switch
           checked={limits.autoResumeOnReset}
           onCheckedChange={(checked) =>
@@ -473,7 +459,7 @@ function DraftSwarmOptionsPicker({
         }
       >
         <ComposerControlIcon icon={NetworkIcon} className={enabled ? "text-warning" : undefined} />
-        <span data-composer-control-label="">{gt("Swarm")}</span>
+        <span data-composer-control-label="">{gt`Swarm`}</span>
         {enabled ? <span className="size-1.5 rounded-full bg-warning" /> : null}
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-96">
@@ -490,9 +476,9 @@ function DraftSwarmOptionsPicker({
               className="-mx-1.5 -mt-1 flex cursor-pointer select-none items-start justify-between gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-accent/50"
             >
               <div>
-                <div className="text-xs font-medium text-foreground">{gt("Agent Swarm")}</div>
+                <div className="text-xs font-medium text-foreground">{gt`Agent Swarm`}</div>
                 <div className="text-2xs text-muted-foreground">
-                  {gt("Start this thread as a swarm orchestrator with a native board.")}
+                  {gt`Start this thread as a swarm orchestrator with a native board.`}
                 </div>
               </div>
               <Switch
@@ -507,7 +493,7 @@ function DraftSwarmOptionsPicker({
                     baseProviderQuotas: swarmDefaults.providerQuotas,
                   })
                 }
-                aria-label={gt("Enable Agent Swarm")}
+                aria-label={gt`Enable Agent Swarm`}
               />
             </label>
           </div>
@@ -535,7 +521,7 @@ function DraftSwarmOptionsPicker({
             />
           ) : (
             <p className="text-2xs text-muted-foreground">
-              {gt("Turn on to configure compute & per-provider weekly limits before starting.")}
+              {gt`Turn on to configure compute & per-provider weekly limits before starting.`}
             </p>
           )}
         </div>
@@ -593,7 +579,7 @@ function LiveSwarmOptionsPickerSubscribed({
         }
       >
         <ComposerControlIcon icon={NetworkIcon} className="text-warning" />
-        <span data-composer-control-label="">{gt("Swarm")}</span>
+        <span data-composer-control-label="">{gt`Swarm`}</span>
         <span
           className={cn(
             "size-1.5 rounded-full",
@@ -618,7 +604,7 @@ function LiveSwarmOptionsPickerSubscribed({
           ) : null}
           <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-foreground">{gt("Swarm Limits")}</span>
+              <span className="text-xs font-medium text-foreground">{gt`Swarm Limits`}</span>
               <Badge variant="outline" size="sm">
                 {swarm.status}
               </Badge>
@@ -628,7 +614,7 @@ function LiveSwarmOptionsPickerSubscribed({
                 <Button
                   size="xs"
                   variant="outline"
-                  aria-label={gt("Pause swarm")}
+                  aria-label={gt`Pause swarm`}
                   onClick={() => runControl("pause")}
                 >
                   <PauseIcon className="size-3" />
@@ -637,7 +623,7 @@ function LiveSwarmOptionsPickerSubscribed({
                 <Button
                   size="xs"
                   variant="outline"
-                  aria-label={gt("Resume swarm")}
+                  aria-label={gt`Resume swarm`}
                   onClick={() => runControl("resume")}
                 >
                   <PlayIcon className="size-3" />
@@ -647,7 +633,7 @@ function LiveSwarmOptionsPickerSubscribed({
                 <Button
                   size="xs"
                   variant="ghost"
-                  aria-label={gt("Stop swarm")}
+                  aria-label={gt`Stop swarm`}
                   onClick={() => runControl("stop")}
                 >
                   <SquareIcon className="size-3" />

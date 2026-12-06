@@ -49,17 +49,15 @@ export function SwarmChatsPanel({
   return (
     <div className="min-w-0 space-y-3">
       <div>
-        <h3 className="text-sm font-medium text-foreground">{gt("Agents")}</h3>
+        <h3 className="text-sm font-medium text-foreground">{gt`Agents`}</h3>
         <p className="text-xs text-muted-foreground">
-          {gt(
-            "Every spawned agent is a full Blackbird thread hidden from the main sidebar. Click any agent to open it in the right side panel.",
-          )}
+          {gt`Every spawned agent is a full Blackbird thread hidden from the main sidebar. Click any agent to open it in the right side panel.`}
         </p>
       </div>
 
       {participantChats.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt("No agents yet.")}
+          {gt`No agents yet.`}
         </div>
       ) : (
         <div className="space-y-2">

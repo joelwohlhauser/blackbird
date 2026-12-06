@@ -44,9 +44,7 @@ export function McpGatewaySettingsPanel() {
       {connected && environment.serverConfig !== null && !environment.serverConfig.mcpGateway ? (
         <SettingsSection {...setting("connected-services")}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
-            {gt("Connected services on {environment} need Blackbird 0.3.77 or later on macOS.", {
-              environment: environment.label,
-            })}
+            {gt`Connected services on ${{ environment: environment.label }} need Blackbird 0.3.77 or later on macOS.`}
           </p>
         </SettingsSection>
       ) : connected ? (
@@ -129,7 +127,7 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
       setError(
         isMcpGatewayError(failure)
           ? failure.message
-          : gt("Could not start the sign-in. Check the service URL and try again."),
+          : gt`Could not start the sign-in. Check the service URL and try again.`,
       );
       return;
     }
@@ -155,7 +153,7 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
         ...(clientSecret.trim() === "" ? {} : { oauthClientSecret: clientSecret.trim() }),
       },
     });
-    if (applyList(result, gt("Could not save the service. Use a name and an https URL."))) {
+    if (applyList(result, gt`Could not save the service. Use a name and an https URL.`)) {
       setName("");
       setUrl("");
       setScopes("");
@@ -170,10 +168,8 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
       <SettingsSection {...setting("connected-services")}>
         {services.length === 0 ? (
           <SettingsRow
-            title={gt("No connected services.")}
-            description={gt(
-              "Add a remote MCP service and sign in once. Every agent in this environment can then use it.",
-            )}
+            title={gt`No connected services.`}
+            description={gt`Add a remote MCP service and sign in once. Every agent in this environment can then use it.`}
           />
         ) : (
           services.map((service) => (
@@ -183,10 +179,10 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
               description={service.url}
               status={
                 waitingFor === service.id
-                  ? gt("Waiting for sign-in")
+                  ? gt`Waiting for sign-in`
                   : service.signedIn
-                    ? gt("Signed in")
-                    : gt("Not signed in")
+                    ? gt`Signed in`
+                    : gt`Not signed in`
               }
               control={
                 <div className="flex items-center gap-2">
@@ -206,7 +202,7 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
                       onClick={async () =>
                         applyList(
                           await signOut({ environmentId, input: { id: service.id } }),
-                          gt("Could not sign out."),
+                          gt`Could not sign out.`,
                         )
                       }
                     >
@@ -231,7 +227,7 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
                     onClick={async () =>
                       applyList(
                         await remove({ environmentId, input: { id: service.id } }),
-                        gt("Could not remove the service."),
+                        gt`Could not remove the service.`,
                       )
                     }
                   >
@@ -244,42 +240,42 @@ function ConnectedServices({ environmentId }: { readonly environmentId: Environm
         )}
         {error === null ? null : <p className="px-4 py-3 text-sm text-destructive">{error}</p>}
       </SettingsSection>
-      <SettingsSection title={gt("Add a service")}>
+      <SettingsSection title={gt`Add a service`}>
         <div className="grid gap-2 px-4 py-3">
           <Input
-            aria-label={gt("Service name")}
-            placeholder={gt("Name")}
+            aria-label={gt`Service name`}
+            placeholder={gt`Name`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
           <Input
-            aria-label={gt("Service URL")}
+            aria-label={gt`Service URL`}
             placeholder="https://mcp.example.com/mcp"
             value={url}
             onChange={(event) => setUrl(event.target.value)}
           />
           <Input
-            aria-label={gt("OAuth scopes")}
-            placeholder={gt("OAuth scopes, if the service needs them")}
+            aria-label={gt`OAuth scopes`}
+            placeholder={gt`OAuth scopes, if the service needs them`}
             value={scopes}
             onChange={(event) => setScopes(event.target.value)}
           />
           <Input
-            aria-label={gt("Allowed tools")}
-            placeholder={gt("Allowed tools, comma separated. Empty allows all.")}
+            aria-label={gt`Allowed tools`}
+            placeholder={gt`Allowed tools, comma separated. Empty allows all.`}
             value={tools}
             onChange={(event) => setTools(event.target.value)}
           />
           <Input
-            aria-label={gt("OAuth client ID")}
-            placeholder={gt("OAuth client ID, if the service has no dynamic registration")}
+            aria-label={gt`OAuth client ID`}
+            placeholder={gt`OAuth client ID, if the service has no dynamic registration`}
             value={clientId}
             onChange={(event) => setClientId(event.target.value)}
           />
           <Input
             type="password"
-            aria-label={gt("OAuth client secret")}
-            placeholder={gt("OAuth client secret, if the client has one")}
+            aria-label={gt`OAuth client secret`}
+            placeholder={gt`OAuth client secret, if the client has one`}
             value={clientSecret}
             onChange={(event) => setClientSecret(event.target.value)}
           />

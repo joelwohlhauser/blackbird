@@ -53,6 +53,7 @@ export interface RightPanelTabsProps {
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
+  restoreFocusOnUnmount?: (origin: HTMLElement | null) => HTMLElement | null;
   selectionScope?: string | null;
   widthStorageKey?: string;
   layoutControls?: ReactNode;
@@ -207,7 +208,7 @@ export function NewTabButton(props: { ariaLabel: string; onClick: () => void }) 
       >
         <Plus className="size-4" />
       </TooltipTrigger>
-      <TooltipPopup side="bottom">{gt("New tab")}</TooltipPopup>
+      <TooltipPopup side="bottom">{gt`New tab`}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -219,6 +220,7 @@ export function NewTabButton(props: { ariaLabel: string; onClick: () => void }) 
  * with a one-line reason.
  */
 export function NewTabPage(props: {
+  open?: boolean;
   onAddBrowser: () => void;
   onAddLinear: () => void;
   onAddGitHubPullRequest: () => void;
@@ -255,8 +257,8 @@ export function NewTabPage(props: {
     onClick: () => void;
   }> = [
     {
-      label: gt("Browser"),
-      description: gt("Open a local app or URL."),
+      label: gt`Browser`,
+      description: gt`Open a local app or URL.`,
       icon: Globe2,
       shortcut: "B",
       available: props.browserAvailable,
@@ -264,8 +266,8 @@ export function NewTabPage(props: {
       onClick: props.onAddBrowser,
     },
     {
-      label: gt("Terminal"),
-      description: gt("Start a shell in this workspace."),
+      label: gt`Terminal`,
+      description: gt`Start a shell in this workspace.`,
       icon: TerminalSquare,
       shortcut: "T",
       available: props.terminalAvailable !== false,
@@ -273,8 +275,8 @@ export function NewTabPage(props: {
       onClick: props.onAddTerminal,
     },
     {
-      label: gt("Files"),
-      description: gt("Browse and open files in this workspace."),
+      label: gt`Files`,
+      description: gt`Browse and open files in this workspace.`,
       icon: Files,
       shortcut: "F",
       available: props.filesAvailable,
@@ -282,8 +284,8 @@ export function NewTabPage(props: {
       onClick: props.onAddFiles,
     },
     {
-      label: gt("Diff"),
-      description: gt("Review changes in this thread."),
+      label: gt`Diff`,
+      description: gt`Review changes in this thread.`,
       icon: FileDiff,
       shortcut: "D",
       available: props.diffAvailable,
@@ -291,8 +293,8 @@ export function NewTabPage(props: {
       onClick: props.onAddDiff,
     },
     {
-      label: gt("Linear"),
-      description: gt("Open this chat's linked issue."),
+      label: gt`Linear`,
+      description: gt`Open this chat's linked issue.`,
       icon: LinearIcon,
       shortcut: "L",
       available: props.linearAvailable,
@@ -302,8 +304,8 @@ export function NewTabPage(props: {
     ...(props.onAddPullRequest
       ? [
           {
-            label: gt("Pull request"),
-            description: gt("Open this branch's pull request."),
+            label: gt`Pull request`,
+            description: gt`Open this branch's pull request.`,
             icon: PullRequestGlyph.pullRequest,
             shortcut: "P",
             available: props.pullRequestAvailable === true,
@@ -315,8 +317,8 @@ export function NewTabPage(props: {
     ...(props.onAddPullRequests
       ? [
           {
-            label: gt("Linked items"),
-            description: gt("Browse the pull requests and issues linked to this chat."),
+            label: gt`Linked items`,
+            description: gt`Browse the pull requests and issues linked to this chat.`,
             icon: PullRequestGlyph.link,
             shortcut: "R",
             available: props.pullRequestsAvailable === true,
@@ -328,8 +330,8 @@ export function NewTabPage(props: {
     ...(props.onAddDevice
       ? [
           {
-            label: gt("Device"),
-            description: gt("Watch an iOS Simulator or Android Emulator."),
+            label: gt`Device`,
+            description: gt`Watch an iOS Simulator or Android Emulator.`,
             icon: Smartphone,
             shortcut: "M",
             available: props.deviceAvailable === true,
@@ -341,8 +343,8 @@ export function NewTabPage(props: {
     ...(props.onAddSideChat
       ? [
           {
-            label: gt("Side chat"),
-            description: gt("Ask a side question while this chat keeps working."),
+            label: gt`Side chat`,
+            description: gt`Ask a side question while this chat keeps working.`,
             icon: MessagesSquare,
             shortcut: "S",
             available: props.sideChatAvailable === true && !props.sideChatDisabledReason,
@@ -355,8 +357,8 @@ export function NewTabPage(props: {
   ];
   if (props.githubPullRequestDetected) {
     actions.push({
-      label: gt("GitHub PR"),
-      description: gt("View this branch's pull request on GitHub."),
+      label: gt`GitHub PR`,
+      description: gt`View this branch's pull request on GitHub.`,
       icon: GitHubIcon,
       shortcut: "G",
       available: props.githubPullRequestAvailable,
@@ -365,10 +367,12 @@ export function NewTabPage(props: {
     });
   }
 
+  const isOpen = props.open ?? true;
   const availableActions = actions.filter((action) => action.available);
   const highlightIndex =
     availableActions.length === 0 ? -1 : Math.min(highlight, availableActions.length - 1);
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!isOpen) return;
     const action = surfaceShortcutActionForKey(availableActions, event);
     if (!action) return;
     if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
@@ -420,8 +424,10 @@ export function NewTabPage(props: {
       data-workspace-focus-default
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label={gt("Open a surface")}
-      data-surface-launcher-keys={availableActions.map((action) => action.shortcut).join("")}
+      aria-label={gt`Open a surface`}
+      data-surface-launcher-keys={
+        isOpen ? availableActions.map((action) => action.shortcut).join("") : undefined
+      }
       className="scrollbar-gutter-both flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 pt-6 pb-[calc(var(--workspace-topbar-height)+--spacing(6))] outline-none"
     >
       <div className="relative w-full max-w-lg">
@@ -500,19 +506,22 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       workspaceFocusKey={`panel:${props.environmentId}:${props.activeSurfaceId ?? "empty"}`}
       workspaceLabel={
         focusedSurface
-          ? gt("Workspace panel: {title}", {
+          ? gt`Workspace panel: ${{
               title: surfaceTitle(
                 focusedSurface,
                 props.previewSessions,
                 props.terminalLabelsById,
                 messages,
               ),
-            })
-          : gt("Workspace panel")
+            }}`
+          : gt`Workspace panel`
       }
       mode={props.mode}
       {...(props.maximized !== undefined ? { maximized: props.maximized } : {})}
       {...(props.open !== undefined ? { open: props.open } : {})}
+      {...(props.restoreFocusOnUnmount
+        ? { restoreFocusOnUnmount: props.restoreFocusOnUnmount }
+        : {})}
       {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
       onMouseDown={preventThumbButtonFocus}
       onMouseUp={(event) =>
@@ -562,7 +571,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           {...(props.onDuplicateBrowser ? { onDuplicateBrowser: props.onDuplicateBrowser } : {})}
         />
         {props.onOpenNewTab ? (
-          <NewTabButton ariaLabel={gt("New panel tab")} onClick={props.onOpenNewTab} />
+          <NewTabButton ariaLabel={gt`New panel tab`} onClick={props.onOpenNewTab} />
         ) : null}
         {props.layoutControls}
         {ownsDesktopTitleBar ? (
@@ -575,6 +584,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       <div className="flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
         {props.activeSurfaceId === null ? (
           <NewTabPage
+            open={props.open ?? true}
             onAddBrowser={props.onAddBrowser}
             onAddLinear={props.onAddLinear}
             onAddGitHubPullRequest={props.onAddGitHubPullRequest}

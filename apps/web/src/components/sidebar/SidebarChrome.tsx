@@ -7,13 +7,14 @@ import {
 } from "lucide-react";
 import type { DesktopAwakeState } from "@t3tools/contracts";
 import type { ReactNode, Ref } from "react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useFailedScheduledTaskCount } from "../../hooks/useFailedScheduledTaskCount";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { useDesktopAwakeState } from "../../lib/desktopAwake";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
@@ -82,7 +83,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         <SidebarTrigger
           variant={backdropVariant ? "media-navigation" : "ghost"}
           className="relative top-auto translate-y-0"
-          aria-label={gt("Toggle main sidebar")}
+          aria-label={gt`Toggle main sidebar`}
         />
       </div>
       <div className="relative z-10 flex h-8 min-w-0 flex-1 items-center overflow-hidden py-0.5 md:pl-(--workspace-titlebar-content-left)">
@@ -139,7 +140,7 @@ function HistoryNavigationButton({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const enabled = useCanNavigateHistory(direction);
   const gt = useGT();
-  const label = direction === "back" ? gt("Go back") : gt("Go forward");
+  const label = direction === "back" ? gt`Go back` : gt`Go forward`;
   const shortcutLabel = shortcutLabelForCommand(
     keybindings,
     direction === "back" ? "navigation.back" : "navigation.forward",
@@ -252,11 +253,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const failedScheduledTasks = useFailedScheduledTaskCount();
   const settingsLabel =
     failedScheduledTasks > 0
-      ? gt(
-          "Settings ({count, plural, one {{count} failed scheduled task} other {{count} failed scheduled tasks}})",
+      ? gt`Settings (${plural(
           { count: failedScheduledTasks },
-        )
-      : gt("Settings");
+          {
+            one: part`${{ count: failedScheduledTasks }} failed scheduled task`,
+            other: part`${{ count: failedScheduledTasks }} failed scheduled tasks`,
+          },
+        )})`
+      : gt`Settings`;
+  const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -317,25 +322,29 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
             badgeCount={failedScheduledTasks}
             onClick={handleSettingsClick}
           />
-          {workListLinksEnabled && pullRequestsSupported ? (
+          {workListLinksEnabled &&
+          pullRequestsSupported &&
+          !hiddenEntries.includes("pullRequests") ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
-              label={gt("Pull requests")}
+              label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
             />
           ) : null}
-          {workListLinksEnabled && issuesSupported ? (
+          {workListLinksEnabled && issuesSupported && !hiddenEntries.includes("issues") ? (
             <SidebarUtilityItem
               icon={<IssueGlyph.issue />}
-              label={gt("Issues", { $context: "sidebar link to the list of issues" })}
+              label={gt({ context: "sidebar link to the list of issues" })`Issues`}
               onClick={handleIssuesClick}
             />
           ) : null}
-          <SidebarUtilityItem
-            icon={<ChartNoAxesColumnIcon />}
-            label={gt("Usage")}
-            onClick={handleUsageClick}
-          />
+          {!hiddenEntries.includes("usage") ? (
+            <SidebarUtilityItem
+              icon={<ChartNoAxesColumnIcon />}
+              label={gt`Usage`}
+              onClick={handleUsageClick}
+            />
+          ) : null}
           {awakeState?.supported ? (
             <SidebarUtilityItem
               icon={

@@ -109,7 +109,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
         render={lockedRow}
         label={
           forceNewWorktree
-            ? gt("Each model starts in its own worktree.")
+            ? gt`Each model starts in its own worktree.`
             : (activeWorktreePath ??
               resolveLockedWorkspaceLabel(activeWorktreePath, effectiveEnvMode, m))
         }
@@ -135,7 +135,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
           <ComposerSelectControl
             size="xs"
             className="min-w-0 shrink"
-            aria-label={gt("Workspace")}
+            aria-label={gt`Workspace`}
             data-composer-shortcut="composer.workspace"
             data-composer-context-control
             onMouseDownCapture={stopContextMenuMouseDown}

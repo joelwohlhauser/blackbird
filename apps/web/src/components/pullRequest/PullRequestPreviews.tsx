@@ -39,7 +39,7 @@ export function useOpenPullRequestPreview(threadRef: ScopedThreadRef | null) {
   const reportOpenFailure = (cause: unknown) => {
     toastManager.add({
       type: "error",
-      title: gt("Unable to open preview"),
+      title: gt`Unable to open preview`,
       description: cause instanceof Error ? cause.message : String(cause),
     });
   };
@@ -78,12 +78,12 @@ export function PullRequestPreviewPills({
   const copy = async (url: string) => {
     try {
       if (await writeTextToClipboard(url, namedClipboardTarget("preview URL"))) {
-        toastManager.add({ type: "success", title: gt("Preview URL copied") });
+        toastManager.add({ type: "success", title: gt`Preview URL copied` });
       }
     } catch (cause) {
       toastManager.add({
         type: "error",
-        title: gt("Could not copy preview URL"),
+        title: gt`Could not copy preview URL`,
         description: cause instanceof Error ? cause.message : String(cause),
       });
     }
@@ -97,7 +97,7 @@ export function PullRequestPreviewPills({
             variant="info"
             className="min-w-0 max-w-full"
             render={<button type="button" />}
-            aria-label={gt("Open preview {url}", { url: preview.url })}
+            aria-label={gt`Open preview ${{ url: preview.url }}`}
             onClick={(event) => void open(preview.url, event)}
             onAuxClick={(event) => {
               if (event.button === 1) void open(preview.url, event);

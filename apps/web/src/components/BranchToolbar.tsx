@@ -269,7 +269,7 @@ const RunContextSelector = memo(function RunContextSelector({
       label={
         isPanel
           ? forceNewWorktree
-            ? gt("Each model starts in its own worktree.")
+            ? gt`Each model starts in its own worktree.`
             : (workspacePath ?? workspaceLabel)
           : workspaceLabel
       }
@@ -280,7 +280,7 @@ const RunContextSelector = memo(function RunContextSelector({
   const environmentIcon = (
     <SharedTooltipTrigger
       render={<span className="inline-flex shrink-0" />}
-      label={autoEnvironmentLabel ?? activeEnvironment?.label ?? gt("Run on")}
+      label={autoEnvironmentLabel ?? activeEnvironment?.label ?? gt`Run on`}
     >
       {autoEnvironmentLabel ? (
         <ScaleIcon
@@ -304,7 +304,7 @@ const RunContextSelector = memo(function RunContextSelector({
       {icon}
       <ComposerContextLabel displayMode={displayMode}>
         {autoEnvironmentLabel ??
-          (showEnvironmentIndicator ? (activeEnvironment?.label ?? gt("Run on")) : workspaceLabel)}
+          (showEnvironmentIndicator ? (activeEnvironment?.label ?? gt`Run on`) : workspaceLabel)}
       </ComposerContextLabel>
       {/* Trailing in the panel, so every row label starts on the same edge. */}
       {isPanel && showEnvironmentIndicator ? workspaceIcon : null}
@@ -322,11 +322,11 @@ const RunContextSelector = memo(function RunContextSelector({
         onContextMenu={handleContextMenu}
         aria-label={
           isPanel
-            ? gt("Run context: {context}", {
+            ? gt`Run context: ${{
                 context: [autoEnvironmentLabel ?? activeEnvironment?.label, workspaceLabel]
                   .filter(Boolean)
                   .join(", "),
-              })
+              }}`
             : undefined
         }
         data-composer-context-control
@@ -351,11 +351,11 @@ const RunContextSelector = memo(function RunContextSelector({
         }
         aria-label={
           isPanel
-            ? gt("Run context: {context}", {
+            ? gt`Run context: ${{
                 context: [autoEnvironmentLabel ?? activeEnvironment?.label, workspaceLabel]
                   .filter(Boolean)
                   .join(", "),
-              })
+              }}`
             : undefined
         }
         data-composer-context-control
@@ -405,7 +405,7 @@ const RunContextSelector = memo(function RunContextSelector({
                     <span className="flex min-w-0 items-center gap-1.5">
                       <ScaleIcon className="size-3" aria-hidden="true" />
                       <span className="min-w-0 truncate">
-                        {autoEnvironmentLabel ?? gt("Auto balance")}
+                        {autoEnvironmentLabel ?? gt`Auto balance`}
                       </span>
                     </span>
                   </MenuRadioItem>
@@ -804,7 +804,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   };
   const newBranchNameInput = showNewBranchNameInput ? (
     <Input
-      aria-label={gt("New branch name")}
+      aria-label={gt`New branch name`}
       autoCapitalize="none"
       autoComplete="off"
       autoCorrect="off"
@@ -812,7 +812,7 @@ export const BranchToolbar = memo(function BranchToolbar({
       size="sm"
       disabled={envModeLocked}
       value={newBranchName}
-      placeholder={gt("New branch name")}
+      placeholder={gt`New branch name`}
       className="h-7 w-0 min-w-0 flex-1 rounded-md border-transparent bg-transparent px-1 text-xs text-foreground/75 shadow-none before:hidden hover:bg-foreground/3 has-focus-visible:border-border/40 has-focus-visible:bg-foreground/3 has-focus-visible:ring-0"
       onChange={(event) => onNewBranchNameChange(event.target.value)}
       onBlur={() => onNewBranchNameChange(newBranchName.trim())}
@@ -856,9 +856,7 @@ export const BranchToolbar = memo(function BranchToolbar({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: resolveMessage(
-            msg("Couldn't check branches for {issue}", { issue: issue.displayKey }),
-          ),
+          title: resolveMessage(msg`Couldn't check branches for ${{ issue: issue.displayKey }}`),
         }),
       );
       return;
@@ -914,7 +912,7 @@ export const BranchToolbar = memo(function BranchToolbar({
     !forceNewWorktree &&
     linearConnection.connected ? (
       <LinearIssuePicker
-        label={selectedLinearIssueId ?? gt("Issue", { $context: "Linear issue" })}
+        label={selectedLinearIssueId ?? gt({ context: "Linear issue" })`Issue`}
         disabled={resolvingLinearIssue}
         environmentId={environmentId}
         projectId={projectId}
@@ -1108,9 +1106,7 @@ export const BranchToolbar = memo(function BranchToolbar({
             {plainProjectBaseBranch === ""
               ? m(msg("Each repository starts from its own default branch"))
               : m(
-                  msg("Repositories start from {branch} where they have it", {
-                    branch: plainProjectBaseBranch,
-                  }),
+                  msg`Repositories start from ${{ branch: plainProjectBaseBranch }} where they have it`,
                 )}
           </span>
         ) : null
