@@ -4,7 +4,7 @@ import {
   SWARM_BRIEF_MAX_CHARS,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { FileTextIcon, PencilIcon } from "lucide-react";
+import { PencilIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../ui/button";
@@ -54,12 +54,9 @@ export function SwarmBriefPanel({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
-      <div className="flex items-start justify-between gap-3 border-b border-border/50 pb-2">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-            <FileTextIcon className="size-4 text-muted-foreground" />
-            <span>{gt`Brief`}</span>
-          </div>
+          <h3 className="text-sm font-medium text-foreground">{gt`Brief`}</h3>
           <p className="text-xs text-muted-foreground">
             {gt`High-level goal and direction shared with every swarm agent. Keep it concise and avoid routine status updates or stats.`}
           </p>

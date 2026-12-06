@@ -10,6 +10,7 @@ import { releaseComposerDraftUploads } from "./lib/composerDraftUploads";
 import { usePreviewMiniPlayerStore } from "./previewMiniPlayerStore";
 import { clearThreadPreviewState } from "./previewStateStore";
 import { useRightPanelStore } from "./rightPanelStore";
+import { useSwarmTabStore } from "./swarmTabStore";
 import { useTerminalUiStateStore } from "./terminalUiStateStore";
 import { useUiStateStore } from "./uiStateStore";
 
@@ -20,6 +21,7 @@ export function forgetThread(threadRef: ScopedThreadRef): void {
   clearThreadPreviewState(threadRef);
   usePreviewMiniPlayerStore.getState().removeThread(threadRef);
   useRightPanelStore.getState().removeThread(threadRef);
+  useSwarmTabStore.getState().removeThread(threadRef);
   useDiffPanelStore.getState().removeThread(threadRef);
   useClosedViewStore.getState().removeThread(threadRef);
   useBrowserHistoryStore.getState().removeThread(threadRef);
@@ -40,6 +42,7 @@ export function persistedThreadIds(environmentId: EnvironmentId): ReadonlyArray<
     ...Object.keys(terminal.suppressedTerminalIdsByThreadKey),
     ...Object.keys(rightPanel.byThreadKey),
     ...Object.keys(rightPanel.threadPanelVisibilityByThreadKey),
+    ...Object.keys(useSwarmTabStore.getState().byKey),
     ...Object.keys(diffPanel.byThreadKey),
     ...Object.keys(diffPanel.branchBaseRefByThreadKey),
     ...useClosedViewStore.getState().entries.map((entry) => scopedThreadKey(entry.threadRef)),

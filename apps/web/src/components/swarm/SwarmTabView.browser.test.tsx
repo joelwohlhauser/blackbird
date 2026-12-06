@@ -11,10 +11,18 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { useSwarmTabStore } from "~/swarmTabStore";
 import { fakeTimers, render } from "../../../test/render";
 import { SwarmTabViewContent } from "./SwarmTabView";
 
 const TEST_NOW = new Date("2026-11-29T18:05:00.000Z");
+
+function cleanSwarmTabStore(): Disposable {
+  useSwarmTabStore.getState().resetSwarmTabStore();
+  return {
+    [Symbol.dispose]: () => useSwarmTabStore.getState().resetSwarmTabStore(),
+  };
+}
 
 function makeFixtureSnapshot(): SwarmSnapshot {
   const swarmId = SwarmId.make("swarm-test-1");
@@ -75,7 +83,7 @@ function makeFixtureSnapshot(): SwarmSnapshot {
       {
         id: "task-1",
         swarmId,
-        key: "SWM-1",
+        key: "TASK-1",
         title: "Write regression coverage",
         description: "Add browser coverage for swarm views",
         status: "in_progress",
@@ -84,8 +92,8 @@ function makeFixtureSnapshot(): SwarmSnapshot {
         assigneeThreadId: childThreadId,
         leaseExpiresAt: t2,
         claimEpoch: 1,
-        branchName: "swarm/swm-1",
-        worktreePath: "/tmp/worktrees/swm-1",
+        branchName: "swarm/task-1",
+        worktreePath: "/tmp/worktrees/task-1",
         createdAt: t1,
         updatedAt: t2,
       },
@@ -175,6 +183,7 @@ function makeFixtureSnapshot(): SwarmSnapshot {
 }
 
 it("renders rail sections in strict order, charts Quota & Compute, and wires board/channel/chat actions", async () => {
+  using _tabStore = cleanSwarmTabStore();
   using _timers = fakeTimers();
   vi.setSystemTime(TEST_NOW);
   const snapshot = makeFixtureSnapshot();
@@ -190,28 +199,30 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const onRefreshDashboard = vi.fn(async () => {});
 
   await using screen = await render(
-    <SwarmTabViewContent
-      snapshot={snapshot}
-      onControl={onControl}
-      onUpdateLimits={onUpdateLimits}
-      onUpdateBrief={onUpdateBrief}
-      onCreateChannel={onCreateChannel}
-      onPostMessage={onPostMessage}
-      onCreateTask={onCreateTask}
-      onUpdateTask={onUpdateTask}
-      onAddComment={onAddComment}
-      onOpenChat={onOpenChat}
-      onRefreshDashboard={onRefreshDashboard}
-      modelBuckets={[
-        {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.4-mini",
-          tier: "primary",
-          note: "Fast loop",
-        },
-      ]}
-      modelPolicyNote="Prefer Primary models for workers."
-    />,
+    <div style={{ width: 960, height: 640 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={onControl}
+        onUpdateLimits={onUpdateLimits}
+        onUpdateBrief={onUpdateBrief}
+        onCreateChannel={onCreateChannel}
+        onPostMessage={onPostMessage}
+        onCreateTask={onCreateTask}
+        onUpdateTask={onUpdateTask}
+        onAddComment={onAddComment}
+        onOpenChat={onOpenChat}
+        onRefreshDashboard={onRefreshDashboard}
+        modelBuckets={[
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4-mini",
+            tier: "primary",
+            note: "Fast loop",
+          },
+        ]}
+        modelPolicyNote="Prefer Primary models for workers."
+      />
+    </div>,
   );
 
   // Redundant top title heading was removed; footer shows status + controls in the rail.
@@ -223,17 +234,17 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS (no CHATS section),
+  // Strict rail section order: BOARD -> RESOURCES -> CHANNELS,
   // with Dashboard, Brief, Tasks, and Agents (showing total spawned agents count).
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
   );
-  expect(railSections).toEqual(["RESOURCES", "BOARD", "CHANNELS"]);
+  expect(railSections).toEqual(["BOARD", "RESOURCES", "CHANNELS"]);
   const boardButtons = Array.from(
     screen.container.querySelectorAll('[data-swarm-rail-section="BOARD"] button'),
     (el) => el.textContent?.trim(),
-  );
+  ).filter((label) => Boolean(label));
   expect(boardButtons[0]).toBe("Dashboard");
   expect(boardButtons[1]).toBe("Brief");
   expect(boardButtons[2]?.startsWith("Tasks")).toBe(true);
@@ -243,8 +254,14 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const channelsSection = screen.container.querySelector('[data-swarm-rail-section="CHANNELS"]');
   expect(channelsSection?.textContent).not.toContain("Primary swarm coordination channel");
 
+  // Default subpage is Dashboard (empty state + Generate action).
+  await expect.element(page.getByText("No dashboard generated yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Generate dashboard" }).click();
+  expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
+
   // Tasks default to "In progress", put "All" on the far right, show counts on every tab,
-  // hide details until a task is clicked, and omit the agent name from task list rows.
+  // render priority icons, hide details until selected, and support ArrowDown/Escape navigation.
+  await page.getByRole("button", { name: /^Tasks/ }).click();
   const taskTabButtons = Array.from(
     screen.container.querySelectorAll("[data-swarm-task-tabs] button"),
     (el) => el.textContent?.trim(),
@@ -258,6 +275,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     "Cancelled0",
     "All1",
   ]);
+  expect(screen.container.querySelector('[data-swarm-task-priority="high"]')).not.toBeNull();
   expect(screen.container.querySelector("[data-swarm-task-details]")).toBeNull();
   expect(screen.container.querySelector("main")?.textContent?.includes("Implement tests")).toBe(
     false,
@@ -267,14 +285,12 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await page.getByRole("button", { name: /Write regression coverage/ }).click();
   expect(screen.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
   await expect.element(page.getByRole("button", { name: "Implement tests" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.container.querySelector("[data-swarm-task-details]")).toBeNull();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(screen.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
   await page.getByRole("button", { name: "Close task details" }).click();
   expect(screen.container.querySelector("[data-swarm-task-details]")).toBeNull();
-
-  // Dashboard empty state + Generate action
-  await page.getByRole("button", { name: "Dashboard" }).click();
-  await expect.element(page.getByText("No dashboard generated yet.")).toBeVisible();
-  await page.getByRole("button", { name: "Generate dashboard" }).click();
-  expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
 
   // Brief tab: view seeded brief, edit, and save
   await page.getByRole("button", { name: "Brief" }).click();
@@ -364,6 +380,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
 });
 
 it("wraps long unbroken text without horizontal overflow across swarm tab panels", async () => {
+  using _tabStore = cleanSwarmTabStore();
   const base = makeFixtureSnapshot();
   const titleToken = `LongTaskTitle_${"a".repeat(90)}`;
   const descriptionToken = `https://example.invalid/api/auth/google?mode=connect&connect_token=${"tok".repeat(24)}&code_challenge=${"chal".repeat(22)}&desktop_state=${"state".repeat(20)}`;
@@ -449,6 +466,7 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
   if (!main) throw new Error("Expected SwarmTabView <main> container");
 
   // 1. Tasks panel (select task to inspect list, detail description, assignee button, comment)
+  await page.getByRole("button", { name: /^Tasks/ }).click();
   await page.getByRole("button", { name: new RegExp(titleToken.slice(0, 24)) }).click();
   await expect.element(page.getByText(/connect_token=toktok/)).toBeVisible();
   const descriptionEl = page.getByText(/connect_token=toktok/).element() as HTMLElement;
@@ -502,7 +520,7 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
   // 4. Agents panel
   await page.getByRole("button", { name: /^Agents/ }).click();
   await expect.element(page.getByRole("heading", { name: "Agents" })).toBeVisible();
-  const chatButton = Array.from(main.querySelectorAll("button")).find((btn) =>
+  const chatButton = Array.from(main.querySelectorAll("[data-swarm-agent-row]")).find((btn) =>
     btn.textContent?.includes(assigneeTitle),
   ) as HTMLElement | undefined;
   if (!chatButton) throw new Error("Expected chat button");
@@ -513,6 +531,7 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
 });
 
 it("renders Reset context control, active resource locks bar, and blockedBy dependency badges", async () => {
+  using _tabStore = cleanSwarmTabStore();
   const base = makeFixtureSnapshot();
   const t1 = base.tasks[0]!;
   const snapshot: SwarmSnapshot = {
@@ -522,13 +541,13 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
       {
         id: "task-2",
         swarmId: base.swarm.id,
-        key: "SWM-2",
+        key: "TASK-2",
         title: "Verify downstream integration",
-        description: "Runs after SWM-1 and SWM-3",
+        description: "Runs after TASK-1 and TASK-3",
         status: "open",
         priority: "high",
         labels: [],
-        blockedBy: ["SWM-1", "SWM-3"],
+        blockedBy: ["TASK-1", "TASK-3"],
         assigneeThreadId: null,
         leaseExpiresAt: null,
         claimEpoch: 0,
@@ -562,25 +581,28 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
   const onControl = vi.fn(async () => {});
 
   await using screen = await render(
-    <SwarmTabViewContent
-      snapshot={snapshot}
-      onControl={onControl}
-      onUpdateLimits={() => {}}
-      onUpdateBrief={async () => {}}
-      onCreateChannel={async () => {}}
-      onPostMessage={async () => {}}
-      onCreateTask={async () => {}}
-      onUpdateTask={async () => {}}
-      onAddComment={async () => {}}
-      onOpenChat={() => {}}
-    />,
+    <div style={{ width: 960, height: 640 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={onControl}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>,
   );
 
+  await page.getByRole("button", { name: /^Tasks/ }).click();
   await expect.element(page.getByText("docker-db")).toBeVisible();
   await expect.element(page.getByText("+1 waiting")).toBeVisible();
   await page.getByRole("button", { name: /^Open/ }).click();
-  await expect.element(page.getByText("after SWM-1").first()).toBeVisible();
-  await expect.element(page.getByText("after SWM-3").first()).toBeVisible();
+  await expect.element(page.getByText("after TASK-1").first()).toBeVisible();
+  await expect.element(page.getByText("after TASK-3").first()).toBeVisible();
 
   await page.getByRole("button", { name: "Reset context" }).click();
   expect(onControl).toHaveBeenCalledWith("reset_session");
@@ -590,7 +612,10 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
 });
 
-it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin", async () => {
+it("renders sandboxed dashboard iframe with CSP, relative time, duration, and theme tokens", async () => {
+  using _tabStore = cleanSwarmTabStore();
+  using _timers = fakeTimers();
+  vi.setSystemTime(new Date("2026-11-29T18:09:00.000Z"));
   const base = makeFixtureSnapshot();
   const snapshot: SwarmSnapshot = {
     ...base,
@@ -598,6 +623,7 @@ it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin",
       ...base.swarm,
       dashboardHtml: "<!doctype html><html><head></head><body><h1>Swarm Metrics</h1></body></html>",
       dashboardUpdatedAt: base.swarm.updatedAt,
+      dashboardLastDurationMs: 14_000,
       dashboardUpdateCount: 2,
     },
     dashboardUpdating: false,
@@ -605,30 +631,36 @@ it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin",
   const onRefreshDashboard = vi.fn(async () => {});
 
   await using screen = await render(
-    <SwarmTabViewContent
-      snapshot={snapshot}
-      onControl={async () => {}}
-      onUpdateLimits={() => {}}
-      onUpdateBrief={async () => {}}
-      onCreateChannel={async () => {}}
-      onPostMessage={async () => {}}
-      onCreateTask={async () => {}}
-      onUpdateTask={async () => {}}
-      onAddComment={async () => {}}
-      onOpenChat={() => {}}
-      onRefreshDashboard={onRefreshDashboard}
-    />,
+    <div style={{ width: 960, height: 640 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+        onRefreshDashboard={onRefreshDashboard}
+      />
+    </div>,
   );
 
-  await page.getByRole("button", { name: "Dashboard" }).click();
-  await expect.element(page.getByText(/^Updated /)).toBeVisible();
+  // Dashboard is the default subpage and displays relative time + generation duration without a boxed border.
+  await expect.element(page.getByText("Updated 4m ago")).toBeVisible();
+  await expect.element(page.getByText("took 14s")).toBeVisible();
   const iframe = screen.container.querySelector(
     'iframe[title="Swarm dashboard"]',
   ) as HTMLIFrameElement | null;
   expect(iframe).not.toBeNull();
+  expect(iframe?.parentElement?.className ?? "").not.toContain("rounded-lg");
   expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
   expect(iframe?.getAttribute("srcdoc")).toContain("Content-Security-Policy");
+  expect(iframe?.getAttribute("srcdoc")).toContain("data-blackbird-theme");
+  expect(iframe?.getAttribute("srcdoc")).toContain("--bb-bg:");
   expect(iframe?.getAttribute("srcdoc")).toContain("<h1>Swarm Metrics</h1>");
 
   await page.getByRole("button", { name: "Refresh" }).click();
@@ -636,6 +668,7 @@ it("renders sandboxed dashboard iframe with CSP meta without allow-same-origin",
 });
 
 it("sorts Agents newest-first, renders restrained markdown, and opens channels scrolled to bottom", async () => {
+  using _tabStore = cleanSwarmTabStore();
   const base = makeFixtureSnapshot();
   const olderCreatedAt = IsoDateTime.make("2026-11-29T18:00:00.000Z");
   const newerCreatedAt = IsoDateTime.make("2026-11-29T18:10:00.000Z");
@@ -723,7 +756,7 @@ it("sorts Agents newest-first, renders restrained markdown, and opens channels s
   // Agents page orders newest agent first (by createdAt, then workerKey).
   await page.getByRole("button", { name: /^Agents/ }).click();
   const agentTitles = Array.from(
-    screen.container.querySelectorAll("main button"),
+    screen.container.querySelectorAll("[data-swarm-agent-row]"),
     (el) => el.textContent ?? "",
   );
   expect(agentTitles[0]).toContain("Newest Agent");
@@ -760,6 +793,7 @@ it("sorts Agents newest-first, renders restrained markdown, and opens channels s
 });
 
 it("shows Shared swarm CPU % alongside Host CPU % with effective cap when a Linux cgroup slice is active", async () => {
+  using _tabStore = cleanSwarmTabStore();
   const base = makeFixtureSnapshot();
   const snapshot: SwarmSnapshot = {
     ...base,
@@ -806,6 +840,7 @@ it("shows Shared swarm CPU % alongside Host CPU % with effective cap when a Linu
   );
 
   await page.getByRole("button", { name: "Compute" }).click();
+  expect(screen.container.textContent).not.toContain("app-t3code-swarm-test.slice");
   await expect.element(page.getByText("Swarm 49.8% / 50% · Host 92.4% (12 cores)")).toBeVisible();
   await expect.element(page.getByText("Max swarm CPU (%)")).toBeVisible();
   await expect.element(page.getByText("Shared swarm CPU %")).toBeVisible();
@@ -834,4 +869,311 @@ it("shows Shared swarm CPU % alongside Host CPU % with effective cap when a Linu
     </div>,
   );
   await expect.element(page.getByText("Swarm n/a / 50% · Host 92.4% (12 cores)")).toBeVisible();
+});
+
+it("persists Swarm tab state across remounts, filters Agents by status, supports custom chart ranges, and collapses sidebar on narrow widths", async () => {
+  using _tabStore = cleanSwarmTabStore();
+  const base = makeFixtureSnapshot();
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    chats: [
+      ...base.chats,
+      {
+        threadId: ThreadId.make("child-completed"),
+        workerKey: "W-2",
+        title: "Finished Worker",
+        status: "completed",
+        modelLabel: "GPT-5",
+        providerInstanceId: "codex",
+        branch: "swarm/done",
+        worktreePath: null,
+        isOrchestrator: false,
+        updatedAt: base.swarm.updatedAt,
+      },
+      {
+        threadId: ThreadId.make("child-failed"),
+        workerKey: "W-3",
+        title: "Crashed Worker",
+        status: "failed",
+        modelLabel: "GPT-5",
+        providerInstanceId: "codex",
+        branch: null,
+        worktreePath: null,
+        isOrchestrator: false,
+        updatedAt: base.swarm.updatedAt,
+      },
+    ],
+  };
+
+  {
+    await using firstMount = await render(
+      <div style={{ width: 960, height: 640 }}>
+        <SwarmTabViewContent
+          snapshot={snapshot}
+          onControl={async () => {}}
+          onUpdateLimits={() => {}}
+          onUpdateBrief={async () => {}}
+          onCreateChannel={async () => {}}
+          onPostMessage={async () => {}}
+          onCreateTask={async () => {}}
+          onUpdateTask={async () => {}}
+          onAddComment={async () => {}}
+          onOpenChat={() => {}}
+        />
+      </div>,
+    );
+    await page.getByRole("button", { name: /^Tasks/ }).click();
+    await page.getByRole("button", { name: /^All/ }).click();
+    await page.getByRole("button", { name: /Write regression coverage/ }).click();
+    expect(firstMount.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
+  }
+
+  // Remounting restores Tasks subpage, All filter, and selected task details.
+  {
+    await using secondMount = await render(
+      <div style={{ width: 960, height: 640 }}>
+        <SwarmTabViewContent
+          snapshot={snapshot}
+          onControl={async () => {}}
+          onUpdateLimits={() => {}}
+          onUpdateBrief={async () => {}}
+          onCreateChannel={async () => {}}
+          onPostMessage={async () => {}}
+          onCreateTask={async () => {}}
+          onUpdateTask={async () => {}}
+          onAddComment={async () => {}}
+          onOpenChat={() => {}}
+        />
+      </div>,
+    );
+    expect(secondMount.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
+
+    // Agents default to Running tab, hiding Completed & Failed until selected.
+    await page.getByRole("button", { name: /^Agents/ }).click();
+    await expect.element(page.getByText("Implement tests")).toBeVisible();
+    await expect.element(page.getByText("Finished Worker")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: /^Completed/ }).click();
+    await expect.element(page.getByText("Finished Worker")).toBeVisible();
+    await expect.element(page.getByText("Implement tests")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: /^Failed/ }).click();
+    await expect.element(page.getByText("Crashed Worker")).toBeVisible();
+
+    // Compute chart supports custom time ranges with From/To controls.
+    await page.getByRole("button", { name: "Compute" }).click();
+    await page.getByRole("button", { name: "Custom" }).click();
+    await expect.element(page.getByLabelText("From")).toBeVisible();
+    await expect.element(page.getByLabelText("To")).toBeVisible();
+  }
+
+  // Narrow width collapses inline sidebar into an overlay drawer.
+  await using narrowMount = await render(
+    <div style={{ width: 520, height: 560 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>,
+  );
+  expect(narrowMount.container.querySelector("aside")).toBeNull();
+  await page.getByRole("button", { name: "Open swarm menu" }).click();
+  expect(narrowMount.container.querySelector("[data-swarm-rail-drawer]")).not.toBeNull();
+  await page.getByRole("button", { name: "Brief" }).click();
+  expect(narrowMount.container.querySelector("[data-swarm-rail-drawer]")).toBeNull();
+  await expect.element(page.getByText("Ship release telemetry & fix flaky tests.")).toBeVisible();
+});
+
+it("scopes task shortcuts to panel focus, keeps drawer Escape isolated, keeps exiting details mounted, and plots single-point & wide-SVG chart hovers accurately", async () => {
+  using _tabStore = cleanSwarmTabStore();
+  const base = makeFixtureSnapshot();
+  const baseMs = Date.parse("2026-11-29T18:00:00.000Z");
+  const fiveSamples = [0, 1, 2, 3, 4].map((idx) => ({
+    sampledAt: IsoDateTime.make(new Date(baseMs + idx * 10 * 60_000 + 45_000).toISOString()),
+    cpuPercent: 10 + idx * 15,
+    memoryPercent: 30 + idx * 5,
+    providerWeeklyPercent: { codex: 20 + idx * 5, claude: 18 },
+  }));
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    samples: fiveSamples,
+  };
+
+  // 1. Focus outside the Tasks panel must NOT trigger task selection on ArrowDown;
+  //    closing an open task keeps the outgoing card mounted during exit transition.
+  {
+    await using wideMount = await render(
+      <div style={{ width: 1280, height: 640 }}>
+        <button type="button" data-outside-chat-control>
+          Adjacent chat control
+        </button>
+        <SwarmTabViewContent
+          snapshot={snapshot}
+          onControl={async () => {}}
+          onUpdateLimits={() => {}}
+          onUpdateBrief={async () => {}}
+          onCreateChannel={async () => {}}
+          onPostMessage={async () => {}}
+          onCreateTask={async () => {}}
+          onUpdateTask={async () => {}}
+          onAddComment={async () => {}}
+          onOpenChat={() => {}}
+        />
+      </div>,
+    );
+
+    await page.getByRole("button", { name: /^Tasks/ }).click();
+    (wideMount.container.querySelector("[data-outside-chat-control]") as HTMLElement).focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(wideMount.container.querySelector("[data-swarm-task-details]")).toBeNull();
+
+    // Selecting inside Tasks and closing keeps outgoing card mounted with exiting attribute.
+    await page.getByRole("button", { name: /Write regression coverage/ }).click();
+    expect(wideMount.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(wideMount.container.querySelector("[data-swarm-task-details]")).toBeNull();
+    expect(wideMount.container.querySelector("[data-swarm-task-details-exiting]")).not.toBeNull();
+
+    // Changing the task filter while a task is open also routes through exit animation.
+    await page.getByRole("button", { name: /Write regression coverage/ }).click();
+    expect(wideMount.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
+    await page.getByRole("button", { name: /^All/ }).click();
+    expect(wideMount.container.querySelector("[data-swarm-task-details]")).toBeNull();
+    expect(wideMount.container.querySelector("[data-swarm-task-details-exiting]")).not.toBeNull();
+
+    // 2. Wide 1280px Compute chart hover over the first sample hits sample #0 (10.0%), not #1 (25.0%),
+    //    and custom range ending at the latest sample's minute (omitting :45) still includes it + paints a single point.
+    await page.getByRole("button", { name: "Compute" }).click();
+    const svg = wideMount.container.querySelector(
+      'svg[aria-label="Compute Utilization History"]',
+    ) as SVGSVGElement | null;
+    if (!svg) throw new Error("Expected Compute Utilization History SVG");
+    const ctm = svg.getScreenCTM();
+    if (!ctm) throw new Error("Expected SVG screen CTM");
+    const firstPoint = svg.createSVGPoint();
+    firstPoint.x = 36;
+    firstPoint.y = 88;
+    const screenPt = firstPoint.matrixTransform(ctm);
+    svg.dispatchEvent(
+      new MouseEvent("mousemove", {
+        bubbles: true,
+        clientX: screenPt.x,
+        clientY: screenPt.y,
+      }),
+    );
+    await expect.element(page.getByText("10.0%")).toBeVisible();
+
+    await page.getByRole("button", { name: "Custom" }).click();
+    // Narrow From to the exact last sample's minute (omitting seconds) so only the final :45 sample qualifies.
+    const toInput = page.getByLabelText("To").element() as HTMLInputElement;
+    const lastMinuteValue = toInput.value;
+    await page.getByLabelText("From").fill(lastMinuteValue);
+    await expect
+      .element(page.getByText("No telemetry samples in the selected time range."))
+      .not.toBeInTheDocument();
+    expect(wideMount.container.querySelectorAll("[data-swarm-chart-point]").length).toBeGreaterThan(
+      0,
+    );
+  }
+
+  // 3. Narrow layout: compact overlay focus/inert, drawer Escape/resize, and navigation focus.
+  {
+    useSwarmTabStore.getState().patchSwarmUiState(snapshot.swarm.id, {
+      section: { kind: "tasks" },
+      selectedTaskId: snapshot.tasks[0]!.id,
+    });
+    const renderAtWidth = (width: number) => (
+      <div style={{ width, height: 560 }}>
+        <SwarmTabViewContent
+          snapshot={snapshot}
+          onControl={async () => {}}
+          onUpdateLimits={() => {}}
+          onUpdateBrief={async () => {}}
+          onCreateChannel={async () => {}}
+          onPostMessage={async () => {}}
+          onCreateTask={async () => {}}
+          onUpdateTask={async () => {}}
+          onAddComment={async () => {}}
+          onOpenChat={() => {}}
+        />
+      </div>
+    );
+    await using narrowMount = await render(renderAtWidth(520));
+    const compactDetails = narrowMount.container.querySelector("[data-swarm-task-details]");
+    expect(compactDetails).not.toBeNull();
+    const coveredTaskRow = narrowMount.container.querySelector<HTMLElement>(
+      `[data-swarm-task-id="${snapshot.tasks[0]!.id}"]`,
+    );
+    expect(coveredTaskRow?.closest("[inert]")).not.toBeNull();
+    expect(compactDetails?.parentElement?.contains(document.activeElement)).toBe(true);
+
+    // Live snapshot updates replacing task object references must NOT steal focus from the comment input.
+    const commentInput = page
+      .getByPlaceholder("Comment on task (wakes assignee)…")
+      .element() as HTMLInputElement;
+    commentInput.focus();
+    expect(document.activeElement).toBe(commentInput);
+    const refreshedSnapshot: SwarmSnapshot = {
+      ...snapshot,
+      tasks: snapshot.tasks.map((task) => ({ ...task })),
+    };
+    await narrowMount.rerender(
+      <div style={{ width: 520, height: 560 }}>
+        <SwarmTabViewContent
+          snapshot={refreshedSnapshot}
+          onControl={async () => {}}
+          onUpdateLimits={() => {}}
+          onUpdateBrief={async () => {}}
+          onCreateChannel={async () => {}}
+          onPostMessage={async () => {}}
+          onCreateTask={async () => {}}
+          onUpdateTask={async () => {}}
+          onAddComment={async () => {}}
+          onOpenChat={() => {}}
+        />
+      </div>,
+    );
+    expect(document.activeElement).toBe(commentInput);
+
+    // Escape inside the open drawer closes ONLY the drawer without clearing the selected task.
+    await page.getByRole("button", { name: "Open swarm menu" }).click();
+    expect(narrowMount.container.querySelector("[data-swarm-rail-drawer]")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(narrowMount.container.querySelector("[data-swarm-rail-drawer]")).toBeNull();
+    expect(narrowMount.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
+
+    // Closing compact task details via Back restores focus to the task row.
+    await page.getByRole("button", { name: "Back" }).click();
+    expect(narrowMount.container.querySelector("[data-swarm-task-details]")).toBeNull();
+    await expect.poll(() => document.activeElement).toBe(coveredTaskRow);
+
+    // Opening drawer, widening, then re-narrowing keeps the drawer closed.
+    await page.getByRole("button", { name: "Open swarm menu" }).click();
+    expect(narrowMount.container.querySelector("[data-swarm-rail-drawer]")).not.toBeNull();
+    await narrowMount.rerender(renderAtWidth(960));
+    await expect
+      .poll(() => narrowMount.container.querySelector("[data-swarm-rail-drawer]"))
+      .toBeNull();
+    await narrowMount.rerender(renderAtWidth(520));
+    expect(narrowMount.container.querySelector("[data-swarm-rail-drawer]")).toBeNull();
+
+    // Navigating from the narrow drawer moves focus into the destination panel, not document.body.
+    await page.getByRole("button", { name: "Open swarm menu" }).click();
+    await page.getByRole("button", { name: "Brief" }).click();
+    await page.getByRole("button", { name: "Open swarm menu" }).click();
+    await page.getByRole("button", { name: /^Tasks/ }).click();
+    await expect
+      .poll(() =>
+        narrowMount.container
+          .querySelector("[data-swarm-tasks-panel]")
+          ?.contains(document.activeElement),
+      )
+      .toBe(true);
+  }
 });

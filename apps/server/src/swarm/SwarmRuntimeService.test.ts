@@ -63,6 +63,10 @@ function makeRuntimeHarness(options?: {
   readonly cpuUtilization?: number;
   readonly weeklyUsedPercent?: number;
   readonly linuxCgroupActive?: boolean;
+  readonly onBeforeLaunch?: (input: {
+    readonly title: string;
+    readonly tags?: ReadonlyArray<string> | undefined;
+  }) => Effect.Effect<void>;
 }) {
   const rootThreadId = ThreadId.make("thread-orchestrator-1");
   const projectId = ProjectId.make("project-swarm-1");
@@ -252,6 +256,9 @@ function makeRuntimeHarness(options?: {
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) =>
           Effect.gen(function* () {
+            if (options?.onBeforeLaunch) {
+              yield* options.onBeforeLaunch({ title: input.title, tags: input.tags });
+            }
             yield* Ref.update(launchedInitialMessagesRef, (arr) => [
               ...arr,
               input.initialMessage?.text ?? "",
@@ -616,7 +623,7 @@ it.effect(
       const afterGeneralPost = yield* Ref.get(h.sendsRef);
       assert.equal(afterGeneralPost.length, 3);
 
-      // Spawn a swarm chat assigned to SWM-1 with a worktree.
+      // Spawn a swarm chat assigned to TASK-1 with a worktree.
       const spawned = yield* runtime.spawnSwarmChat({
         swarmId,
         title: "Backend fixer",
@@ -625,7 +632,7 @@ it.effect(
         useWorktree: true,
       });
       assert.equal(spawned.threadId, h.childThreadId);
-      assert.equal(spawned.taskKey, "SWM-1");
+      assert.equal(spawned.taskKey, "TASK-1");
       assert.include(yield* Ref.get(h.registeredSwarmThreadsRef), h.childThreadId);
 
       // Human comment on claimed task wakes the assigned child chat!
@@ -1897,14 +1904,23 @@ it.effect(
             if (updatedOpt._tag === "Some" && updatedOpt.value !== null) {
               assert.include(updatedOpt.value.swarm.dashboardHtml ?? "", "<h1>Live Progress</h1>");
               assert.equal(updatedOpt.value.swarm.dashboardUpdateCount, 1);
+              assert.isNumber(updatedOpt.value.swarm.dashboardLastDurationMs);
+              assert.isAtLeast(updatedOpt.value.swarm.dashboardLastDurationMs ?? -1, 0);
             }
 
-            // Second forced refresh reuses the hidden thread via freshContext: true instead of spawning another.
-            yield* runtime.refreshDashboard(swarmId, { force: true });
-            const sends = yield* Ref.get(h.sendsRef);
-            assert.isTrue(
-              sends.some((s) => s.threadId === dashThread!.threadId && s.freshContext === true),
+            // Concurrent forced + auto refresh claims atomically so only one dashboard turn is triggered.
+            yield* Effect.all(
+              [
+                runtime.refreshDashboard(swarmId, { force: true }),
+                runtime.refreshDashboard(swarmId, { force: true }),
+              ],
+              { concurrency: "unbounded" },
             );
+            const sends = yield* Ref.get(h.sendsRef);
+            const dashSends = sends.filter(
+              (s) => s.threadId === dashThread!.threadId && s.freshContext === true,
+            );
+            assert.equal(dashSends.length, 1);
             const launchedAfterReuse = yield* Ref.get(h.launchedInputsRef);
             assert.equal(
               launchedAfterReuse.filter((l) => l.tags.includes(SWARM_DASHBOARD_TAG)).length,
@@ -1913,6 +1929,75 @@ it.effect(
           }),
         );
       }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "serializes Stop with in-flight dashboard reporter launch so the reporter is interrupted before Stop returns",
+  () =>
+    Effect.gen(function* () {
+      const launchEntered = yield* Deferred.make<void>();
+      const releaseLaunch = yield* Deferred.make<void>();
+      const h = makeRuntimeHarness({
+        onBeforeLaunch: (input) =>
+          input.tags?.includes(SWARM_DASHBOARD_TAG)
+            ? Deferred.succeed(launchEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseLaunch)),
+              )
+            : Effect.void,
+      });
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SwarmRuntimeService;
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+          // Advance TestClock above 0 so dashboardLastTriggerMsRef records a real timestamp and debounce is active.
+          yield* TestClock.adjust(Duration.minutes(10));
+
+          const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+          const created = yield* runtime.createSwarm({
+            rootThreadId: h.rootThreadId,
+            projectId: h.projectId,
+            title: "Stop Race Swarm",
+            limits,
+            heartbeatIntervalSec: 180,
+          });
+          const swarmId = created.swarm.id;
+
+          const refreshFiber = yield* Effect.forkChild(
+            runtime.refreshDashboard(swarmId, { force: true }),
+          );
+          yield* Deferred.await(launchEntered);
+
+          const stopFiber = yield* Effect.forkChild(runtime.control({ swarmId, action: "stop" }));
+          yield* Effect.yieldNow;
+          // Stop waits on the per-swarm dashboard dispatch lock until launch finishes.
+          assert.isUndefined(stopFiber.pollUnsafe());
+
+          yield* Deferred.succeed(releaseLaunch, undefined);
+          yield* Fiber.join(refreshFiber);
+          const stoppedSnapshot = yield* Fiber.join(stopFiber);
+          assert.equal(stoppedSnapshot.swarm.status, "stopped");
+          assert.equal(stoppedSnapshot.dashboardUpdating, false);
+
+          const launched = yield* Ref.get(h.launchedInputsRef);
+          const dashThread = launched.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG));
+          assert.isDefined(dashThread);
+          const interrupted = yield* Ref.get(h.interruptedThreadIdsRef);
+          assert.include(interrupted, dashThread!.threadId);
+
+          // An automatic refresh during the post-Stop debounce window must not queue a pending retry
+          // that fires later once the swarm resumes and the lease-renewal loop ticks past debounce.
+          yield* runtime.refreshDashboard(swarmId, { force: false });
+          yield* runtime.control({ swarmId, action: "resume", skipSelfWake: true });
+          yield* TestClock.adjust(Duration.minutes(6));
+          yield* Effect.yieldNow;
+          const dashSendsAfterResume = (yield* Ref.get(h.sendsRef)).filter(
+            (s) => s.threadId === dashThread!.threadId,
+          );
+          assert.equal(dashSendsAfterResume.length, 0);
+        }),
+      ).pipe(Effect.provide(h.layer));
     }),
 );
 

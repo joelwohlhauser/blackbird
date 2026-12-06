@@ -272,6 +272,7 @@ export const SwarmRecord = Schema.Struct({
   dashboardUpdatedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  dashboardLastDurationMs: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   dashboardUpdateCount: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,

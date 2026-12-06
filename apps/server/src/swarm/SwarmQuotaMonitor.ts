@@ -44,7 +44,7 @@ import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import { BoardStore } from "./BoardStore.ts";
 
 const POLL_INTERVAL = Duration.seconds(30);
-const MIN_SAMPLE_INTERVAL_MS = 15_000;
+const MIN_SAMPLE_INTERVAL_MS = 30_000;
 const BURN_HISTORY_WINDOW_MS = 2 * 60 * 60 * 1000;
 export const SWARM_CONCLUDE_GRACE_MS = 5 * 60 * 1000;
 

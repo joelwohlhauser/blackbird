@@ -2,6 +2,7 @@ import type { SwarmComputeLiveState, SwarmLimits, SwarmMetricSample } from "@t3t
 import { useGT } from "gt-react";
 import { CpuIcon, MemoryStickIcon, ServerIcon } from "lucide-react";
 
+import { type SwarmChartTimeRange } from "~/swarmTabStore";
 import { Badge } from "../ui/badge";
 import { DraftInput } from "../ui/draft-input";
 import { SwarmMetricChart } from "./SwarmMetricChart";
@@ -19,12 +20,16 @@ export function SwarmComputePanel({
   compute,
   limits,
   samples,
+  timeRange,
+  onTimeRangeChange,
   disabled = false,
   onUpdateLimits,
 }: {
   readonly compute: SwarmComputeLiveState;
   readonly limits: SwarmLimits;
   readonly samples: ReadonlyArray<SwarmMetricSample>;
+  readonly timeRange?: SwarmChartTimeRange | undefined;
+  readonly onTimeRangeChange?: ((next: SwarmChartTimeRange) => void) | undefined;
   readonly disabled?: boolean | undefined;
   readonly onUpdateLimits: (next: SwarmLimits) => void;
 }) {
@@ -46,8 +51,8 @@ export function SwarmComputePanel({
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-foreground">{gt`Host Compute Resources`}</h3>
           <p className="text-xs wrap-anywhere text-muted-foreground">
-            {compute.linuxCgroupActive && compute.sliceName
-              ? gt`Enforced by Linux systemd user slice (${{ slice: compute.sliceName }}) and spawn admission gates.`
+            {compute.linuxCgroupActive
+              ? gt`Enforced by Linux systemd user slice and spawn admission gates.`
               : gt`Enforced via host resource spawn admission gates on this environment.`}
           </p>
         </div>
@@ -180,8 +185,10 @@ export function SwarmComputePanel({
 
       <SwarmMetricChart
         title={gt`Compute Utilization History`}
-        subtitle={gt`Rolling 24h CPU & RAM percentage`}
+        subtitle={gt`CPU & RAM utilization over time`}
         timestamps={samples.map((s) => s.sampledAt)}
+        timeRange={timeRange}
+        onTimeRangeChange={onTimeRangeChange}
         series={[
           ...(showSwarmCpu
             ? [

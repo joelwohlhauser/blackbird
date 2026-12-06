@@ -1,19 +1,103 @@
 import type { BoardTask, SwarmChatSummary, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { BotIcon, ExternalLinkIcon, GitBranchIcon } from "lucide-react";
+import { GitBranchIcon } from "lucide-react";
+import { useState } from "react";
 
+import { type SwarmAgentStatusFilter } from "~/swarmTabStore";
 import { Badge } from "../ui/badge";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+
+type ConcreteAgentBucket = Exclude<SwarmAgentStatusFilter, "all">;
+
+const AGENT_FILTER_TABS: ReadonlyArray<SwarmAgentStatusFilter> = [
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "idle",
+  "all",
+];
+
+function agentStatusBucket(status: SwarmChatSummary["status"]): ConcreteAgentBucket {
+  switch (status) {
+    case "preparing":
+    case "queued":
+    case "starting":
+    case "running":
+      return "running";
+    case "waiting":
+      return "waiting";
+    case "completed":
+      return "completed";
+    case "failed":
+    case "interrupted":
+    case "cancelled":
+    case "rolled_back":
+      return "failed";
+    case "idle":
+    default:
+      return "idle";
+  }
+}
 
 function chatStatusColor(status: SwarmChatSummary["status"]): string {
-  switch (status) {
+  switch (agentStatusBucket(status)) {
     case "running":
       return "bg-success";
     case "waiting":
       return "bg-warning";
+    case "completed":
+      return "bg-info";
     case "failed":
       return "bg-error";
-    default:
+    case "idle":
       return "bg-muted-foreground";
+  }
+}
+
+function agentFilterLabel(filter: SwarmAgentStatusFilter, gt: ReturnType<typeof useGT>): string {
+  switch (filter) {
+    case "running":
+      return gt`Running`;
+    case "waiting":
+      return gt`Waiting`;
+    case "completed":
+      return gt`Completed`;
+    case "failed":
+      return gt`Failed`;
+    case "idle":
+      return gt`Idle`;
+    case "all":
+      return gt`All`;
+  }
+}
+
+function agentStatusText(status: SwarmChatSummary["status"], gt: ReturnType<typeof useGT>): string {
+  switch (status) {
+    case "preparing":
+      return gt`Preparing`;
+    case "queued":
+      return gt`Queued`;
+    case "starting":
+      return gt`Starting`;
+    case "running":
+      return gt`Running`;
+    case "waiting":
+      return gt`Waiting`;
+    case "completed":
+      return gt`Completed`;
+    case "failed":
+      return gt`Failed`;
+    case "interrupted":
+      return gt`Interrupted`;
+    case "cancelled":
+      return gt`Cancelled`;
+    case "rolled_back":
+      return gt`Rolled back`;
+    case "idle":
+      return gt`Idle`;
+    default:
+      return status;
   }
 }
 
@@ -35,77 +119,143 @@ function compareAgentsNewestFirst(a: SwarmChatSummary, b: SwarmChatSummary): num
 export function SwarmChatsPanel({
   chats,
   tasks,
+  filter: controlledFilter,
+  onFilterChange,
   onOpenChat,
 }: {
   readonly chats: ReadonlyArray<SwarmChatSummary>;
   readonly tasks: ReadonlyArray<BoardTask>;
+  readonly filter?: SwarmAgentStatusFilter | undefined;
+  readonly onFilterChange?: ((next: SwarmAgentStatusFilter) => void) | undefined;
   readonly onOpenChat: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
+  const [uncontrolledFilter, setUncontrolledFilter] = useState<SwarmAgentStatusFilter>("running");
+  const filter = controlledFilter ?? uncontrolledFilter;
+  const setFilter = (next: SwarmAgentStatusFilter) => {
+    if (onFilterChange) onFilterChange(next);
+    else setUncontrolledFilter(next);
+  };
+
   const participantChats = chats
     .filter((chat) => !chat.isOrchestrator)
     .toSorted(compareAgentsNewestFirst);
+
+  const countByBucket: Record<ConcreteAgentBucket, number> = {
+    running: 0,
+    waiting: 0,
+    completed: 0,
+    failed: 0,
+    idle: 0,
+  };
+  const visibleChats: SwarmChatSummary[] = [];
+  for (const chat of participantChats) {
+    const bucket = agentStatusBucket(chat.status);
+    countByBucket[bucket] += 1;
+    if (filter === "all" || bucket === filter) {
+      visibleChats.push(chat);
+    }
+  }
+
+  const tasksByThreadId = new Map<ThreadId, BoardTask[]>();
+  for (const task of tasks) {
+    if (!task.assigneeThreadId || task.status === "cancelled") continue;
+    const list = tasksByThreadId.get(task.assigneeThreadId);
+    if (list) list.push(task);
+    else tasksByThreadId.set(task.assigneeThreadId, [task]);
+  }
 
   return (
     <div className="min-w-0 space-y-3">
       <div>
         <h3 className="text-sm font-medium text-foreground">{gt`Agents`}</h3>
         <p className="text-xs text-muted-foreground">
-          {gt`Every spawned agent is a full Blackbird thread hidden from the main sidebar. Click any agent to open it in the right side panel.`}
+          {gt`Spawned worker threads coordinated by this swarm.`}
         </p>
       </div>
+
+      <ToggleGroup
+        variant="segmented"
+        value={[filter]}
+        onValueChange={(next) => {
+          const value = next[0];
+          if (value) setFilter(value as SwarmAgentStatusFilter);
+        }}
+        className="max-w-full flex-wrap"
+        data-swarm-agent-tabs
+      >
+        {AGENT_FILTER_TABS.map((tab) => {
+          const count = tab === "all" ? participantChats.length : countByBucket[tab];
+          return (
+            <Toggle key={tab} value={tab}>
+              <span className="inline-flex items-center gap-1.5">
+                <span>{agentFilterLabel(tab, gt)}</span>
+                <span className="font-mono text-3xs tabular-nums opacity-70">{count}</span>
+              </span>
+            </Toggle>
+          );
+        })}
+      </ToggleGroup>
 
       {participantChats.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
           {gt`No agents yet.`}
         </div>
+      ) : visibleChats.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
+          {gt`No agents match this filter.`}
+        </div>
       ) : (
-        <div className="space-y-2">
-          {participantChats.map((chat) => {
-            const assignedTasks = tasks.filter(
-              (t) => t.assigneeThreadId === chat.threadId && t.status !== "cancelled",
-            );
+        <div className="space-y-1.5">
+          {visibleChats.map((chat) => {
+            const assignedTasks = tasksByThreadId.get(chat.threadId) ?? [];
             return (
               <button
                 key={chat.threadId}
                 type="button"
+                data-swarm-agent-row={chat.threadId}
                 onClick={() => onOpenChat(chat.threadId)}
-                className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/50 px-3.5 py-2.5 text-left transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-lg border border-border/70 bg-card/50 px-3 py-2 text-left transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span
-                      className={`size-2 shrink-0 rounded-full ${chatStatusColor(chat.status)}`}
-                    />
-                    <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    {chat.workerKey ? (
-                      <Badge variant="outline" size="sm" className="shrink-0">
-                        {chat.workerKey}
-                      </Badge>
-                    ) : null}
-                    <span className="min-w-0 max-w-full truncate text-xs font-medium text-foreground">
-                      {chat.title}
-                    </span>
+                <div className="flex w-full min-w-0 items-center gap-2">
+                  <span
+                    className={`size-2 shrink-0 rounded-full ${chatStatusColor(chat.status)}`}
+                  />
+                  {chat.workerKey ? (
                     <Badge variant="outline" size="sm" className="shrink-0">
-                      {chat.modelLabel}
+                      <span className="font-mono">{chat.workerKey}</span>
                     </Badge>
-                  </div>
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-                    <span>{chat.status}</span>
-                    {chat.branch ? (
-                      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                        <GitBranchIcon className="size-3 shrink-0" />
-                        <span className="truncate">{chat.branch}</span>
-                      </span>
-                    ) : null}
-                    {assignedTasks.map((t) => (
-                      <Badge key={t.id} variant="secondary" size="sm">
-                        {t.key}
-                      </Badge>
-                    ))}
-                  </div>
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                    {chat.title}
+                  </span>
+                  <Badge variant="outline" size="sm" className="shrink-0">
+                    {chat.modelLabel}
+                  </Badge>
                 </div>
-                <ExternalLinkIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <div className="flex w-full min-w-0 items-center gap-2 overflow-hidden text-2xs text-muted-foreground">
+                  <span className="shrink-0">{agentStatusText(chat.status, gt)}</span>
+                  {chat.branch ? (
+                    <span className="inline-flex min-w-0 items-center gap-1">
+                      <GitBranchIcon className="size-3 shrink-0" />
+                      <span className="truncate">{chat.branch}</span>
+                    </span>
+                  ) : null}
+                  {assignedTasks.length > 0 ? (
+                    <span className="ml-auto flex shrink-0 items-center gap-1">
+                      {assignedTasks.slice(0, 2).map((t) => (
+                        <Badge key={t.id} variant="secondary" size="sm" className="shrink-0">
+                          <span className="font-mono">{t.key}</span>
+                        </Badge>
+                      ))}
+                      {assignedTasks.length > 2 ? (
+                        <span className="font-mono text-3xs text-muted-foreground">
+                          +{assignedTasks.length - 2}
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </div>
               </button>
             );
           })}

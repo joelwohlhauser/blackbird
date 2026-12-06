@@ -33,7 +33,7 @@ const makeTestLayer = () =>
 const isSwarmRequestError = Schema.is(SwarmRequestError);
 const defaultLimits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
 
-it.effect("createSwarm seeds #general and sequential SWM-N task keys", () =>
+it.effect("createSwarm seeds #general and sequential TASK-N task keys", () =>
   Effect.gen(function* () {
     const store = yield* BoardStore;
     const rootThreadId = ThreadId.make("thread-root-1");
@@ -53,7 +53,7 @@ it.effect("createSwarm seeds #general and sequential SWM-N task keys", () =>
     assert.equal(created.swarm.brief.length, SWARM_BRIEF_MAX_CHARS);
     assert.isTrue(created.swarm.brief.endsWith("…"));
     assert.equal(created.generalChannel.name, "general");
-    assert.equal(created.initialTask?.key, "SWM-1");
+    assert.equal(created.initialTask?.key, "TASK-1");
     assert.equal(created.initialTask?.status, "open");
 
     const updatedBrief = yield* store.updateSwarmBrief({
@@ -68,7 +68,7 @@ it.effect("createSwarm seeds #general and sequential SWM-N task keys", () =>
       priority: "high",
       labels: ["auth", "backend"],
     });
-    assert.equal(task2.key, "SWM-2");
+    assert.equal(task2.key, "TASK-2");
     assert.equal(task2.priority, "high");
     assert.deepEqual(task2.labels, ["auth", "backend"]);
 
@@ -235,7 +235,13 @@ it.effect("manages channels, messages, comments, metric pruning, and root-thread
       providerWeeklyPercent: { "provider-1": 10 },
     });
     yield* store.appendMetricSample(swarm.id, {
-      sampledAt: IsoDateTime.make("2026-01-02T12:00:00.000Z"),
+      sampledAt: IsoDateTime.make("2026-01-08T00:00:00.000Z"),
+      cpuPercent: 31,
+      memoryPercent: 35,
+      providerWeeklyPercent: { "provider-1": 18 },
+    });
+    yield* store.appendMetricSample(swarm.id, {
+      sampledAt: IsoDateTime.make("2026-01-09T12:00:00.000Z"),
       cpuPercent: 44,
       memoryPercent: 38,
       providerWeeklyPercent: { "provider-1": 22 },
@@ -245,9 +251,10 @@ it.effect("manages channels, messages, comments, metric pruning, and root-thread
     assert.equal(data.channels.length, 2);
     assert.equal(data.messages.length, 2);
     assert.equal(data.comments.length, 1);
-    // Older than 24h sample was pruned when adding the 2026-01-02 sample.
-    assert.equal(data.samples.length, 1);
-    assert.equal(data.samples[0]?.cpuPercent, 44);
+    // Older than 7d sample was pruned while 36h sample was retained.
+    assert.equal(data.samples.length, 2);
+    assert.equal(data.samples[0]?.cpuPercent, 31);
+    assert.equal(data.samples[1]?.cpuPercent, 44);
 
     const purged = yield* store.purgeByRootThreadIds([rootThreadId]);
     assert.deepEqual(purged, [swarm.id]);
@@ -420,11 +427,11 @@ it.effect(
       const t2 = yield* store.createTask({
         swarmId: swarm.id,
         title: "Frontend wiring",
-        blockedBy: ["swm-1", "SWM-2"],
+        blockedBy: ["task-1", "TASK-2"],
       });
-      assert.deepEqual(t2.blockedBy, ["SWM-1"]);
+      assert.deepEqual(t2.blockedBy, ["TASK-1"]);
 
-      const unblockedBefore = yield* store.listNewlyUnblockedDependents(swarm.id, "SWM-1");
+      const unblockedBefore = yield* store.listNewlyUnblockedDependents(swarm.id, "TASK-1");
       assert.equal(unblockedBefore.length, 0);
 
       // Idempotent same-thread claim does not bump claimEpoch
@@ -452,10 +459,10 @@ it.effect(
       assert.equal(synced[0]?.branchName, "swarm/swm-1");
 
       yield* store.updateTask({ swarmId: swarm.id, taskId: t1.key, status: "done" });
-      const unblockedAfter = yield* store.listNewlyUnblockedDependents(swarm.id, "SWM-1");
+      const unblockedAfter = yield* store.listNewlyUnblockedDependents(swarm.id, "TASK-1");
       assert.deepEqual(
         unblockedAfter.map((t) => t.key),
-        ["SWM-2"],
+        ["TASK-2"],
       );
 
       // Pagination & prompt context
@@ -492,7 +499,7 @@ it.effect(
       yield* store.recordOrchestratorDirectEdit(swarm.id);
       const promptCtx = yield* store.getSwarmPromptContext(swarm.id);
       assert.equal(promptCtx.tasks.length, 2);
-      assert.equal(promptCtx.tasks.find((t) => t.key === "SWM-1")?.description, "");
+      assert.equal(promptCtx.tasks.find((t) => t.key === "TASK-1")?.description, "");
       assert.equal(promptCtx.orchestratorDirectEditCount, 1);
 
       // Subscriptions
@@ -615,17 +622,21 @@ it.effect(
         swarmId: swarm.id,
         html: "<h1>Run 1</h1>",
         updatedAt: IsoDateTime.make("2026-01-01T10:00:00.000Z"),
+        durationMs: 14_250,
       });
       assert.equal(d1.dashboardHtml, "<h1>Run 1</h1>");
       assert.equal(d1.dashboardUpdatedAt, IsoDateTime.make("2026-01-01T10:00:00.000Z"));
       assert.equal(d1.dashboardUpdateCount, 1);
+      assert.equal(d1.dashboardLastDurationMs, 14_250);
 
       const d2 = yield* store.updateSwarmDashboard({
         swarmId: swarm.id,
         html: "<h1>Run 2</h1>",
         updatedAt: IsoDateTime.make("2026-01-01T10:06:00.000Z"),
+        durationMs: 9_100,
       });
       assert.equal(d2.dashboardUpdateCount, 2);
+      assert.equal(d2.dashboardLastDurationMs, 9_100);
 
       const badTimeoutExit = yield* Effect.exit(
         store.createTask({
@@ -684,5 +695,57 @@ it.effect(
         softTimeoutMinutes: null,
       });
       assert.equal(clearedTimeout.softTimeoutMinutes, undefined);
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "downsamples multi-day metric history while preserving all 241 recent 30s samples and the full 7-day span",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("thread-root-metrics-7d"),
+        projectId: ProjectId.make("project-metrics-7d"),
+        title: "Multi-day Metrics Swarm",
+        limits: defaultLimits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const endMs = Date.parse("2026-01-08T00:00:00.000Z");
+      const startMs = endMs - 7 * 24 * 60 * 60 * 1000;
+      const recentStartMs = endMs - 2 * 60 * 60 * 1000;
+
+      // Insert 300 historical points spanning days 0..6.9 plus all 241 inclusive 30s points in the last 2h.
+      const historicalCount = 300;
+      const historicalSpanMs = recentStartMs - 30_000 - startMs;
+      for (let i = 0; i < historicalCount; i++) {
+        const ts = startMs + Math.round((i * historicalSpanMs) / (historicalCount - 1));
+        yield* store.appendMetricSample(swarm.id, {
+          sampledAt: IsoDateTime.make(new Date(ts).toISOString()),
+          cpuPercent: (i % 80) + 10,
+          memoryPercent: 40,
+          providerWeeklyPercent: { codex: Math.min(100, Math.round((i / historicalCount) * 60)) },
+        });
+      }
+      for (let i = 0; i <= 240; i++) {
+        const ts = recentStartMs + i * 30_000;
+        yield* store.appendMetricSample(swarm.id, {
+          sampledAt: IsoDateTime.make(new Date(ts).toISOString()),
+          cpuPercent: 50 + (i % 20),
+          memoryPercent: 45,
+          providerWeeklyPercent: { codex: 60 + Math.round((i / 240) * 30) },
+        });
+      }
+
+      const data = yield* store.listSwarmData(swarm.id);
+      assert.equal(data.samples.length, 480);
+      assert.equal(data.samples[0]?.sampledAt, IsoDateTime.make(new Date(startMs).toISOString()));
+      assert.equal(data.samples.at(-1)?.sampledAt, IsoDateTime.make(new Date(endMs).toISOString()));
+      const recentReturned = data.samples.filter((s) => Date.parse(s.sampledAt) >= recentStartMs);
+      assert.equal(recentReturned.length, 241);
+      const spanHours =
+        (Date.parse(data.samples.at(-1)!.sampledAt) - Date.parse(data.samples[0]!.sampledAt)) /
+        (60 * 60 * 1000);
+      assert.equal(spanHours, 24 * 7);
     }).pipe(Effect.provide(makeTestLayer())),
 );

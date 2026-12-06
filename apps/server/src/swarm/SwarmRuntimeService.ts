@@ -344,20 +344,30 @@ const make = Effect.gen(function* () {
   const lastChannelWakeAtRef = yield* Ref.make(new Map<string, number>());
   const reportedRootEditIdsRef = yield* Ref.make(new Map<SwarmId, Set<string>>());
   const questionRequestLocks = yield* KeyedLock.makeRunner<string>();
+  const dashboardDispatchLocks = yield* KeyedLock.make<SwarmId>();
   const dashboardLastTriggerMsRef = yield* Ref.make(new Map<SwarmId, number>());
+  const dashboardStartedAtNanosRef = yield* Ref.make(new Map<SwarmId, bigint>());
   const dashboardInFlightRef = yield* Ref.make(new Set<SwarmId>());
   const dashboardPendingRef = yield* Ref.make(new Set<SwarmId>());
   const autoDashboardActiveRef = yield* Ref.make(false);
   const dashboardUiPubSub = yield* PubSub.unbounded<SwarmId>();
 
   const clearDashboardInFlight = (swarmId: SwarmId) =>
-    Ref.modify(dashboardInFlightRef, (current) => {
-      if (!current.has(swarmId)) return [false, current] as const;
-      const next = new Set(current);
-      next.delete(swarmId);
-      return [true, next] as const;
-    }).pipe(
-      Effect.flatMap((changed) =>
+    Effect.all([
+      Ref.update(dashboardStartedAtNanosRef, (current) => {
+        if (!current.has(swarmId)) return current;
+        const next = new Map(current);
+        next.delete(swarmId);
+        return next;
+      }),
+      Ref.modify(dashboardInFlightRef, (current) => {
+        if (!current.has(swarmId)) return [false, current] as const;
+        const next = new Set(current);
+        next.delete(swarmId);
+        return [true, next] as const;
+      }),
+    ]).pipe(
+      Effect.flatMap(([, changed]) =>
         changed ? PubSub.publish(dashboardUiPubSub, swarmId) : Effect.void,
       ),
     );
@@ -1245,10 +1255,11 @@ const make = Effect.gen(function* () {
         "Output requirements:",
         "- Return ONLY one complete, self-contained HTML document (`<!doctype html><html>...</html>`) wrapped in a ```html fenced block.",
         "- Keep it to a quick, scannable high-level overview: headline progress toward the goal (key metric or milestone vs. target), at most one clean trend/progress chart when measurable, and 2 to 4 plain-language bullets on current focus and any decision waiting on the user.",
-        "- Do NOT add a page title, swarm name heading, or hero header banner (the Swarm UI already has a header); start directly with the overview content.",
+        "- Do NOT add a page title, swarm name heading, or hero header banner (the Swarm UI already has a header); start directly with the overview content with minimal outer margin/padding (`margin: 0`).",
+        "- Make charts readable and honest about progress speed: zoom the Y-axis tightly around the observed data and target range (+10–15% padding) instead of anchoring at 0 when values cluster closely (e.g. 33 vs 35), label the Y-axis ticks and exact delta clearly, and plot the X-axis proportionally to actual time (timestamps or elapsed hours/days, not uniform step indices) so progress velocity is obvious.",
         "- Do NOT include deep technical details: omit granular findings, component-by-component histories, file paths, commit hashes, experiment logs, or long timelines.",
         "- Do NOT show stats already displayed in the Swarm UI: omit completed/open/in-progress/blocked task counts, agent/chat counts, dashboard update counts, CPU/RAM metrics, and provider quota usage.",
-        "- Match a dark `#111111` charcoal theme (`color-scheme: dark`, crisp `#18181b` cards, subtle `#27272a` borders, compact padding, clean system sans + monospace numbers).",
+        "- Adapt to BOTH dark and light mode: set `color-scheme: light dark` and style surfaces/text/borders using the host-injected CSS variables `var(--bb-bg)`, `var(--bb-card)`, `var(--bb-border)`, `var(--bb-text)`, `var(--bb-muted)`, `var(--bb-accent)`, `var(--bb-success)`, `var(--bb-warning)` (with light-dark() or neutral fallbacks) instead of hardcoding dark-only hex backgrounds.",
         "- Zero external CDNs, fonts, images, or fetch calls (strict CSP blocks network requests). Draw any chart using inline SVG.",
       ].join("\n"),
     ]
@@ -1261,118 +1272,144 @@ const make = Effect.gen(function* () {
     options?: { readonly force?: boolean | undefined },
   ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
     const swarm = yield* boardStore.requireSwarm(swarmId);
-    const nowMs = yield* Clock.currentTimeMillis;
-    const inFlight = yield* Ref.get(dashboardInFlightRef);
-    if (inFlight.has(swarm.id)) {
-      if (options?.force !== true) {
-        yield* Ref.update(dashboardPendingRef, (s) => new Set(s).add(swarm.id));
-      }
-      return yield* buildSnapshotFromData(swarm);
-    }
 
-    const lastTrigger = (yield* Ref.get(dashboardLastTriggerMsRef)).get(swarm.id) ?? 0;
-    if (options?.force !== true && lastTrigger > 0 && nowMs - lastTrigger < DASHBOARD_DEBOUNCE_MS) {
-      yield* Ref.update(dashboardPendingRef, (s) => new Set(s).add(swarm.id));
-      return yield* buildSnapshotFromData(swarm);
-    }
+    yield* dashboardDispatchLocks.withLock(
+      swarm.id,
+      Effect.gen(function* () {
+        const latestOpt = yield* boardStore.getSwarm(swarm.id);
+        if (latestOpt._tag !== "Some" || latestOpt.value.status === "stopped") {
+          yield* Ref.update(dashboardPendingRef, (s) => {
+            if (!s.has(swarm.id)) return s;
+            const next = new Set(s);
+            next.delete(swarm.id);
+            return next;
+          });
+          yield* clearDashboardInFlight(swarm.id);
+          return;
+        }
+        const activeSwarm = latestOpt.value;
+        const nowMs = yield* Clock.currentTimeMillis;
+        const lastTrigger = (yield* Ref.get(dashboardLastTriggerMsRef)).get(activeSwarm.id) ?? 0;
+        const debounced =
+          options?.force !== true && lastTrigger > 0 && nowMs - lastTrigger < DASHBOARD_DEBOUNCE_MS;
 
-    const rootShell = yield* threads
-      .getThreadShell(swarm.rootThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    const modelSelection = yield* resolveDashboardModelSelection(swarm, rootShell);
+        const claimed = yield* Ref.modify(dashboardInFlightRef, (current) => {
+          if (current.has(activeSwarm.id) || debounced) {
+            return [false, current] as const;
+          }
+          const next = new Set(current);
+          next.add(activeSwarm.id);
+          return [true, next] as const;
+        });
+        if (!claimed) {
+          if (options?.force !== true) {
+            yield* Ref.update(dashboardPendingRef, (s) => new Set(s).add(activeSwarm.id));
+          }
+          return;
+        }
 
-    yield* Ref.update(dashboardInFlightRef, (s) => new Set(s).add(swarm.id));
-    yield* Ref.update(dashboardLastTriggerMsRef, (m) => {
-      const next = new Map(m);
-      next.set(swarm.id, nowMs);
-      return next;
-    });
-    yield* Ref.update(dashboardPendingRef, (s) => {
-      if (!s.has(swarm.id)) return s;
-      const next = new Set(s);
-      next.delete(swarm.id);
-      return next;
-    });
-    yield* PubSub.publish(dashboardUiPubSub, swarm.id);
+        yield* Effect.gen(function* () {
+          const startedAtNanos = yield* Clock.monotonicTimeNanos;
+          yield* Ref.update(dashboardStartedAtNanosRef, (m) => {
+            const next = new Map(m);
+            next.set(activeSwarm.id, startedAtNanos);
+            return next;
+          });
+          yield* Ref.update(dashboardLastTriggerMsRef, (m) => {
+            const next = new Map(m);
+            next.set(activeSwarm.id, nowMs);
+            return next;
+          });
+          yield* Ref.update(dashboardPendingRef, (s) => {
+            if (!s.has(activeSwarm.id)) return s;
+            const next = new Set(s);
+            next.delete(activeSwarm.id);
+            return next;
+          });
+          yield* PubSub.publish(dashboardUiPubSub, activeSwarm.id);
 
-    const projectOpt = yield* projectService
-      .getById(swarm.projectId, { includeDeleted: true })
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    const workspaceRoot = projectOpt._tag === "Some" ? projectOpt.value.workspaceRoot : null;
-    const prompt = yield* buildDashboardPrompt(swarm, workspaceRoot).pipe(
-      Effect.tapError(() => clearDashboardInFlight(swarm.id)),
+          const rootShell = yield* threads
+            .getThreadShell(activeSwarm.rootThreadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const modelSelection = yield* resolveDashboardModelSelection(activeSwarm, rootShell);
+
+          const projectOpt = yield* projectService
+            .getById(activeSwarm.projectId, { includeDeleted: true })
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          const workspaceRoot = projectOpt._tag === "Some" ? projectOpt.value.workspaceRoot : null;
+          const prompt = yield* buildDashboardPrompt(activeSwarm, workspaceRoot);
+
+          const allShells = yield* listSwarmShells(activeSwarm, { includeDashboard: true });
+          const existingDashboardShell = allShells.find(
+            (s) => s.deletedAt === null && hasSwarmDashboardTag(s.tags),
+          );
+
+          if (existingDashboardShell) {
+            const commandId = CommandId.make(`swarm:dash-cmd:${yield* random.uuidV4()}`);
+            const messageId = MessageId.make(`swarm:dash-msg:${yield* random.uuidV4()}`);
+            const sendResult = yield* threads
+              .sendToThread({
+                projectId: existingDashboardShell.projectId ?? activeSwarm.projectId,
+                commandId,
+                threadId: existingDashboardShell.id,
+                messageId,
+                text: prompt,
+                attachments: [],
+                mode: "auto",
+                freshContext: true,
+                modelSelection,
+                createdBy: "system",
+                creationSource: "server",
+              })
+              .pipe(
+                Effect.mapError(
+                  () =>
+                    new SwarmRequestError({
+                      code: "conflict",
+                      message: "Failed to trigger dashboard refresh turn.",
+                    }),
+                ),
+              );
+            void sendResult;
+          } else {
+            const launchCommandId = CommandId.make(`swarm:dash-launch:${yield* random.uuidV4()}`);
+            yield* threadLaunch
+              .launch({
+                commandId: launchCommandId,
+                projectId: activeSwarm.projectId,
+                title: "Swarm Dashboard Reporter",
+                titleRenamed: true,
+                modelSelection,
+                runtimeMode: "auto",
+                interactionMode: "default",
+                workspaceStrategy: {
+                  type: "root",
+                  ...(rootShell?.branch ? { branch: rootShell.branch } : {}),
+                },
+                tags: [swarmTagForId(activeSwarm.id), SWARM_DASHBOARD_TAG],
+                swarmParentThreadId: activeSwarm.rootThreadId,
+                createdBy: "system",
+                creationSource: "server",
+                initialMessage: {
+                  text: prompt,
+                  attachments: [],
+                },
+              })
+              .pipe(
+                Effect.mapError(
+                  (err) =>
+                    new SwarmRequestError({
+                      code: "conflict",
+                      message: `Failed to launch dashboard reporter: ${err.message}`,
+                    }),
+                ),
+              );
+          }
+        }).pipe(Effect.onError(() => clearDashboardInFlight(activeSwarm.id)));
+      }),
     );
 
-    const allShells = yield* listSwarmShells(swarm, { includeDashboard: true });
-    const existingDashboardShell = allShells.find(
-      (s) => s.deletedAt === null && hasSwarmDashboardTag(s.tags),
-    );
-
-    if (existingDashboardShell) {
-      const commandId = CommandId.make(`swarm:dash-cmd:${yield* random.uuidV4()}`);
-      const messageId = MessageId.make(`swarm:dash-msg:${yield* random.uuidV4()}`);
-      const sendResult = yield* threads
-        .sendToThread({
-          projectId: existingDashboardShell.projectId ?? swarm.projectId,
-          commandId,
-          threadId: existingDashboardShell.id,
-          messageId,
-          text: prompt,
-          attachments: [],
-          mode: "auto",
-          freshContext: true,
-          modelSelection,
-          createdBy: "system",
-          creationSource: "server",
-        })
-        .pipe(
-          Effect.tapError(() => clearDashboardInFlight(swarm.id)),
-          Effect.mapError(
-            () =>
-              new SwarmRequestError({
-                code: "conflict",
-                message: "Failed to trigger dashboard refresh turn.",
-              }),
-          ),
-        );
-      void sendResult;
-    } else {
-      const launchCommandId = CommandId.make(`swarm:dash-launch:${yield* random.uuidV4()}`);
-      yield* threadLaunch
-        .launch({
-          commandId: launchCommandId,
-          projectId: swarm.projectId,
-          title: "Swarm Dashboard Reporter",
-          titleRenamed: true,
-          modelSelection,
-          runtimeMode: "auto",
-          interactionMode: "default",
-          workspaceStrategy: {
-            type: "root",
-            ...(rootShell?.branch ? { branch: rootShell.branch } : {}),
-          },
-          tags: [swarmTagForId(swarm.id), SWARM_DASHBOARD_TAG],
-          swarmParentThreadId: swarm.rootThreadId,
-          createdBy: "system",
-          creationSource: "server",
-          initialMessage: {
-            text: prompt,
-            attachments: [],
-          },
-        })
-        .pipe(
-          Effect.tapError(() => clearDashboardInFlight(swarm.id)),
-          Effect.mapError(
-            (err) =>
-              new SwarmRequestError({
-                code: "conflict",
-                message: `Failed to launch dashboard reporter: ${err.message}`,
-              }),
-          ),
-        );
-    }
-
-    return yield* buildSnapshotFromData(swarm);
+    return yield* getSnapshot(swarm.id);
   });
 
   const maybeTriggerAutoDashboard = Effect.fn("SwarmRuntimeService.maybeTriggerAutoDashboard")(
@@ -1492,19 +1529,19 @@ const make = Effect.gen(function* () {
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, false);
         yield* syncTightestComputeLimits();
-        yield* Ref.update(dashboardInFlightRef, (s) => {
-          if (!s.has(swarm.id)) return s;
-          const next = new Set(s);
-          next.delete(swarm.id);
-          return next;
-        });
-        yield* Ref.update(dashboardPendingRef, (s) => {
-          if (!s.has(swarm.id)) return s;
-          const next = new Set(s);
-          next.delete(swarm.id);
-          return next;
-        });
-        yield* haltSwarmThreads(swarm, "Swarm stopped.", { includeDashboard: true });
+        yield* dashboardDispatchLocks.withLock(
+          swarm.id,
+          Effect.gen(function* () {
+            yield* Ref.update(dashboardPendingRef, (s) => {
+              if (!s.has(swarm.id)) return s;
+              const next = new Set(s);
+              next.delete(swarm.id);
+              return next;
+            });
+            yield* clearDashboardInFlight(swarm.id);
+            yield* haltSwarmThreads(swarm, "Swarm stopped.", { includeDashboard: true });
+          }),
+        );
         break;
       }
       case "finish": {
@@ -2679,11 +2716,18 @@ const make = Effect.gen(function* () {
           }
           const extracted = extractDashboardHtml(assistantText);
           if (extracted) {
+            const startedAtNanos = (yield* Ref.get(dashboardStartedAtNanosRef)).get(swarm.id);
+            const nowNanos = yield* Clock.monotonicTimeNanos;
+            const durationMs =
+              startedAtNanos !== undefined && nowNanos >= startedAtNanos
+                ? Math.round(Number(nowNanos - startedAtNanos) / 1_000_000)
+                : null;
             yield* boardStore
               .updateSwarmDashboard({
                 swarmId: swarm.id,
                 html: extracted,
                 updatedAt: nowIso,
+                durationMs,
               })
               .pipe(Effect.ignore);
           }

@@ -42,12 +42,55 @@ const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown
 
 const DEFAULT_LEASE_TTL_MS = 5 * 60_000;
 const DEFAULT_LOCK_TTL_MS = 5 * 60_000;
-const METRIC_RETENTION_MS = 24 * 60 * 60 * 1000;
-const METRIC_MAX_SAMPLES_PER_SWARM = 3000;
+const METRIC_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const METRIC_MAX_SAMPLES_PER_SWARM = 25_000;
 const SNAPSHOT_MESSAGE_LIMIT = 500;
-const SNAPSHOT_SAMPLE_LIMIT = 240;
+const SNAPSHOT_RECENT_WINDOW_MS = 2 * 60 * 60 * 1000;
+const SNAPSHOT_TOTAL_SAMPLE_BUDGET = 480;
 const CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const RESOURCE_NAME_PATTERN = /^[a-z0-9][a-z0-9:._/-]{0,63}$/;
+
+function pickEvenlySpaced<T>(items: ReadonlyArray<T>, maxCount: number): ReadonlyArray<T> {
+  if (maxCount <= 0) return [];
+  if (items.length <= maxCount) return items;
+  if (maxCount === 1) return [items[items.length - 1]!];
+  const result: Array<T> = [];
+  const lastIndex = items.length - 1;
+  for (let i = 0; i < maxCount; i++) {
+    const idx = Math.round((i * lastIndex) / (maxCount - 1));
+    result.push(items[idx]!);
+  }
+  return result;
+}
+
+function downsampleMetricSampleRows(
+  rowsAsc: ReadonlyArray<MetricSampleRow>,
+): ReadonlyArray<MetricSampleRow> {
+  if (rowsAsc.length <= SNAPSHOT_TOTAL_SAMPLE_BUDGET) {
+    return rowsAsc;
+  }
+  const latestMs = Date.parse(rowsAsc[rowsAsc.length - 1]!.sampled_at);
+  if (!Number.isFinite(latestMs)) {
+    return pickEvenlySpaced(rowsAsc, SNAPSHOT_TOTAL_SAMPLE_BUDGET);
+  }
+  const recentCutoffMs = latestMs - SNAPSHOT_RECENT_WINDOW_MS;
+  const older: Array<MetricSampleRow> = [];
+  const recent: Array<MetricSampleRow> = [];
+  for (const row of rowsAsc) {
+    const ms = Date.parse(row.sampled_at);
+    if (Number.isFinite(ms) && ms >= recentCutoffMs) {
+      recent.push(row);
+    } else {
+      older.push(row);
+    }
+  }
+  const recentBudget =
+    recent.length <= SNAPSHOT_TOTAL_SAMPLE_BUDGET ? recent.length : SNAPSHOT_TOTAL_SAMPLE_BUDGET;
+  const historyBudget = Math.max(0, SNAPSHOT_TOTAL_SAMPLE_BUDGET - recentBudget);
+  const sampledOlder = pickEvenlySpaced(older, historyBudget);
+  const sampledRecent = pickEvenlySpaced(recent, recentBudget);
+  return [...sampledOlder, ...sampledRecent];
+}
 
 export interface BoardChangeEvent {
   readonly swarmId: SwarmId;
@@ -106,6 +149,7 @@ interface SwarmRow {
   readonly next_worker_seq?: number | undefined;
   readonly dashboard_html?: string | null | undefined;
   readonly dashboard_updated_at?: string | null | undefined;
+  readonly dashboard_last_duration_ms?: number | null | undefined;
   readonly dashboard_update_count?: number | undefined;
   readonly created_at: string;
   readonly updated_at: string;
@@ -301,6 +345,8 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
   dashboardHtml: row.dashboard_html ?? null,
   dashboardUpdatedAt:
     row.dashboard_updated_at == null ? null : IsoDateTime.make(row.dashboard_updated_at),
+  dashboardLastDurationMs:
+    row.dashboard_last_duration_ms == null ? null : Number(row.dashboard_last_duration_ms),
   dashboardUpdateCount: Number(row.dashboard_update_count ?? 0),
   createdAt: IsoDateTime.make(row.created_at),
   updatedAt: IsoDateTime.make(row.updated_at),
@@ -458,6 +504,7 @@ export class BoardStore extends Context.Service<
       readonly swarmId: SwarmId;
       readonly html: string;
       readonly updatedAt?: IsoDateTime | undefined;
+      readonly durationMs?: number | null | undefined;
     }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
     readonly allocateWorkerKey: (swarmId: SwarmId) => Effect.Effect<string, SwarmRequestError>;
     readonly updateSwarmState: (input: {
@@ -856,7 +903,7 @@ const make = Effect.gen(function* () {
                 VALUES (
                   ${initialTaskId},
                   ${swarmId},
-                  'SWM-1',
+                  'TASK-1',
                   ${initialTaskTitle},
                   '',
                   'open',
@@ -933,7 +980,7 @@ const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               const swarmRow = yield* requireSwarmRow(swarmId);
-              const [channels, messagesDesc, tasks, comments, samplesDesc, subscriptions, locks] =
+              const [channels, messagesDesc, tasks, comments, samplesAsc, subscriptions, locks] =
                 yield* Effect.all([
                   sql<ChannelRow>`
                     SELECT * FROM board_channels WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
@@ -951,8 +998,7 @@ const make = Effect.gen(function* () {
                   `,
                   sql<MetricSampleRow>`
                     SELECT * FROM swarm_metric_samples WHERE swarm_id = ${swarmId}
-                    ORDER BY sampled_at DESC, rowid DESC
-                    LIMIT ${SNAPSHOT_SAMPLE_LIMIT}
+                    ORDER BY sampled_at ASC, rowid ASC
                   `,
                   sql<SubscriptionRow>`
                     SELECT * FROM board_subscriptions WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
@@ -967,7 +1013,7 @@ const make = Effect.gen(function* () {
                 messages: messagesDesc.toReversed().map(decodeMessageRow),
                 tasks: tasks.map(decodeTaskRow),
                 comments: comments.map(decodeTaskCommentRow),
-                samples: samplesDesc.toReversed().map(decodeMetricSampleRow),
+                samples: downsampleMetricSampleRows(samplesAsc).map(decodeMetricSampleRow),
                 locks: locks.map(decodeLockRow),
                 subscriptions: subscriptions.map(decodeSubscriptionRow),
                 orchestratorDirectEditCount: editCounts.get(swarmId) ?? 0,
@@ -1113,10 +1159,15 @@ const make = Effect.gen(function* () {
         sql.withTransaction(
           Effect.gen(function* () {
             yield* requireSwarmRow(input.swarmId);
+            const durationMs =
+              input.durationMs == null || !Number.isFinite(input.durationMs)
+                ? null
+                : Math.max(0, Math.round(input.durationMs));
             const rows = yield* sql<SwarmRow>`
               UPDATE swarms
               SET dashboard_html = ${input.html},
                   dashboard_updated_at = ${updatedAt},
+                  dashboard_last_duration_ms = ${durationMs},
                   dashboard_update_count = dashboard_update_count + 1,
                   updated_at = ${updatedAt}
               WHERE swarm_id = ${input.swarmId}
@@ -1443,7 +1494,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const swarmRow = yield* requireSwarmRow(input.swarmId);
             const seq = Number(swarmRow.next_task_seq);
-            const taskKey = `SWM-${seq}`;
+            const taskKey = `TASK-${seq}`;
             const blockedByJson = encodeUnknownJson(normalizeBlockedBy(input.blockedBy, taskKey));
             yield* sql`
               UPDATE swarms

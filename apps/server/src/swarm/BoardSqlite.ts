@@ -30,6 +30,7 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     next_worker_seq INTEGER NOT NULL DEFAULT 1,
     dashboard_html TEXT,
     dashboard_updated_at TEXT,
+    dashboard_last_duration_ms INTEGER,
     dashboard_update_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -157,6 +158,9 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
   }
   if (!swarmColumns.some((col) => col.name === "dashboard_updated_at")) {
     yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN dashboard_updated_at TEXT");
+  }
+  if (!swarmColumns.some((col) => col.name === "dashboard_last_duration_ms")) {
+    yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN dashboard_last_duration_ms INTEGER");
   }
   if (!swarmColumns.some((col) => col.name === "dashboard_update_count")) {
     yield* sql.unsafe(

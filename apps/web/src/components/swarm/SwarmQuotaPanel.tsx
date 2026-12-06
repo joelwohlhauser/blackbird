@@ -10,6 +10,7 @@ import { useGT, useMessages } from "gt-react";
 import { BanIcon, ShieldAlertIcon, TimerIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import type { SwarmChartTimeRange } from "~/swarmTabStore";
 import { Badge } from "../ui/badge";
 import { DraftInput } from "../ui/draft-input";
 import { Switch } from "../ui/switch";
@@ -67,6 +68,8 @@ export function SwarmQuotaPanel({
   modelPolicyNote,
   disabled = false,
   onUpdateLimits,
+  timeRange,
+  onTimeRangeChange,
 }: {
   readonly quotas: ReadonlyArray<SwarmProviderLiveQuota>;
   readonly limits: SwarmLimits;
@@ -75,6 +78,8 @@ export function SwarmQuotaPanel({
   readonly modelPolicyNote?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly onUpdateLimits: (next: SwarmLimits) => void;
+  readonly timeRange?: SwarmChartTimeRange | undefined;
+  readonly onTimeRangeChange?: ((next: SwarmChartTimeRange) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -172,10 +177,12 @@ export function SwarmQuotaPanel({
 
       <SwarmMetricChart
         title={gt`Weekly Quota History`}
-        subtitle={gt`Rolling 24h utilization per enabled provider`}
+        subtitle={gt`Utilization per enabled provider over time`}
         timestamps={samples.map((s) => s.sampledAt)}
         series={chartSeries}
         thresholds={thresholds}
+        timeRange={timeRange}
+        onTimeRangeChange={onTimeRangeChange}
         emptyLabel={gt`Waiting for first quota telemetry sample (polls every 30s)…`}
       />
 
