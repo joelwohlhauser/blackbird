@@ -252,14 +252,21 @@ describe("Antigravity Auto", () => {
         ToolName: "board",
         CommandLine: "rm -rf .",
       }),
+      request("Run command", "execute", { CommandLine: "ls -la" }),
       request("Edit", "edit", { path: "/workspace/file.ts" }),
     ]) {
       expect(
         antigravityPermissionDisposition(advisorPolicy, blocked, {
           allowReadOnlySwarmBoardTools: true,
         }),
-      ).not.toBe("allow");
+      ).toBe("deny");
     }
+
+    expect(
+      antigravityPermissionDisposition(advisorPolicy, request("Read file", "read"), {
+        allowReadOnlySwarmBoardTools: true,
+      }),
+    ).toBe("allow");
   });
 });
 

@@ -13917,6 +13917,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
+          if (hasSwarmAdvisorTag(context.input.appThread.tags)) {
+            if (providerRequestKindFromClaudeTool(toolName) === "file-read") {
+              return {
+                behavior: "allow",
+                updatedInput: toolInput,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+            return {
+              behavior: "deny",
+              message:
+                "The Swarm Advisor is strictly read-only and cannot edit files, run shell commands, or perform write actions. Use built-in read/search tools and board/swarm tools instead.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
           if (
             context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"

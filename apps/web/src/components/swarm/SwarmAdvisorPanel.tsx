@@ -326,7 +326,15 @@ export function SwarmAdvisorPanel({
                 </div>
 
                 {run.summary ? (
-                  <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground">{run.summary}</p>
+                  <p
+                    className={`mt-1.5 text-xs ${
+                      run.status === "failed"
+                        ? "line-clamp-3 text-destructive"
+                        : "line-clamp-2 text-muted-foreground"
+                    }`}
+                  >
+                    {run.summary}
+                  </p>
                 ) : null}
 
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">

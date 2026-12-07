@@ -263,11 +263,11 @@ export function antigravityPermissionDisposition(
   request: EffectAcpSchema.RequestPermissionRequest,
   context?: { readonly allowReadOnlySwarmBoardTools?: boolean | undefined },
 ) {
-  if (
-    context?.allowReadOnlySwarmBoardTools === true &&
-    isAntigravitySwarmAdvisorMcpRequest(request)
-  ) {
-    return "allow";
+  if (context?.allowReadOnlySwarmBoardTools === true) {
+    if (isAntigravitySwarmAdvisorMcpRequest(request)) {
+      return "allow";
+    }
+    return acpPermissionDisposition(policy, request) === "allow" ? "allow" : "deny";
   }
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";

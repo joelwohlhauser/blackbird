@@ -332,6 +332,7 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   });
   assert.include(advisorPrompt, "Swarm Advisor");
   assert.include(advisorPrompt, "strictly read-only");
+  assert.include(advisorPrompt, "shell commands are auto-declined");
   assert.include(advisorPrompt, "Default to silence");
   assert.include(advisorPrompt, 'board(action="post", channel="advisor"');
 

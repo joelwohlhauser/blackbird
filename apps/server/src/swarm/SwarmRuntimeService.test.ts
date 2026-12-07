@@ -370,8 +370,16 @@ function makeRuntimeHarness(options?: {
             if (options?.failRunRecordsRef && (yield* Ref.get(options.failRunRecordsRef))) {
               return yield* Effect.fail(new Error("transient db read error") as never);
             }
-            const runsMap = yield* Ref.get(threadRunsByThreadRef);
-            return { runs: runsMap.get(input.threadId) ?? [] } as never;
+            const [runsMap, messagesMap, turnItemsMap] = yield* Effect.all([
+              Ref.get(threadRunsByThreadRef),
+              Ref.get(threadMessagesByThreadRef),
+              Ref.get(threadTurnItemsByThreadRef),
+            ]);
+            return {
+              runs: runsMap.get(input.threadId) ?? [],
+              messages: messagesMap.get(input.threadId) ?? [],
+              turnItems: turnItemsMap.get(input.threadId) ?? [],
+            } as never;
           }),
         getThreadRecords: (threadId) =>
           Effect.all([
@@ -2714,17 +2722,26 @@ it.effect(
             options: [{ id: "reasoningEffort", value: "high" }],
           });
 
-          // Any pending mutating approval request on an Advisor thread is auto-declined, while file-read is accepted.
+          // Any pending mutating/command approval request on an Advisor thread is auto-declined,
+          // only passing feedback when the provider capability supports it, while file-read is accepted.
+          const advCommandReqId = RuntimeRequestId.make("req-adv-command-1");
           const advApprovalReqId = RuntimeRequestId.make("req-adv-approval-1");
           const advFileReadReqId = RuntimeRequestId.make("req-adv-read-1");
+          const advElicitationReqId = RuntimeRequestId.make("req-adv-elicitation");
           yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
             const next = new Map(map);
             next.set(adv1.threadId, [
               {
+                id: advCommandReqId,
+                kind: "command",
+                status: "pending",
+                responseCapability: { type: "live" },
+              },
+              {
                 id: advApprovalReqId,
                 kind: "file-change",
                 status: "pending",
-                responseCapability: { type: "live" },
+                responseCapability: { type: "live", supportsFeedback: true },
               },
               {
                 id: advFileReadReqId,
@@ -2733,7 +2750,7 @@ it.effect(
                 responseCapability: { type: "live" },
               },
               {
-                id: RuntimeRequestId.make("req-adv-elicitation"),
+                id: advElicitationReqId,
                 kind: "mcp-elicitation",
                 status: "pending",
                 responseCapability: { type: "live" },
@@ -2741,6 +2758,15 @@ it.effect(
             ]);
             return next;
           });
+          yield* Queue.offer(domainEventsQueue, {
+            type: "runtime-request.updated",
+            threadId: adv1.threadId,
+            payload: {
+              id: advCommandReqId,
+              kind: "command",
+              status: "pending",
+            },
+          } as unknown as OrchestrationV2DomainEvent);
           yield* Queue.offer(domainEventsQueue, {
             type: "runtime-request.updated",
             threadId: adv1.threadId,
@@ -2763,7 +2789,7 @@ it.effect(
             type: "runtime-request.updated",
             threadId: adv1.threadId,
             payload: {
-              id: RuntimeRequestId.make("req-adv-elicitation"),
+              id: advElicitationReqId,
               kind: "mcp-elicitation",
               status: "pending",
             },
@@ -2771,6 +2797,12 @@ it.effect(
           yield* Effect.yieldNow;
           yield* TestClock.adjust(Duration.millis(50));
           const allDispatched = yield* Ref.get(h.dispatchedCommandsRef);
+          const declineCommandCmd = allDispatched.find(
+            (cmd) =>
+              cmd.type === "runtime-request.respond" &&
+              cmd.requestId === advCommandReqId &&
+              cmd.decision === "decline",
+          );
           const declineCmd = allDispatched.find(
             (cmd) =>
               cmd.type === "runtime-request.respond" &&
@@ -2786,12 +2818,27 @@ it.effect(
           const declineElicitationCmd = allDispatched.find(
             (cmd) =>
               cmd.type === "runtime-request.respond" &&
-              cmd.requestId === RuntimeRequestId.make("req-adv-elicitation") &&
+              cmd.requestId === advElicitationReqId &&
               cmd.decision === "decline",
           );
+          assert.isDefined(declineCommandCmd);
+          assert.isUndefined(
+            declineCommandCmd?.type === "runtime-request.respond"
+              ? declineCommandCmd.feedback
+              : undefined,
+          );
           assert.isDefined(declineCmd);
+          assert.include(
+            declineCmd?.type === "runtime-request.respond" ? (declineCmd.feedback ?? "") : "",
+            "strictly read-only",
+          );
           assert.isDefined(acceptReadCmd);
           assert.isDefined(declineElicitationCmd);
+          assert.isUndefined(
+            declineElicitationCmd?.type === "runtime-request.respond"
+              ? declineElicitationCmd.feedback
+              : undefined,
+          );
 
           // Advisor posts to #advisor -> Orchestrator is woken with thread-reply instruction.
           const adviceMsg = yield* runtime.postMessage({
@@ -2871,7 +2918,17 @@ it.effect(
           const snapWhileAdv2Active = yield* runtime.getSnapshot(swarmId);
           assert.equal(snapWhileAdv2Active.advisorRunning, true);
 
-          // Complete run #2 without posting -> recorded as silent.
+          // Complete run #2 without posting but with a clean 1-sentence verdict -> recorded as silent.
+          yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
+            const next = new Map(map);
+            next.set(adv2.threadId, [
+              {
+                role: "assistant",
+                text: "Swarm is healthy and converging cleanly; no advice needed.",
+              },
+            ]);
+            return next;
+          });
           yield* Queue.offer(domainEventsQueue, {
             type: "run.updated",
             threadId: adv2.threadId,
@@ -2889,6 +2946,7 @@ it.effect(
           assert.equal(snapAfter2.advisorRuns?.[0]?.threadId, adv2.threadId);
           assert.equal(snapAfter2.advisorRuns?.[0]?.status, "completed");
           assert.equal(snapAfter2.advisorRuns?.[0]?.outcome, "silent");
+          assert.include(snapAfter2.advisorRuns?.[0]?.summary ?? "", "Swarm is healthy");
 
           // 3. Configure cadence to 15m (900s) and advance clock -> scheduled Advisor run fires automatically.
           const afterCadence = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 900 });
@@ -3156,6 +3214,13 @@ it.effect(
           next.set(finishedAdvisorThreadId, [{ status: "completed" }]);
           return next;
         });
+        yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(finishedAdvisorThreadId, [
+            { role: "assistant", text: "Swarm is healthy; no advice needed." },
+          ]);
+          return next;
+        });
 
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -3229,6 +3294,11 @@ it.effect(
           next.set(advisorThreadId, [{ status: "completed" }]);
           return next;
         });
+        yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(advisorThreadId, [{ role: "assistant", text: "Swarm looks healthy." }]);
+          return next;
+        });
 
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -3261,5 +3331,185 @@ it.effect(
           }),
         );
       }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect("marks empty or tool-aborted Advisor runs as failed instead of silent", () =>
+  Effect.gen(function* () {
+    const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+    const h = makeRuntimeHarness({ domainEventsQueue });
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+        yield* Effect.yieldNow;
+
+        const created = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Aborted Advisor Swarm",
+          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        });
+        const swarmId = created.swarm.id;
+
+        yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
+        const adv = (yield* Ref.get(h.launchedInputsRef)).find((l) =>
+          l.tags.includes(SWARM_ADVISOR_TAG),
+        )!;
+
+        // Simulate Antigravity cancelling an approval and ending the run with zero assistant text.
+        yield* Ref.update(h.threadTurnItemsByThreadRef, (map) => {
+          const next = new Map(map);
+          next.set(adv.threadId, [
+            {
+              id: "item-cmd-1",
+              type: "command_execution",
+              status: "failed",
+              title: "Ran command",
+            },
+            {
+              id: "item-appr-1",
+              type: "approval_request",
+              status: "cancelled",
+              title: "Ran command",
+            },
+          ]);
+          return next;
+        });
+        yield* Queue.offer(domainEventsQueue, {
+          type: "run.updated",
+          threadId: adv.threadId,
+          payload: {
+            id: RunId.make("run-adv-aborted"),
+            threadId: adv.threadId,
+            status: "completed",
+          },
+        } as unknown as OrchestrationV2DomainEvent);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(Duration.millis(50));
+
+        const snap = yield* runtime.getSnapshot(swarmId);
+        assert.equal(snap.advisorRunning, false);
+        assert.equal(snap.advisorRuns?.[0]?.status, "failed");
+        assert.isNull(snap.advisorRuns?.[0]?.outcome);
+        assert.include(snap.advisorRuns?.[0]?.summary ?? "", "aborted without a final verdict");
+        assert.include(snap.advisorRuns?.[0]?.summary ?? "", "permission denied or cancelled");
+      }),
+    ).pipe(Effect.provide(h.layer));
+  }),
+);
+
+it.effect(
+  "renews leases for workers with pending background tasks and deduplicates Worker Settled wakes",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SwarmRuntimeService;
+          const store = yield* BoardStore;
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+          yield* Effect.yieldNow;
+
+          const created = yield* runtime.createSwarm({
+            rootThreadId: h.rootThreadId,
+            projectId: h.projectId,
+            title: "Background Lease Swarm",
+            limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          });
+          const swarmId = created.swarm.id;
+          const task = yield* store.createTask({
+            swarmId,
+            title: "Long CPU job",
+            description: "Wait on background benchmark.",
+          });
+
+          const spawned = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "CPU Worker",
+            taskId: task.id,
+          });
+          const workerThreadId = spawned.threadId;
+
+          // Mark worker turn completed, but still holding a live pending background task.
+          yield* Ref.update(h.shellsRef, (list) =>
+            list.map((s) =>
+              s.id === workerThreadId
+                ? ({
+                    ...s,
+                    status: "completed",
+                    activeRunId: null,
+                    pendingBackgroundTasks: [
+                      {
+                        taskId: "bg-job-1",
+                        description: "Long benchmark script",
+                        startedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+                      },
+                    ],
+                  } as unknown as OrchestrationV2ThreadShell)
+                : s,
+            ),
+          );
+
+          // Settling while a background task is live must NOT emit [Swarm Worker Settled].
+          yield* Queue.offer(domainEventsQueue, {
+            type: "run.updated",
+            threadId: workerThreadId,
+            payload: {
+              id: RunId.make("run-bg-1"),
+              threadId: workerThreadId,
+              status: "completed",
+            },
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(50));
+          const settledWhileBg = (yield* Ref.get(h.sendsRef)).filter(
+            (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Worker Settled]"),
+          );
+          assert.equal(settledWhileBg.length, 0);
+
+          // Advance past the 5-minute lease TTL while the background task is running -> lease renews and stays in_progress!
+          yield* TestClock.adjust(Duration.minutes(7));
+          yield* Effect.yieldNow;
+          const taskAfterBg = (yield* store.listTasks(swarmId)).find((t) => t.id === task.id)!;
+          assert.equal(taskAfterBg.status, "in_progress");
+          assert.equal(taskAfterBg.assigneeThreadId, workerThreadId);
+
+          // Now background task finishes and worker truly settles without closing the task.
+          yield* Ref.update(h.shellsRef, (list) =>
+            list.map((s) =>
+              s.id === workerThreadId
+                ? ({
+                    ...s,
+                    status: "completed",
+                    activeRunId: null,
+                    pendingBackgroundTasks: [],
+                  } as unknown as OrchestrationV2ThreadShell)
+                : s,
+            ),
+          );
+
+          // Emit duplicate terminal run.updated (checkpoint attach) AND a second run on the same claim epoch.
+          for (const runId of ["run-bg-2", "run-bg-2", "run-bg-3"]) {
+            yield* Queue.offer(domainEventsQueue, {
+              type: "run.updated",
+              threadId: workerThreadId,
+              payload: {
+                id: RunId.make(runId),
+                threadId: workerThreadId,
+                status: "completed",
+              },
+            } as unknown as OrchestrationV2DomainEvent);
+          }
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(50));
+
+          const settledAfterBg = (yield* Ref.get(h.sendsRef)).filter(
+            (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Worker Settled]"),
+          );
+          assert.equal(settledAfterBg.length, 1);
+        }),
+      ).pipe(Effect.provide(h.layer));
     }),
 );

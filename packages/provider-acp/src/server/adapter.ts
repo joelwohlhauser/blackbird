@@ -9157,12 +9157,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
                 request: EffectAcpSchema.RequestPermissionRequest,
                 allowReadOnlySwarmBoardTools: boolean,
-              ) =>
-                flavor.permissionDisposition !== undefined
-                  ? flavor.permissionDisposition(policy, request, {
-                      allowReadOnlySwarmBoardTools,
-                    })
-                  : acpPermissionDisposition(policy, request);
+              ) => {
+                if (flavor.permissionDisposition !== undefined) {
+                  return flavor.permissionDisposition(policy, request, {
+                    allowReadOnlySwarmBoardTools,
+                  });
+                }
+                const disposition = acpPermissionDisposition(policy, request);
+                if (allowReadOnlySwarmBoardTools) {
+                  return disposition === "allow" ? "allow" : "deny";
+                }
+                return disposition;
+              };
               const arrivalAllowSwarmBoardTools =
                 (yield* mcpSessions.read(trackedTurn?.input.threadId ?? input.threadId))
                   ?.allowReadOnlySwarmBoardTools === true;

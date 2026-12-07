@@ -24,6 +24,7 @@ import {
   type ModelSelection,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   type ProviderInteractionMode,
   type RuntimeMode,
   type RuntimeRequestId,
@@ -67,6 +68,7 @@ import {
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -369,6 +371,7 @@ const make = Effect.gen(function* () {
     new Map<ThreadId, Map<string, PendingChannelWake>>(),
   );
   const reportedRootEditIdsRef = yield* Ref.make(new Map<SwarmId, Set<string>>());
+  const processedTerminalRunKeysRef = yield* Ref.make(new Set<string>());
   const questionRequestLocks = yield* KeyedLock.makeRunner<string>();
   const channelWakeLocks = yield* KeyedLock.make<ThreadId>();
   const rehydrationGateRef = yield* Ref.make<Deferred.Deferred<void> | null>(null);
@@ -468,6 +471,15 @@ const make = Effect.gen(function* () {
     return rootShell ? [rootShell, ...matching] : matching;
   });
 
+  const isThreadActivelyWorking = (shell: OrchestrationV2ThreadShell): boolean =>
+    shell.activeRunId !== null ||
+    shell.status === "running" ||
+    shell.status === "waiting" ||
+    (shell.pendingBackgroundTasks?.length ?? 0) > 0;
+
+  const strandedTaskKey = (task: Pick<BoardTask, "id" | "claimEpoch">): string =>
+    `${task.id}:${task.claimEpoch}`;
+
   const buildChatSummaries = Effect.fn("SwarmRuntimeService.buildChatSummaries")(function* (
     swarm: SwarmRecord,
   ): Effect.fn.Return<ReadonlyArray<SwarmChatSummary>> {
@@ -487,11 +499,15 @@ const make = Effect.gen(function* () {
           : "worker";
       const depth = isOrchestrator ? 0 : extractSwarmDepthFromTags(shell.tags);
       const workerKey = isOrchestrator ? null : extractSwarmWorkerKeyFromTags(shell.tags);
+      const effectiveStatus =
+        shell.status !== "running" && (shell.pendingBackgroundTasks?.length ?? 0) > 0
+          ? ("waiting" as const)
+          : shell.status;
       return {
         threadId: shell.id,
         ...(workerKey ? { workerKey } : {}),
         title: shell.title,
-        status: shell.status,
+        status: effectiveStatus,
         modelLabel,
         providerInstanceId: shell.providerInstanceId,
         branch: shell.branch,
@@ -717,7 +733,11 @@ const make = Effect.gen(function* () {
           .getThreadRecords(threadId, ["runtimeRequests"])
           .pipe(Effect.orElseSucceed(() => null));
         const liveRequest = (records?.runtimeRequests ?? []).find((req) => req.id === requestId);
-        if (!liveRequest || liveRequest.status !== "pending") {
+        if (
+          !liveRequest ||
+          liveRequest.status !== "pending" ||
+          liveRequest.responseCapability.type === "not_resumable"
+        ) {
           return;
         }
         if (liveRequest.kind === "file-read") {
@@ -731,12 +751,28 @@ const make = Effect.gen(function* () {
               requestId,
               decision: "accept",
             })
-            .pipe(Effect.ignore);
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.void
+                  : Effect.logWarning(
+                      "SwarmRuntimeService failed to auto-accept advisor file-read",
+                      {
+                        threadId,
+                        requestId,
+                        cause,
+                      },
+                    ),
+              ),
+            );
           return;
         }
         if (!isAdvisorDeniedApprovalKind(liveRequest.kind)) {
           return;
         }
+        const supportsFeedback =
+          liveRequest.responseCapability.type === "live" &&
+          liveRequest.responseCapability.supportsFeedback === true;
         yield* threads
           .dispatch({
             type: "runtime-request.respond",
@@ -746,10 +782,25 @@ const make = Effect.gen(function* () {
             threadId,
             requestId,
             decision: "decline",
-            feedback:
-              "The Swarm Advisor is strictly read-only and cannot edit files, run mutating commands, or perform write actions.",
+            ...(supportsFeedback
+              ? {
+                  feedback:
+                    "The Swarm Advisor is strictly read-only and cannot edit files, run shell commands, or perform write actions.",
+                }
+              : {}),
           })
-          .pipe(Effect.ignore);
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logWarning("SwarmRuntimeService failed to auto-decline advisor approval", {
+                    threadId,
+                    requestId,
+                    kind: liveRequest.kind,
+                    cause,
+                  }),
+            ),
+          );
       }),
     );
   });
@@ -1216,7 +1267,6 @@ const make = Effect.gen(function* () {
     const readyOpenTasks = openTasks.filter((t) => !hasUnresolvedDependencies(t, doneKeys));
     const waitingOpenTasks = openTasks.filter((t) => hasUnresolvedDependencies(t, doneKeys));
     const inProgressTasks = promptData.tasks.filter((t) => t.status === "in_progress");
-    const inProgressIds = new Set(inProgressTasks.map((t) => t.id));
     const doneCount = doneKeys.size;
 
     const childChats = chats.filter((c) => !c.isOrchestrator);
@@ -1237,7 +1287,7 @@ const make = Effect.gen(function* () {
       (t) =>
         t.assigneeThreadId !== null &&
         settledChildIds.has(t.assigneeThreadId) &&
-        !prev.strandedReportedTaskIds.has(t.id),
+        !prev.strandedReportedTaskIds.has(strandedTaskKey(t)),
     );
     const staleThresholdIso = IsoDateTime.make(
       DateTime.formatIso(DateTime.makeUnsafe(nowMs - swarm.heartbeatIntervalSec * 1000)),
@@ -1274,11 +1324,12 @@ const make = Effect.gen(function* () {
 
     yield* boardStore.updateSwarmState({ swarmId: swarm.id, nextHeartbeatAt }).pipe(Effect.ignore);
 
+    const inProgressTaskKeys = new Set<string>(inProgressTasks.map(strandedTaskKey));
     const nextStrandedReported = new Set<string>(
-      Array.from(prev.strandedReportedTaskIds).filter((id) => inProgressIds.has(id)),
+      Array.from(prev.strandedReportedTaskIds).filter((key) => inProgressTaskKeys.has(key)),
     );
     for (const task of strandedTasks) {
-      nextStrandedReported.add(task.id);
+      nextStrandedReported.add(strandedTaskKey(task));
     }
 
     yield* Ref.update(heartbeatWatermarkRef, (current) => {
@@ -1748,8 +1799,8 @@ const make = Effect.gen(function* () {
     return [
       `Perform a periodic 30,000-foot read-only retrospective audit of swarm "${swarm.title}" (status: ${swarm.status}).`,
       workspaceRoot
-        ? `Workspace root: ${workspaceRoot}. You may read workspace files, notes, git status/log, and board/swarm state (read-only). NEVER edit files, run mutating commands, or modify tasks/chats.`
-        : "You are strictly read-only. Never edit files or modify tasks/chats.",
+        ? `Workspace root: ${workspaceRoot}. Read workspace files/notes and board/swarm state using built-in file read/list/search and board/swarm tools ONLY. NEVER run shell or external CLI commands (they are blocked/auto-declined), edit files, or modify tasks/chats. Keep the audit focused and fast (~2-3 minutes; rely on this snapshot plus at most a few targeted notes/files). If any tool is denied or unavailable, wrap up immediately with what you have.`
+        : "You are strictly read-only. Never run shell commands, edit files, or modify tasks/chats. Keep the audit focused and fast.",
       `Brief:\n${swarm.brief.trim() || "(none)"}`,
       `Task summary: ${openTasks.length} open, ${inProgressTasks.length} in_progress, ${blockedTasks.length} blocked, ${doneTasks.length} done.\n${taskDetailLines || "(no tasks)"}`,
       `Swarm chats (${chats.length} total):\n${chatLines || "(none)"}`,
@@ -2605,11 +2656,7 @@ const make = Effect.gen(function* () {
           if (id === swarm.rootThreadId) return false;
           const s = shellById.get(id);
           if (s === undefined || s.deletedAt !== null) return false;
-          return (
-            s.activeRunId !== null ||
-            s.status === "running" ||
-            (assignedKeysByThread.get(id)?.length ?? 0) > 0
-          );
+          return isThreadActivelyWorking(s) || (assignedKeysByThread.get(id)?.length ?? 0) > 0;
         };
         // On human replies, only auto-wake currently active workers (never finished workers whose
         // tasks are done) so replying to an old worker post routes to the Orchestrator instead.
@@ -3106,7 +3153,7 @@ const make = Effect.gen(function* () {
     for (const swarm of activeSwarms) {
       const shells = yield* listSwarmShells(swarm);
       for (const shell of shells) {
-        if (shell.activeRunId !== null || shell.status === "running") {
+        if (isThreadActivelyWorking(shell)) {
           yield* boardStore.renewLeasesForThread({
             swarmId: swarm.id,
             threadId: shell.id,
@@ -3210,6 +3257,91 @@ const make = Effect.gen(function* () {
       }),
     ]).pipe(Effect.asVoid);
 
+  const classifyAdvisorRunOutcome = (input: {
+    readonly runStatus: string | null;
+    readonly postedMessageId: string | null;
+    readonly assistantText: string;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly shellError: string | null;
+    readonly fallbackSummary?: string | null | undefined;
+    readonly interruptedByRestart?: boolean | undefined;
+  }): {
+    readonly status: "completed" | "failed";
+    readonly outcome: "posted" | "silent" | null;
+    readonly summary: string | null;
+  } => {
+    const trimmedText = input.assistantText.trim();
+    const effectiveSummaryText = trimmedText || input.fallbackSummary?.trim() || "";
+    const completedWithPost = input.runStatus === "completed" && input.postedMessageId !== null;
+    const completedSilentlyWithVerdict =
+      input.runStatus === "completed" &&
+      input.postedMessageId === null &&
+      effectiveSummaryText.length > 0;
+    if (completedWithPost) {
+      return { status: "completed", outcome: "posted", summary: null };
+    }
+    if (completedSilentlyWithVerdict) {
+      return {
+        status: "completed",
+        outcome: "silent",
+        summary: truncatePreviewText(effectiveSummaryText.replace(/\s+/g, " ").trim(), 240, "…"),
+      };
+    }
+
+    let failureDetail: string | null = null;
+    const failedOrCancelledItem = [...input.turnItems]
+      .toReversed()
+      .find(
+        (item) =>
+          (item.type === "approval_request" && item.status === "cancelled") ||
+          ((item.type === "command_execution" ||
+            item.type === "dynamic_tool" ||
+            item.type === "file_change") &&
+            (item.status === "failed" || item.status === "cancelled")) ||
+          item.type === "error",
+      );
+    if (failedOrCancelledItem) {
+      if (failedOrCancelledItem.type === "error") {
+        failureDetail = failedOrCancelledItem.message.trim() || null;
+      } else if (failedOrCancelledItem.type === "approval_request") {
+        failureDetail = "permission denied or cancelled";
+      } else {
+        const title = failedOrCancelledItem.title?.trim();
+        failureDetail = title
+          ? `tool "${title}" ${failedOrCancelledItem.status}`
+          : `tool ${failedOrCancelledItem.status}`;
+      }
+    }
+
+    const shellError = input.shellError?.trim() || null;
+    const summary =
+      input.runStatus !== "completed"
+        ? input.interruptedByRestart && input.runStatus === null
+          ? "Interrupted by server restart."
+          : shellError
+            ? truncatePreviewText(
+                `Advisor run ended with status "${input.runStatus ?? "unknown"}": ${shellError}`,
+                240,
+                "…",
+              )
+            : failureDetail
+              ? `Advisor run ended with status "${input.runStatus ?? "unknown"}" (${failureDetail}).`
+              : input.interruptedByRestart
+                ? "Interrupted by server restart."
+                : `Advisor run ended with status "${input.runStatus ?? "unknown"}".`
+        : failureDetail
+          ? truncatePreviewText(
+              `Advisor run aborted without a final verdict (${failureDetail}).`,
+              240,
+              "…",
+            )
+          : shellError
+            ? truncatePreviewText(`Advisor run ended without a response: ${shellError}`, 240, "…")
+            : "Advisor run ended without producing a response.";
+
+    return { status: "failed", outcome: null, summary };
+  };
+
   const reconcilePersistedAdvisorRun = Effect.fn(
     "SwarmRuntimeService.reconcilePersistedAdvisorRun",
   )(function* (
@@ -3239,11 +3371,14 @@ const make = Effect.gen(function* () {
       return;
     }
     let latestRunStatus: string | null = null;
+    let assistantText = "";
+    let turnItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
     if (shell !== null) {
       const recordsOpt = yield* threads
         .getProjectThreadRecords(
           { projectId: shell.projectId ?? swarm.projectId, threadId: run.threadId },
-          ["runs"],
+          ["runs", "messages", "turnItems"],
+          { messageRoles: ["assistant"] },
         )
         .pipe(Effect.option);
       // Do not mark a potentially successful run failed if the run-record lookup transiently fails.
@@ -3252,21 +3387,31 @@ const make = Effect.gen(function* () {
         return;
       }
       latestRunStatus = recordsOpt.value.runs.at(-1)?.status ?? null;
+      assistantText = (recordsOpt.value.messages ?? [])
+        .filter((m) => m.role === "assistant")
+        .map((m) => m.text)
+        .join("\n")
+        .trim();
+      turnItems = recordsOpt.value.turnItems ?? [];
     }
-    const completedOk = latestRunStatus === "completed";
+    const classified = classifyAdvisorRunOutcome({
+      runStatus: latestRunStatus,
+      postedMessageId: run.postedMessageId,
+      assistantText,
+      turnItems,
+      shellError: shell?.lastError ?? null,
+      fallbackSummary: run.summary,
+      interruptedByRestart: true,
+    });
     const completed = yield* boardStore
       .completeAdvisorRun({
         swarmId: swarm.id,
         threadId: run.threadId,
-        status: completedOk ? "completed" : "failed",
-        outcome: completedOk ? (run.postedMessageId !== null ? "posted" : "silent") : null,
-        ...(completedOk && run.postedMessageId !== null
+        status: classified.status,
+        outcome: classified.outcome,
+        ...(classified.outcome === "posted" && run.postedMessageId !== null
           ? { postedMessageId: run.postedMessageId }
-          : {
-              summary: completedOk
-                ? (run.summary ?? "No advice needed.")
-                : "Interrupted by server restart.",
-            }),
+          : { summary: classified.summary }),
         durationMs: Math.max(0, nowMs - Date.parse(run.startedAt)),
         completedAt: nowIso,
       })
@@ -3692,6 +3837,21 @@ const make = Effect.gen(function* () {
       return;
     }
 
+    const terminalRunKey = `${event.payload.id}:${status}`;
+    const alreadyHandledTerminalRun = yield* Ref.modify(processedTerminalRunKeysRef, (current) => {
+      if (current.has(terminalRunKey)) return [true, current] as const;
+      const next = new Set(current);
+      next.add(terminalRunKey);
+      if (next.size > 2_000) {
+        const oldest = next.values().next().value;
+        if (oldest !== undefined) next.delete(oldest);
+      }
+      return [false, next] as const;
+    });
+    if (alreadyHandledTerminalRun) {
+      return;
+    }
+
     const threadId = event.payload.threadId;
     const swarmOpt = yield* resolveSwarmForThread(threadId);
     if (swarmOpt._tag !== "Some") return;
@@ -3780,26 +3940,30 @@ const make = Effect.gen(function* () {
               : null;
 
         const postedMessageId = existingRun?.postedMessageId ?? null;
-        let silentSummary: string | null = null;
-        if (status === "completed" && postedMessageId === null) {
+        let assistantText = "";
+        let turnItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
+        if (postedMessageId === null) {
           const records = yield* threads
-            .getThreadRecords(threadId, ["messages"], {
+            .getThreadRecords(threadId, ["messages", "turnItems"], {
               messageRoles: ["assistant"],
               messageRunIds: [event.payload.id],
+              turnItemRunIds: [event.payload.id],
             })
             .pipe(
               Effect.catchCause(() =>
                 Effect.succeed({
                   messages: [] as ReadonlyArray<{ readonly role: string; readonly text: string }>,
+                  turnItems: [] as ReadonlyArray<OrchestrationV2TurnItem>,
                 }),
               ),
             );
-          let assistantText = records.messages
+          assistantText = records.messages
             .filter((m) => m.role === "assistant")
             .map((m) => m.text)
             .join("\n")
             .trim();
-          if (!assistantText) {
+          turnItems = records.turnItems ?? [];
+          if (!assistantText && status === "completed") {
             const fallbackRecords = yield* threads
               .getThreadRecords(threadId, ["messages"], {
                 messageRoles: ["assistant"],
@@ -3816,29 +3980,25 @@ const make = Effect.gen(function* () {
               );
             assistantText = fallbackRecords.messages.at(-1)?.text.trim() ?? "";
           }
-          silentSummary = assistantText
-            ? truncatePreviewText(assistantText.replace(/\s+/g, " ").trim(), 240, "…")
-            : "No advice needed.";
         }
 
-        const nextStatus = status === "completed" ? "completed" : "failed";
-        const nextOutcome =
-          nextStatus === "completed" ? (postedMessageId !== null ? "posted" : "silent") : null;
+        const classified = classifyAdvisorRunOutcome({
+          runStatus: status,
+          postedMessageId,
+          assistantText,
+          turnItems,
+          shellError: threadShell?.lastError ?? null,
+        });
 
         yield* boardStore
           .completeAdvisorRun({
             swarmId: swarm.id,
             threadId,
-            status: nextStatus,
-            outcome: nextOutcome,
-            ...(postedMessageId !== null
+            status: classified.status,
+            outcome: classified.outcome,
+            ...(classified.outcome === "posted" && postedMessageId !== null
               ? { postedMessageId }
-              : {
-                  summary:
-                    nextStatus === "completed"
-                      ? silentSummary
-                      : `Advisor run ended with status "${status}".`,
-                }),
+              : { summary: classified.summary }),
             durationMs: Number.isFinite(durationMs) ? durationMs : null,
             completedAt: nowIso,
           })
@@ -3903,32 +4063,40 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => null));
       if (!promptCtx) return;
 
-      const stranded = promptCtx.tasks.filter(
-        (t) => t.status === "in_progress" && t.assigneeThreadId === threadId,
-      );
+      const workerStillWorking = threadShell !== null && isThreadActivelyWorking(threadShell);
+      const stranded = workerStillWorking
+        ? []
+        : promptCtx.tasks.filter(
+            (t) => t.status === "in_progress" && t.assigneeThreadId === threadId,
+          );
       if (stranded.length > 0 && !rootWokenByThreadSub) {
-        const shell = yield* threads
-          .getThreadShell(threadId)
-          .pipe(Effect.orElseSucceed(() => null));
-        const title = shell?.title ?? threadId;
-        yield* sendAutoWake(
-          swarm.projectId,
-          swarm.rootThreadId,
-          `[Swarm Worker Settled] "${title}" (${threadId}) finished its turn with task(s) still in_progress: ${stranded.map((t) => t.key).join(", ")}.`,
-        );
-        yield* Ref.update(heartbeatWatermarkRef, (current) => {
+        const newlyStranded = yield* Ref.modify(heartbeatWatermarkRef, (current) => {
           const prev = current.get(swarm.id) ?? {
             lastCheckedAtIso: swarm.createdAt,
             settledChildIds: new Set<string>(),
             strandedReportedTaskIds: new Set<string>(),
             allDoneNotified: false,
           };
+          const unreported = stranded.filter(
+            (t) => !prev.strandedReportedTaskIds.has(strandedTaskKey(t)),
+          );
+          if (unreported.length === 0) {
+            return [unreported, current] as const;
+          }
           const nextStranded = new Set(prev.strandedReportedTaskIds);
-          for (const t of stranded) nextStranded.add(t.id);
+          for (const t of unreported) nextStranded.add(strandedTaskKey(t));
           const next = new Map(current);
           next.set(swarm.id, { ...prev, strandedReportedTaskIds: nextStranded });
-          return next;
+          return [unreported, next] as const;
         });
+        if (newlyStranded.length > 0) {
+          const title = threadShell?.title ?? threadId;
+          yield* sendAutoWake(
+            swarm.projectId,
+            swarm.rootThreadId,
+            `[Swarm Worker Settled] "${title}" (${threadId}) finished its turn with task(s) still in_progress: ${newlyStranded.map((t) => t.key).join(", ")}.`,
+          );
+        }
       }
 
       const doneWithWorktree = promptCtx.tasks.filter(
