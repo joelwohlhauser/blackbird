@@ -4,6 +4,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  hasSwarmAdvisorTag,
+  hasSwarmDashboardTag,
   isSwarmThreadTag,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -563,6 +565,14 @@ export const layerWithOptions = (
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             const thread = yield* projectionStore.getThread(threadId);
+            if (hasSwarmAdvisorTag(thread.tags) || hasSwarmDashboardTag(thread.tags)) {
+              const baseTools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
+              return {
+                browser: false,
+                device: false,
+                tools: agentTools([], baseTools.disabledSkills),
+              };
+            }
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -765,11 +775,22 @@ export const layerWithOptions = (
                 if (Option.getOrElse(backgroundWait, () => false)) {
                   capabilities.add("background-wait");
                 }
-                const subagent = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                  Effect.orElseSucceed(() => false),
-                );
                 const existing = yield* mcpSessions.read(threadId);
+                const { subagent, allowReadOnlySwarmBoardTools, isolateExternalMcpServers } =
+                  yield* projectionStore.getThread(threadId).pipe(
+                    Effect.map((thread) => ({
+                      subagent: thread.lineage.relationshipToParent === "subagent",
+                      allowReadOnlySwarmBoardTools: hasSwarmAdvisorTag(thread.tags),
+                      isolateExternalMcpServers:
+                        hasSwarmAdvisorTag(thread.tags) || hasSwarmDashboardTag(thread.tags),
+                    })),
+                    // Fail closed on thread-role lookup errors: preserve existing isolation or withhold external MCP servers.
+                    Effect.orElseSucceed(() => ({
+                      subagent: false,
+                      allowReadOnlySwarmBoardTools: existing?.allowReadOnlySwarmBoardTools === true,
+                      isolateExternalMcpServers: existing?.isolateExternalMcpServers ?? true,
+                    })),
+                  );
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
                   reserveMcpCredential(threadId, existing.providerSessionId);
@@ -804,6 +825,12 @@ export const layerWithOptions = (
                       yield* mcpSessions.set({
                         ...existing,
                         ...gatewaySignInRequiredFor(threadId),
+                        ...(allowReadOnlySwarmBoardTools
+                          ? { allowReadOnlySwarmBoardTools: true }
+                          : { allowReadOnlySwarmBoardTools: undefined }),
+                        ...(isolateExternalMcpServers
+                          ? { isolateExternalMcpServers: true }
+                          : { isolateExternalMcpServers: undefined }),
                         tools: yield* routeThroughGateway(
                           threadId,
                           providerInstanceId,
@@ -844,6 +871,8 @@ export const layerWithOptions = (
                 yield* mcpSessions.set({
                   ...credential.config,
                   ...gatewaySignInRequiredFor(threadId),
+                  ...(allowReadOnlySwarmBoardTools ? { allowReadOnlySwarmBoardTools: true } : {}),
+                  ...(isolateExternalMcpServers ? { isolateExternalMcpServers: true } : {}),
                   tools: yield* routeThroughGateway(
                     threadId,
                     providerInstanceId,
@@ -3712,6 +3741,13 @@ export const layerWithOptions = (
               if (openingThread?.tags?.some(isSwarmThreadTag)) {
                 yield* agentScope.registerSwarmThread?.(input.threadId) ?? Effect.void;
               }
+              const openingRuntimePolicy = hasSwarmAdvisorTag(openingThread?.tags)
+                ? {
+                    ...input.runtimePolicy,
+                    runtimeMode: "approval-required" as const,
+                    sandboxPolicy: { type: "readOnly" },
+                  }
+                : input.runtimePolicy;
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3719,7 +3755,7 @@ export const layerWithOptions = (
                     threadId: input.threadId,
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                    runtimePolicy: openingRuntimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}

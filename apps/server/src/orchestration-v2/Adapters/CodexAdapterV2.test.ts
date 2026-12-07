@@ -11,6 +11,7 @@ import {
   CheckpointId,
   CodexSettings,
   EnvironmentId,
+  McpServerName,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -3858,6 +3859,46 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     ),
   );
+
+  it("replaces top-level mcp_servers and explicitly disables every inherited external server when isolateExternalMcpServers is true", () => {
+    const params = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: ThreadId.make("thread-codex-advisor-isolated"),
+      stdioMcpServers: ["github", "postgres"],
+      externalMcpServers: ["github", "postgres", "http-docs", "dotted.server", "t3-code"],
+      mcpSession: {
+        environmentId: EnvironmentId.make("env-1"),
+        threadId: ThreadId.make("thread-codex-advisor-isolated"),
+        providerSessionId: "sess-1",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:42000/mcp",
+        authorizationHeader: "Bearer advisor-token",
+        browserToolsAvailable: false,
+        isolateExternalMcpServers: true,
+        tools: {
+          servers: [
+            {
+              name: McpServerName.make("linear"),
+              transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "fp-1",
+        },
+      },
+    });
+    const mcpServers = params.config.mcp_servers as Record<string, Record<string, unknown>>;
+    assert.isDefined(mcpServers);
+    assert.deepEqual(mcpServers.github, { enabled: false });
+    assert.deepEqual(mcpServers.postgres, { enabled: false });
+    assert.deepEqual(mcpServers["http-docs"], { enabled: false });
+    assert.deepEqual(mcpServers["dotted.server"], { enabled: false });
+    assert.deepEqual(mcpServers["t3-code"], { enabled: false });
+    assert.equal(mcpServers.blackbird?.enabled, true);
+    assert.equal(mcpServers["blackbird-direct"]?.enabled, true);
+    assert.isUndefined(params.config["mcp_servers.linear"]);
+    assert.isUndefined(params.config["mcp_servers.github.env.T3CODE_THREAD_ID"]);
+    assert.isUndefined(params.config["mcp_servers.postgres.env.T3CODE_THREAD_ID"]);
+  });
 
   // regression: #15839 launch-arg MCP servers survive the thread's t3-code server
   it.effect("replays historical and dotted MCP config while enforcing other thread config", () =>

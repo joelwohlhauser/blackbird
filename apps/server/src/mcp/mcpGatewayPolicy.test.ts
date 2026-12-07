@@ -1,5 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, McpServerName } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  McpServerName,
+  SWARM_ADVISOR_TAG,
+  SWARM_DASHBOARD_TAG,
+} from "@t3tools/contracts";
 
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 
@@ -42,5 +47,15 @@ it("allows a route whose config is the configured one with its references expand
   );
   assert.isFalse(
     gatewayStillAllows(settingsWith("${NOTES_URL}", "Token ${TOKEN}"), thread, routed),
+  );
+});
+
+it("denies external gateway routes for Swarm Advisor and Dashboard threads", () => {
+  const settings = settingsWith("https://notes.example/mcp", "Bearer abc123");
+  assert.isFalse(
+    gatewayStillAllows(settings, { projectId: null, tags: [SWARM_ADVISOR_TAG] }, routed),
+  );
+  assert.isFalse(
+    gatewayStillAllows(settings, { projectId: null, tags: [SWARM_DASHBOARD_TAG] }, routed),
   );
 });

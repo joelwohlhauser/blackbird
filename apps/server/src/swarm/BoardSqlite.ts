@@ -24,6 +24,8 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     limits_json TEXT NOT NULL,
     heartbeat_interval_sec INTEGER NOT NULL,
     next_heartbeat_at TEXT,
+    advisor_interval_sec INTEGER NOT NULL DEFAULT 7200,
+    next_advisor_at TEXT,
     paused_providers_json TEXT NOT NULL DEFAULT '{}',
     completion_summary TEXT,
     next_task_seq INTEGER NOT NULL DEFAULT 1,
@@ -59,6 +61,8 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_board_messages_channel ON board_messages (channel_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_board_messages_swarm ON board_messages (swarm_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_messages_parent ON board_messages (parent_message_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_messages_swarm_parent_created ON board_messages (swarm_id, parent_message_id, created_at)`,
   `CREATE TABLE IF NOT EXISTS board_tasks (
     task_id TEXT PRIMARY KEY,
     swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
@@ -129,6 +133,21 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     provider_weekly_percent_json TEXT NOT NULL DEFAULT '{}'
   )`,
   `CREATE INDEX IF NOT EXISTS idx_swarm_metric_samples_swarm_time ON swarm_metric_samples (swarm_id, sampled_at)`,
+  `CREATE TABLE IF NOT EXISTS swarm_advisor_runs (
+    run_id TEXT PRIMARY KEY,
+    swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    status TEXT NOT NULL,
+    outcome TEXT,
+    posted_message_id TEXT,
+    summary TEXT,
+    duration_ms INTEGER,
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_swarm_advisor_runs_swarm_time ON swarm_advisor_runs (swarm_id, started_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_swarm_advisor_runs_thread ON swarm_advisor_runs (swarm_id, thread_id)`,
 ];
 
 const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(function* (
@@ -167,6 +186,14 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
       "ALTER TABLE swarms ADD COLUMN dashboard_update_count INTEGER NOT NULL DEFAULT 0",
     );
   }
+  if (!swarmColumns.some((col) => col.name === "advisor_interval_sec")) {
+    yield* sql.unsafe(
+      "ALTER TABLE swarms ADD COLUMN advisor_interval_sec INTEGER NOT NULL DEFAULT 7200",
+    );
+  }
+  if (!swarmColumns.some((col) => col.name === "next_advisor_at")) {
+    yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN next_advisor_at TEXT");
+  }
 
   const taskColumns = yield* sql.unsafe<{ readonly name: string }>(
     "PRAGMA table_info(board_tasks)",
@@ -192,6 +219,35 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
   if (!metricSampleColumns.some((col) => col.name === "swarm_cpu_percent")) {
     yield* sql.unsafe("ALTER TABLE swarm_metric_samples ADD COLUMN swarm_cpu_percent REAL");
   }
+
+  // Flatten any pre-existing multi-level reply chains of arbitrary depth to their top-level root.
+  yield* sql.unsafe(`
+    WITH RECURSIVE root_chain(message_id, root_id, path) AS (
+      SELECT message_id, parent_message_id, ',' || message_id || ',' || parent_message_id || ','
+      FROM board_messages
+      WHERE parent_message_id IS NOT NULL
+      UNION ALL
+      SELECT rc.message_id, bm.parent_message_id, rc.path || bm.parent_message_id || ','
+      FROM root_chain rc
+      JOIN board_messages bm ON bm.message_id = rc.root_id
+      WHERE bm.parent_message_id IS NOT NULL
+        AND instr(rc.path, ',' || bm.parent_message_id || ',') = 0
+    ),
+    resolved_roots(message_id, root_id) AS (
+      SELECT rc.message_id, rc.root_id
+      FROM root_chain rc
+      JOIN board_messages bm ON bm.message_id = rc.root_id
+      WHERE bm.parent_message_id IS NULL
+    )
+    UPDATE board_messages
+    SET parent_message_id = (
+      SELECT rr.root_id FROM resolved_roots rr WHERE rr.message_id = board_messages.message_id
+    )
+    WHERE message_id IN (SELECT message_id FROM resolved_roots)
+      AND parent_message_id != (
+        SELECT rr.root_id FROM resolved_roots rr WHERE rr.message_id = board_messages.message_id
+      )
+  `);
 });
 
 const buildBoardSqlClient = Effect.fn("BoardSqlite.buildBoardSqlClient")(function* (

@@ -897,3 +897,78 @@ describe("Pi skill references", () => {
     }
   });
 });
+
+describe("Pi Swarm Advisor read-only board/swarm permission boundary", () => {
+  it("auto-approves only extension-owned board and swarm tools when T3_PI_ALLOW_SWARM_BOARD_TOOLS=1", async () => {
+    const advisorBridge = await loadMcpBridge({
+      runtimeMode: "approval-required",
+      allowSwarmBoardTools: true,
+      includeSwarmTools: true,
+    });
+    await advisorBridge.handlers.get("session_start")!(
+      { systemPrompt: "" },
+      { model: { api: "openai-completions" }, ui: { notify: assert.fail } },
+    );
+    const toolCallHook = advisorBridge.handlers.get("tool_call") as unknown as (
+      event: { toolName: string; input: unknown },
+      ctx: { cwd: string; ui: { confirm: () => Promise<boolean> } },
+    ) => Promise<{ block: true; reason?: string } | undefined>;
+
+    let confirmCount = 0;
+    const decliningCtx = {
+      cwd: "/repo",
+      ui: {
+        confirm: async () => {
+          confirmCount += 1;
+          return false;
+        },
+      },
+    };
+
+    // Permitted for Advisor without prompting.
+    assert.isUndefined(
+      await toolCallHook(
+        { toolName: "mcp__blackbird__board", input: { action: "post" } },
+        decliningCtx,
+      ),
+    );
+    assert.isUndefined(
+      await toolCallHook(
+        { toolName: "mcp__blackbird__swarm", input: { action: "status" } },
+        decliningCtx,
+      ),
+    );
+    assert.equal(confirmCount, 0);
+
+    // Unrelated destructive MCP tool and native shell tool still require approval (and block when declined).
+    const blockedDelegate = await toolCallHook(
+      { toolName: "mcp__blackbird__delegate_task", input: {} },
+      decliningCtx,
+    );
+    assert.equal(blockedDelegate?.block, true);
+    const blockedBash = await toolCallHook(
+      { toolName: "bash", input: { command: "rm -rf ." } },
+      decliningCtx,
+    );
+    assert.equal(blockedBash?.block, true);
+    assert.equal(confirmCount, 2);
+
+    // Without T3_PI_ALLOW_SWARM_BOARD_TOOLS, approval-required mode still prompts on board.
+    const normalBridge = await loadMcpBridge({
+      runtimeMode: "approval-required",
+      allowSwarmBoardTools: false,
+      includeSwarmTools: true,
+    });
+    await normalBridge.handlers.get("session_start")!(
+      { systemPrompt: "" },
+      { model: { api: "openai-completions" }, ui: { notify: assert.fail } },
+    );
+    const normalHook = normalBridge.handlers.get("tool_call") as unknown as typeof toolCallHook;
+    const blockedBoard = await normalHook(
+      { toolName: "mcp__blackbird__board", input: { action: "post" } },
+      decliningCtx,
+    );
+    assert.equal(blockedBoard?.block, true);
+    assert.equal(confirmCount, 3);
+  });
+});

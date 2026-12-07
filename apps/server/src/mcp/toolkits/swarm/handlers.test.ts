@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  SWARM_ADVISOR_TAG,
   SWARM_COORDINATOR_TAG,
   SwarmId,
   ThreadId,
@@ -1025,5 +1026,239 @@ it.effect(
         softTimeoutMinutes: 25,
       });
       expect(assignedInputs[0]).toMatchObject({ threadId: workerId });
+    }),
+);
+
+it.effect(
+  "enforces Swarm Advisor read-only MCP boundaries: allows reads and top-level #advisor posts, denies other channels and all other writes",
+  () =>
+    Effect.gen(function* () {
+      const advisorThreadId = ThreadId.make("thread-advisor-mcp");
+      const postCalls: Array<unknown> = [];
+      const readCalls: Array<unknown> = [];
+
+      const advisorLayer = handlersWith(
+        {
+          readBoard: (input) =>
+            Effect.sync(() => {
+              readCalls.push(input);
+              return { channels: [], messages: [] };
+            }),
+          postMessage: (input) =>
+            Effect.sync(() => {
+              postCalls.push(input);
+              return {
+                id: "msg-adv-1",
+                swarmId: input.swarmId,
+                channelId: input.channelId,
+                parentMessageId: input.parentMessageId ?? null,
+                authorThreadId: input.authorThreadId ?? null,
+                authorLabel: input.authorLabel ?? "Advisor",
+                body: input.body,
+                notify: true,
+                createdAt: "2026-01-03T12:00:00.000Z" as never,
+              };
+            }),
+          getSnapshot: () =>
+            Effect.succeed({
+              swarm: {
+                id: swarmId,
+                rootThreadId,
+                projectId: ProjectId.make("proj-1"),
+                title: "MCP Swarm",
+                brief: "",
+                status: "running" as const,
+                limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+                heartbeatIntervalSec: 180,
+                nextHeartbeatAt: null,
+                pausedProviders: {},
+                completionSummary: null,
+                dashboardHtml: null,
+                dashboardUpdatedAt: null,
+                dashboardUpdateCount: 0,
+                createdAt: "2026-01-03T12:00:00.000Z" as never,
+                updatedAt: "2026-01-03T12:00:00.000Z" as never,
+              },
+              channels: [
+                {
+                  id: "ch-general",
+                  swarmId,
+                  name: "general",
+                  description: null,
+                  createdAt: "2026-01-03T12:00:00.000Z" as never,
+                },
+                {
+                  id: "ch-advisor",
+                  swarmId,
+                  name: "advisor",
+                  description: null,
+                  createdAt: "2026-01-03T12:00:00.000Z" as never,
+                },
+              ],
+              messages: [],
+              tasks: [],
+              comments: [],
+              chats: [],
+              quotas: [],
+              compute: {
+                cpuPercent: 10,
+                memoryPercent: 20,
+                cpuCount: 8,
+                totalMemoryBytes: 16_000_000_000,
+                availableMemoryBytes: 12_000_000_000,
+                maxCpuPercent: 50,
+                maxMemoryPercent: 50,
+                sliceName: null,
+                linuxCgroupActive: false,
+              },
+              samples: [],
+            }),
+        },
+        {
+          requestNamespace: "thread:advisor",
+          thread: {
+            threadId: advisorThreadId,
+            providerSessionId: "session-advisor",
+            providerInstanceId: "codex" as never,
+            subagent: true,
+          },
+        },
+        {
+          [advisorThreadId]: [swarmTagForId(swarmId), SWARM_ADVISOR_TAG],
+        },
+      );
+
+      const results = yield* Effect.gen(function* () {
+        const toolkit = yield* SwarmToolkit;
+        const listSwarms = yield* toolkit
+          .handle("t3_swarm", { action: "list" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const readThread = yield* toolkit
+          .handle("t3_board", { action: "read", parentMessageId: "msg-parent-1" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const postAdvisor = yield* toolkit
+          .handle("t3_board", {
+            action: "post",
+            channel: "advisor",
+            body: "Consider simplifying the pipeline.",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const postGeneral = yield* toolkit
+          .handle("t3_board", {
+            action: "post",
+            channel: "general",
+            body: "Should be blocked",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const postOtherSwarm = yield* toolkit
+          .handle("t3_board", {
+            action: "post",
+            swarmId: "swarm-other-999",
+            channel: "advisor",
+            body: "Cross-swarm post must be blocked",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const createTask = yield* toolkit
+          .handle("t3_board", {
+            action: "create_task",
+            title: "Should be blocked",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const spawnChat = yield* toolkit
+          .handle("t3_swarm", {
+            action: "spawn_chat",
+            title: "Should be blocked",
+            prompt: "Do work",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        return {
+          listSwarms,
+          readThread,
+          postAdvisor,
+          postGeneral,
+          postOtherSwarm,
+          createTask,
+          spawnChat,
+        };
+      }).pipe(Effect.provide(advisorLayer));
+
+      const listedSwarms = (
+        Array.from(results.listSwarms).at(-1) as {
+          readonly result?: { readonly swarms?: ReadonlyArray<{ readonly id: string }> };
+        }
+      )?.result?.swarms;
+      expect(listedSwarms?.map((s) => s.id)).toEqual([swarmId]);
+
+      expect(readCalls[0]).toMatchObject({ parentMessageId: "msg-parent-1" });
+      expect(postCalls).toHaveLength(1);
+      expect(postCalls[0]).toMatchObject({
+        channelId: "ch-advisor",
+        exactChannelId: true,
+        authorThreadId: advisorThreadId,
+        authorLabel: "Advisor",
+      });
+
+      const extractCode = (chunk: Iterable<unknown>) =>
+        (
+          Array.from(chunk).at(-1) as {
+            readonly isFailure?: boolean;
+            readonly result?: { readonly code?: string };
+          }
+        )?.result?.code;
+      expect(extractCode(results.postGeneral)).toBe("capability_denied");
+      expect(extractCode(results.postOtherSwarm)).toBe("capability_denied");
+      expect(extractCode(results.createTask)).toBe("capability_denied");
+      expect(extractCode(results.spawnChat)).toBe("capability_denied");
+
+      // Fail closed if the calling thread lookup fails in either McpToolAccess or the handler.
+      let lookupCount = 0;
+      const brokenLookupLayer = McpToolAccess.HandlersLayer.layer(SwarmHandlers.layer).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            NodeCrypto.layer,
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (id) =>
+                Effect.sync(() => {
+                  lookupCount += 1;
+                  // Let McpToolAccess see the live Advisor shell, then fail on the handler's lookup.
+                  if (lookupCount === 1) {
+                    return {
+                      ...McpToolAccessTestkit.liveThreadShell(id),
+                      projectId: ProjectId.make("proj-1"),
+                      tags: [swarmTagForId(swarmId), SWARM_ADVISOR_TAG],
+                    };
+                  }
+                  return null;
+                }),
+            }),
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("environment:swarm"),
+              requestNamespace: "thread:missing",
+              thread: {
+                threadId: advisorThreadId,
+                providerSessionId: "session-advisor",
+                providerInstanceId: "codex" as never,
+                subagent: true,
+              },
+              client: undefined,
+              capabilities: new Set(["orchestration" as const]),
+              issuedAt: 0,
+            }),
+            Layer.mock(SwarmRuntimeService.SwarmRuntimeService)({}),
+          ),
+        ),
+      );
+      const missingCallerResult = yield* Effect.gen(function* () {
+        const toolkit = yield* SwarmToolkit;
+        return yield* toolkit
+          .handle("t3_board", {
+            action: "post",
+            swarmId,
+            channel: "advisor",
+            body: "Unverified caller must fail closed",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+      }).pipe(Effect.provide(brokenLookupLayer));
+      expect(extractCode(missingCallerResult)).toBe("capability_denied");
     }),
 );

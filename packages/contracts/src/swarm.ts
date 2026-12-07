@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -18,6 +19,7 @@ export const SWARM_ROOT_TAG = "swarm:root" as const;
 export const SWARM_RUNNING_TAG = "swarm:running" as const;
 export const SWARM_COORDINATOR_TAG = "swarm:coordinator" as const;
 export const SWARM_DASHBOARD_TAG = "swarm:dashboard" as const;
+export const SWARM_ADVISOR_TAG = "swarm:advisor" as const;
 const SWARM_DEPTH_TAG_PREFIX = "swarm:depth:" as const;
 const SWARM_WORKER_KEY_TAG_PREFIX = "swarm:worker:" as const;
 export const SWARM_MAX_SPAWN_DEPTH = 2 as const;
@@ -39,6 +41,9 @@ export const hasSwarmCoordinatorTag = (tags: ReadonlyArray<string> | undefined):
 
 export const hasSwarmDashboardTag = (tags: ReadonlyArray<string> | undefined): boolean =>
   tags?.includes(SWARM_DASHBOARD_TAG) === true;
+
+export const hasSwarmAdvisorTag = (tags: ReadonlyArray<string> | undefined): boolean =>
+  tags?.includes(SWARM_ADVISOR_TAG) === true;
 
 export const extractSwarmWorkerKeyFromTags = (
   tags: ReadonlyArray<string> | undefined,
@@ -75,6 +80,7 @@ export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | n
       tag !== SWARM_RUNNING_TAG &&
       tag !== SWARM_COORDINATOR_TAG &&
       tag !== SWARM_DASHBOARD_TAG &&
+      tag !== SWARM_ADVISOR_TAG &&
       !tag.startsWith(SWARM_DEPTH_TAG_PREFIX) &&
       !tag.startsWith(SWARM_WORKER_KEY_TAG_PREFIX) &&
       tag.startsWith(SWARM_TAG_PREFIX)
@@ -137,6 +143,10 @@ export const SwarmComputePercent = Schema.Number.check(
 export const SwarmHeartbeatIntervalSec = Schema.Int.check(
   Schema.isBetween({ minimum: 30, maximum: 3600 }),
 );
+export const SwarmAdvisorIntervalSec = Schema.Int.check(
+  Schema.isBetween({ minimum: 900, maximum: 86_400 }),
+);
+export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
 
 export const SwarmProviderQuotaPolicy = Schema.Struct({
   enabled: Schema.Boolean,
@@ -184,6 +194,9 @@ export const SwarmDefaults = Schema.Struct({
   defaultHeartbeatSec: SwarmHeartbeatIntervalSec.pipe(
     Schema.withDecodingDefault(Effect.succeed(180)),
   ),
+  defaultAdvisorIntervalSec: SwarmAdvisorIntervalSec.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC)),
+  ),
   providerQuotas: Schema.Record(Schema.String, SwarmProviderQuotaPolicy).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -204,6 +217,7 @@ export const SwarmDefaultsPatch = Schema.Struct({
   defaultHardQuotaPercent: Schema.optionalKey(SwarmPercent),
   defaultAutoResumeOnReset: Schema.optionalKey(Schema.Boolean),
   defaultHeartbeatSec: Schema.optionalKey(SwarmHeartbeatIntervalSec),
+  defaultAdvisorIntervalSec: Schema.optionalKey(SwarmAdvisorIntervalSec),
   providerQuotas: Schema.optionalKey(Schema.Record(Schema.String, SwarmProviderQuotaPolicy)),
   modelBuckets: Schema.optionalKey(Schema.Array(SwarmModelBucketEntry)),
   modelPolicyNote: Schema.optionalKey(Schema.String),
@@ -264,6 +278,8 @@ export const SwarmRecord = Schema.Struct({
   limits: SwarmLimits,
   heartbeatIntervalSec: SwarmHeartbeatIntervalSec,
   nextHeartbeatAt: Schema.NullOr(IsoDateTime),
+  advisorIntervalSec: Schema.optionalKey(SwarmAdvisorIntervalSec),
+  nextAdvisorAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   pausedProviders: Schema.Record(Schema.String, SwarmProviderPauseState),
   completionSummary: Schema.NullOr(Schema.String),
   dashboardHtml: Schema.NullOr(Schema.String).pipe(
@@ -297,9 +313,38 @@ export const BoardMessage = Schema.Struct({
   authorLabel: Schema.String,
   body: Schema.String,
   notify: Schema.Boolean,
+  replyCount: Schema.optionalKey(NonNegativeInt),
+  lastReplyAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  replyParticipantLabels: Schema.optionalKey(Schema.Array(Schema.String)),
   createdAt: IsoDateTime,
 });
 export type BoardMessage = typeof BoardMessage.Type;
+
+export const SwarmAdvisorRunTrigger = Schema.Literals(["scheduled", "manual"]);
+export type SwarmAdvisorRunTrigger = typeof SwarmAdvisorRunTrigger.Type;
+
+export const SwarmAdvisorRunStatus = Schema.Literals(["running", "completed", "failed"]);
+export type SwarmAdvisorRunStatus = typeof SwarmAdvisorRunStatus.Type;
+
+export const SwarmAdvisorRunOutcome = Schema.Literals(["silent", "posted"]);
+export type SwarmAdvisorRunOutcome = typeof SwarmAdvisorRunOutcome.Type;
+
+export const SwarmAdvisorRun = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  swarmId: SwarmId,
+  threadId: ThreadId,
+  trigger: SwarmAdvisorRunTrigger,
+  status: SwarmAdvisorRunStatus,
+  outcome: Schema.NullOr(SwarmAdvisorRunOutcome),
+  postedMessageId: Schema.NullOr(TrimmedNonEmptyString),
+  summary: Schema.NullOr(Schema.String),
+  durationMs: Schema.NullOr(NonNegativeInt),
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  replyCount: Schema.optionalKey(NonNegativeInt),
+  orchestratorReplied: Schema.optionalKey(Schema.Boolean),
+});
+export type SwarmAdvisorRun = typeof SwarmAdvisorRun.Type;
 
 export const BoardTaskStatus = Schema.Literals([
   "backlog",
@@ -474,6 +519,8 @@ export const SwarmSnapshot = Schema.Struct({
   subscriptions: Schema.optionalKey(Schema.Array(BoardSubscription)),
   orchestratorDirectEditCount: Schema.optionalKey(NonNegativeInt),
   dashboardUpdating: Schema.optionalKey(Schema.Boolean),
+  advisorRuns: Schema.optionalKey(Schema.Array(SwarmAdvisorRun)),
+  advisorRunning: Schema.optionalKey(Schema.Boolean),
 });
 export type SwarmSnapshot = typeof SwarmSnapshot.Type;
 
@@ -577,6 +624,17 @@ export const SwarmRefreshDashboardInput = Schema.Struct({
 });
 export type SwarmRefreshDashboardInput = typeof SwarmRefreshDashboardInput.Type;
 
+export const SwarmRunAdvisorInput = Schema.Struct({
+  swarmId: SwarmId,
+});
+export type SwarmRunAdvisorInput = typeof SwarmRunAdvisorInput.Type;
+
+export const SwarmSetAdvisorIntervalInput = Schema.Struct({
+  swarmId: SwarmId,
+  intervalSec: SwarmAdvisorIntervalSec,
+});
+export type SwarmSetAdvisorIntervalInput = typeof SwarmSetAdvisorIntervalInput.Type;
+
 export const BoardCreateChannelInput = Schema.Struct({
   swarmId: SwarmId,
   name: TrimmedNonEmptyString,
@@ -627,3 +685,28 @@ export const BoardAddTaskCommentInput = Schema.Struct({
   body: TrimmedNonEmptyString,
 });
 export type BoardAddTaskCommentInput = typeof BoardAddTaskCommentInput.Type;
+
+export const BoardThreadCursor = Schema.Struct({
+  afterIso: IsoDateTime,
+  afterMessageId: TrimmedNonEmptyString,
+  afterSeq: Schema.optionalKey(PositiveInt),
+});
+export type BoardThreadCursor = typeof BoardThreadCursor.Type;
+
+export const BoardGetThreadInput = Schema.Struct({
+  swarmId: SwarmId,
+  parentMessageId: TrimmedNonEmptyString,
+  afterIso: Schema.optionalKey(IsoDateTime),
+  afterMessageId: Schema.optionalKey(TrimmedNonEmptyString),
+  afterSeq: Schema.optionalKey(PositiveInt),
+  limit: Schema.optionalKey(PositiveInt),
+});
+export type BoardGetThreadInput = typeof BoardGetThreadInput.Type;
+
+export const BoardGetThreadResult = Schema.Struct({
+  parent: BoardMessage,
+  replies: Schema.Array(BoardMessage),
+  hasMore: Schema.Boolean,
+  nextCursor: Schema.optionalKey(Schema.NullOr(BoardThreadCursor)),
+});
+export type BoardGetThreadResult = typeof BoardGetThreadResult.Type;

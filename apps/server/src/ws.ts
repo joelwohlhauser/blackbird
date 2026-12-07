@@ -3703,6 +3703,10 @@ export const layerWsRpc = (
           withSwarmRuntime((runtime) => runtime.updateBrief(input)),
         [WS_METHODS.swarmRefreshDashboard]: (input) =>
           withSwarmRuntime((runtime) => runtime.refreshDashboard(input.swarmId, { force: true })),
+        [WS_METHODS.swarmRunAdvisor]: (input) =>
+          withSwarmRuntime((runtime) => runtime.runAdvisor(input.swarmId, { trigger: "manual" })),
+        [WS_METHODS.swarmSetAdvisorInterval]: (input) =>
+          withSwarmRuntime((runtime) => runtime.setAdvisorInterval(input)),
         [WS_METHODS.swarmControl]: (input) => withSwarmRuntime((runtime) => runtime.control(input)),
         [WS_METHODS.swarmListDirtyWorktrees]: (input) =>
           withSwarmRuntime((runtime) => runtime.listDirtyWorktrees(input.rootThreadId)),
@@ -3719,6 +3723,8 @@ export const layerWsRpc = (
           withSwarmRuntime((runtime) =>
             runtime.postMessage({ ...input, authorThreadId: null, authorLabel: "User" }),
           ),
+        [WS_METHODS.boardGetThread]: (input) =>
+          withSwarmRuntime((runtime) => runtime.getThread(input)),
         [WS_METHODS.boardCreateTask]: (input) =>
           withSwarmRuntime((runtime) => runtime.createTask(input)),
         [WS_METHODS.boardUpdateTask]: (input) =>

@@ -10,8 +10,14 @@ import {
   type BoardTaskComment,
   type BoardTaskPriority,
   type BoardTaskStatus,
+  type BoardThreadCursor,
+  DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
   IsoDateTime,
   ProjectId,
+  type SwarmAdvisorRun,
+  type SwarmAdvisorRunOutcome,
+  type SwarmAdvisorRunStatus,
+  type SwarmAdvisorRunTrigger,
   SwarmId,
   type SwarmLimits,
   type SwarmMetricSample,
@@ -103,6 +109,7 @@ export interface BoardChangeEvent {
     | "metrics"
     | "subscription"
     | "lock"
+    | "advisor"
     | "purged";
 }
 
@@ -115,6 +122,7 @@ export interface SwarmStoredData {
   readonly samples: ReadonlyArray<SwarmMetricSample>;
   readonly locks?: ReadonlyArray<BoardResourceLock>;
   readonly subscriptions?: ReadonlyArray<BoardSubscription>;
+  readonly advisorRuns?: ReadonlyArray<SwarmAdvisorRun>;
   readonly orchestratorDirectEditCount?: number;
 }
 
@@ -143,6 +151,8 @@ interface SwarmRow {
   readonly limits_json: string;
   readonly heartbeat_interval_sec: number;
   readonly next_heartbeat_at: string | null;
+  readonly advisor_interval_sec?: number | undefined;
+  readonly next_advisor_at?: string | null | undefined;
   readonly paused_providers_json: string;
   readonly completion_summary: string | null;
   readonly next_task_seq: number;
@@ -239,6 +249,32 @@ interface MetricSampleRow {
   readonly memory_percent: number;
   readonly provider_weekly_percent_json: string;
 }
+
+interface AdvisorRunRow {
+  readonly run_id: string;
+  readonly swarm_id: string;
+  readonly thread_id: string;
+  readonly trigger: string;
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly posted_message_id: string | null;
+  readonly summary: string | null;
+  readonly duration_ms: number | null;
+  readonly started_at: string;
+  readonly completed_at: string | null;
+}
+
+const ADVISOR_CHANNEL_DESCRIPTION =
+  "Periodic read-only retrospective and strategic advice from the Swarm Advisor";
+
+const sortChannels = (channels: ReadonlyArray<BoardChannel>): ReadonlyArray<BoardChannel> => {
+  const rank = (name: string): number => (name === "general" ? 0 : name === "advisor" ? 1 : 2);
+  return channels.toSorted((a, b) => {
+    const rankDiff = rank(a.name) - rank(b.name);
+    if (rankDiff !== 0) return rankDiff;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+};
 
 const nowIso = (): Effect.Effect<IsoDateTime> =>
   Effect.map(Clock.currentTimeMillis, (ms) =>
@@ -337,6 +373,8 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
   }),
   heartbeatIntervalSec: Number(row.heartbeat_interval_sec),
   nextHeartbeatAt: row.next_heartbeat_at === null ? null : IsoDateTime.make(row.next_heartbeat_at),
+  advisorIntervalSec: Number(row.advisor_interval_sec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC),
+  nextAdvisorAt: row.next_advisor_at == null ? null : IsoDateTime.make(row.next_advisor_at),
   pausedProviders: parseJsonRecord<Record<string, SwarmProviderPauseState>>(
     row.paused_providers_json,
     {},
@@ -370,6 +408,20 @@ const decodeMessageRow = (row: MessageRow): BoardMessage => ({
   body: row.body,
   notify: Boolean(row.notify),
   createdAt: IsoDateTime.make(row.created_at),
+});
+
+const decodeAdvisorRunRow = (row: AdvisorRunRow): SwarmAdvisorRun => ({
+  id: row.run_id,
+  swarmId: SwarmId.make(row.swarm_id),
+  threadId: ThreadId.make(row.thread_id),
+  trigger: row.trigger as SwarmAdvisorRunTrigger,
+  status: row.status as SwarmAdvisorRunStatus,
+  outcome: row.outcome === null ? null : (row.outcome as SwarmAdvisorRunOutcome),
+  postedMessageId: row.posted_message_id,
+  summary: row.summary,
+  durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
+  startedAt: IsoDateTime.make(row.started_at),
+  completedAt: row.completed_at === null ? null : IsoDateTime.make(row.completed_at),
 });
 
 const decodeTaskRow = (row: TaskRow): BoardTask => {
@@ -467,12 +519,14 @@ export class BoardStore extends Context.Service<
       readonly brief?: string | undefined;
       readonly limits: SwarmLimits;
       readonly heartbeatIntervalSec: number;
+      readonly advisorIntervalSec?: number | undefined;
       readonly initialTaskTitle?: string | undefined;
       readonly nowIso?: IsoDateTime | undefined;
     }) => Effect.Effect<
       {
         readonly swarm: SwarmRecord;
         readonly generalChannel: BoardChannel;
+        readonly advisorChannel: BoardChannel;
         readonly initialTask: BoardTask | null;
       },
       SwarmRequestError
@@ -512,9 +566,14 @@ export class BoardStore extends Context.Service<
       readonly status?: SwarmStatus | undefined;
       readonly heartbeatIntervalSec?: number | undefined;
       readonly nextHeartbeatAt?: string | null | undefined;
+      readonly advisorIntervalSec?: number | undefined;
+      readonly nextAdvisorAt?: string | null | undefined;
       readonly pausedProviders?: Readonly<Record<string, SwarmProviderPauseState>> | undefined;
       readonly completionSummary?: string | null | undefined;
     }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
+    readonly ensureAdvisorChannel: (
+      swarmId: SwarmId,
+    ) => Effect.Effect<BoardChannel, SwarmRequestError>;
     readonly createChannel: (input: {
       readonly swarmId: SwarmId;
       readonly name: string;
@@ -527,6 +586,14 @@ export class BoardStore extends Context.Service<
       swarmId: SwarmId,
       channelIdOrName: string,
     ) => Effect.Effect<BoardChannel, SwarmRequestError>;
+    readonly getChannelById: (
+      swarmId: SwarmId,
+      channelId: string,
+    ) => Effect.Effect<BoardChannel, SwarmRequestError>;
+    readonly getMessage: (
+      swarmId: SwarmId,
+      messageId: string,
+    ) => Effect.Effect<BoardMessage, SwarmRequestError>;
     readonly postMessage: (input: {
       readonly swarmId: SwarmId;
       readonly channelId: string;
@@ -547,10 +614,32 @@ export class BoardStore extends Context.Service<
       readonly channelId?: string | undefined;
       readonly limit?: number | undefined;
       readonly afterIso?: string | undefined;
+      readonly topLevelOnly?: boolean | undefined;
     }) => Effect.Effect<
       { readonly messages: ReadonlyArray<BoardMessage>; readonly hasMore: boolean },
       SwarmRequestError
     >;
+    readonly listThreadReplies: (input: {
+      readonly swarmId: SwarmId;
+      readonly parentMessageId: string;
+      readonly limit?: number | undefined;
+      readonly afterIso?: string | undefined;
+      readonly afterMessageId?: string | undefined;
+      readonly afterSeq?: number | undefined;
+      readonly latest?: boolean | undefined;
+    }) => Effect.Effect<
+      {
+        readonly parent: BoardMessage;
+        readonly replies: ReadonlyArray<BoardMessage>;
+        readonly hasMore: boolean;
+        readonly nextCursor: BoardThreadCursor | null;
+      },
+      SwarmRequestError
+    >;
+    readonly listThreadParticipantThreadIds: (
+      swarmId: SwarmId,
+      parentMessageId: string,
+    ) => Effect.Effect<ReadonlyArray<ThreadId>, SwarmRequestError>;
     readonly createTask: (input: {
       readonly swarmId: SwarmId;
       readonly title: string;
@@ -722,6 +811,33 @@ export class BoardStore extends Context.Service<
       swarmId: SwarmId,
       sample: SwarmMetricSample,
     ) => Effect.Effect<void>;
+    readonly createAdvisorRun: (input: {
+      readonly swarmId: SwarmId;
+      readonly threadId: ThreadId;
+      readonly trigger: SwarmAdvisorRunTrigger;
+      readonly startedAt?: IsoDateTime | undefined;
+    }) => Effect.Effect<SwarmAdvisorRun, SwarmRequestError>;
+    readonly markAdvisorRunPosted: (input: {
+      readonly swarmId: SwarmId;
+      readonly threadId: ThreadId;
+      readonly messageId: string;
+      readonly summary: string;
+    }) => Effect.Effect<SwarmAdvisorRun | null, SwarmRequestError>;
+    readonly completeAdvisorRun: (input: {
+      readonly swarmId: SwarmId;
+      readonly threadId: ThreadId;
+      readonly status: Exclude<SwarmAdvisorRunStatus, "running">;
+      readonly outcome: SwarmAdvisorRunOutcome | null;
+      readonly postedMessageId?: string | null | undefined;
+      readonly summary?: string | null | undefined;
+      readonly durationMs?: number | null | undefined;
+      readonly completedAt?: IsoDateTime | undefined;
+    }) => Effect.Effect<SwarmAdvisorRun | null, SwarmRequestError>;
+    readonly listAdvisorRuns: (
+      swarmId: SwarmId,
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<SwarmAdvisorRun>, SwarmRequestError>;
+    readonly countAdvisorRuns: (swarmId: SwarmId) => Effect.Effect<number, SwarmRequestError>;
     readonly purgeByRootThreadIds: (
       rootThreadIds: ReadonlyArray<ThreadId>,
     ) => Effect.Effect<ReadonlyArray<SwarmId>>;
@@ -799,6 +915,76 @@ const make = Effect.gen(function* () {
       return decodeSwarmRow(row);
     });
 
+  const enrichTopLevelMessages = Effect.fn("BoardStore.enrichTopLevelMessages")(function* (
+    swarmId: SwarmId,
+    messages: ReadonlyArray<BoardMessage>,
+  ) {
+    const topLevelIds = Array.from(
+      new Set(messages.filter((m) => m.parentMessageId === null).map((m) => m.id)),
+    );
+    if (topLevelIds.length === 0) {
+      return messages;
+    }
+    const statsByParent = new Map<
+      string,
+      {
+        readonly count: number;
+        readonly lastReplyAt: IsoDateTime;
+        readonly participants: Array<string>;
+      }
+    >();
+    const CHUNK_SIZE = 400;
+    for (let offset = 0; offset < topLevelIds.length; offset += CHUNK_SIZE) {
+      const chunk = topLevelIds.slice(offset, offset + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const aggRows = yield* sql.unsafe<{
+        readonly parent_message_id: string;
+        readonly reply_count: number;
+        readonly last_reply_at: string;
+      }>(
+        `SELECT parent_message_id, COUNT(*) AS reply_count, MAX(created_at) AS last_reply_at
+         FROM board_messages
+         WHERE swarm_id = ? AND parent_message_id IN (${placeholders})
+         GROUP BY parent_message_id`,
+        [swarmId, ...chunk],
+      );
+      for (const row of aggRows) {
+        statsByParent.set(row.parent_message_id, {
+          count: Number(row.reply_count),
+          lastReplyAt: IsoDateTime.make(row.last_reply_at),
+          participants: [],
+        });
+      }
+      if (aggRows.length > 0) {
+        const participantRows = yield* sql.unsafe<{
+          readonly parent_message_id: string;
+          readonly author_label: string;
+        }>(
+          `SELECT parent_message_id, author_label
+           FROM board_messages
+           WHERE swarm_id = ? AND parent_message_id IN (${placeholders})
+           GROUP BY parent_message_id, author_label
+           ORDER BY MIN(created_at) ASC, MIN(rowid) ASC`,
+          [swarmId, ...chunk],
+        );
+        for (const row of participantRows) {
+          statsByParent.get(row.parent_message_id)?.participants.push(row.author_label);
+        }
+      }
+    }
+    return messages.map((msg): BoardMessage => {
+      if (msg.parentMessageId !== null) return msg;
+      const stats = statsByParent.get(msg.id);
+      if (!stats) return msg;
+      return {
+        ...msg,
+        replyCount: stats.count,
+        lastReplyAt: stats.lastReplyAt,
+        replyParticipantLabels: stats.participants,
+      };
+    });
+  });
+
   const createSwarm: BoardStore["Service"]["createSwarm"] = Effect.fn("BoardStore.createSwarm")(
     function* (input) {
       const title = input.title.trim() || "Swarm";
@@ -806,7 +992,10 @@ const make = Effect.gen(function* () {
       const createdAt = input.nowIso ?? (yield* nowIso());
       const swarmId = input.swarmId ?? SwarmId.make(yield* random.uuidV4());
       const generalChannelId = yield* random.uuidV4();
+      const advisorChannelId = yield* random.uuidV4();
       const nextHeartbeatAt = addMsIso(createdAt, input.heartbeatIntervalSec * 1000);
+      const advisorIntervalSec = input.advisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
+      const nextAdvisorAt = addMsIso(createdAt, advisorIntervalSec * 1000);
       const initialTaskTitle = input.initialTaskTitle?.trim();
       const initialTaskId = initialTaskTitle ? yield* random.uuidV4() : null;
 
@@ -837,6 +1026,8 @@ const make = Effect.gen(function* () {
                 limits_json,
                 heartbeat_interval_sec,
                 next_heartbeat_at,
+                advisor_interval_sec,
+                next_advisor_at,
                 paused_providers_json,
                 completion_summary,
                 next_task_seq,
@@ -853,6 +1044,8 @@ const make = Effect.gen(function* () {
                 ${limitsJson},
                 ${input.heartbeatIntervalSec},
                 ${nextHeartbeatAt},
+                ${advisorIntervalSec},
+                ${nextAdvisorAt},
                 '{}',
                 NULL,
                 ${nextTaskSeq},
@@ -862,7 +1055,7 @@ const make = Effect.gen(function* () {
               RETURNING *
             `;
 
-            const channelRows = yield* sql<ChannelRow>`
+            const generalRows = yield* sql<ChannelRow>`
               INSERT INTO board_channels (
                 channel_id,
                 swarm_id,
@@ -875,6 +1068,24 @@ const make = Effect.gen(function* () {
                 ${swarmId},
                 'general',
                 'Main swarm coordination channel',
+                ${createdAt}
+              )
+              RETURNING *
+            `;
+
+            const advisorRows = yield* sql<ChannelRow>`
+              INSERT INTO board_channels (
+                channel_id,
+                swarm_id,
+                name,
+                description,
+                created_at
+              )
+              VALUES (
+                ${advisorChannelId},
+                ${swarmId},
+                'advisor',
+                ${ADVISOR_CHANNEL_DESCRIPTION},
                 ${createdAt}
               )
               RETURNING *
@@ -926,7 +1137,8 @@ const make = Effect.gen(function* () {
 
             return {
               swarm: decodeSwarmRow(swarmRows[0]!),
-              generalChannel: decodeChannelRow(channelRows[0]!),
+              generalChannel: decodeChannelRow(generalRows[0]!),
+              advisorChannel: decodeChannelRow(advisorRows[0]!),
               initialTask,
             };
           }),
@@ -980,42 +1192,151 @@ const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               const swarmRow = yield* requireSwarmRow(swarmId);
-              const [channels, messagesDesc, tasks, comments, samplesAsc, subscriptions, locks] =
-                yield* Effect.all([
-                  sql<ChannelRow>`
-                    SELECT * FROM board_channels WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
-                  `,
-                  sql<MessageRow>`
-                    SELECT * FROM board_messages WHERE swarm_id = ${swarmId}
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT ${SNAPSHOT_MESSAGE_LIMIT}
-                  `,
-                  sql<TaskRow>`
-                    SELECT * FROM board_tasks WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
-                  `,
-                  sql<TaskCommentRow>`
-                    SELECT * FROM board_task_comments WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
-                  `,
-                  sql<MetricSampleRow>`
-                    SELECT * FROM swarm_metric_samples WHERE swarm_id = ${swarmId}
-                    ORDER BY sampled_at ASC, rowid ASC
-                  `,
-                  sql<SubscriptionRow>`
-                    SELECT * FROM board_subscriptions WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
-                  `,
-                  sql<LockRow>`
-                    SELECT * FROM board_locks WHERE swarm_id = ${swarmId} ORDER BY acquired_at ASC, rowid ASC
-                  `,
-                ]);
+              const [
+                channels,
+                messagesDesc,
+                tasks,
+                comments,
+                samplesAsc,
+                subscriptions,
+                locks,
+                advisorRunRows,
+              ] = yield* Effect.all([
+                sql<ChannelRow>`
+                  SELECT * FROM board_channels WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
+                `,
+                sql<MessageRow>`
+                  SELECT * FROM board_messages WHERE swarm_id = ${swarmId}
+                  ORDER BY created_at DESC, rowid DESC
+                  LIMIT ${SNAPSHOT_MESSAGE_LIMIT}
+                `,
+                sql<TaskRow>`
+                  SELECT * FROM board_tasks WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
+                `,
+                sql<TaskCommentRow>`
+                  SELECT * FROM board_task_comments WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
+                `,
+                sql<MetricSampleRow>`
+                  SELECT * FROM swarm_metric_samples WHERE swarm_id = ${swarmId}
+                  ORDER BY sampled_at ASC, rowid ASC
+                `,
+                sql<SubscriptionRow>`
+                  SELECT * FROM board_subscriptions WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
+                `,
+                sql<LockRow>`
+                  SELECT * FROM board_locks WHERE swarm_id = ${swarmId} ORDER BY acquired_at ASC, rowid ASC
+                `,
+                sql<AdvisorRunRow>`
+                  SELECT * FROM swarm_advisor_runs WHERE swarm_id = ${swarmId}
+                  ORDER BY started_at DESC, rowid DESC
+                  LIMIT 500
+                `,
+              ]);
+              const sortedChannels = sortChannels(channels.map(decodeChannelRow));
+              const advisorChannel = sortedChannels.find((c) => c.name === "advisor");
+              const loadedMessages = messagesDesc.toReversed().map(decodeMessageRow);
+              const messageById = new Map<string, BoardMessage>(
+                loadedMessages.map((m) => [m.id, m]),
+              );
+
+              // Always retain #advisor history (and messages referenced by advisor runs) even past 500 newer #general messages.
+              if (advisorChannel) {
+                const advisorMessageRows = yield* sql<MessageRow>`
+                  SELECT * FROM board_messages
+                  WHERE swarm_id = ${swarmId} AND channel_id = ${advisorChannel.id}
+                  ORDER BY created_at DESC, rowid DESC
+                  LIMIT ${SNAPSHOT_MESSAGE_LIMIT}
+                `;
+                for (const row of advisorMessageRows) {
+                  if (!messageById.has(row.message_id)) {
+                    messageById.set(row.message_id, decodeMessageRow(row));
+                  }
+                }
+              }
+
+              const referencedAdvisorMsgIds = Array.from(
+                new Set(
+                  advisorRunRows
+                    .map((r) => r.posted_message_id)
+                    .filter((id): id is string => id !== null),
+                ),
+              );
+              const advisorReplyStatsByPostId = new Map<
+                string,
+                { readonly replyCount: number; readonly orchestratorReplied: boolean }
+              >();
+              if (referencedAdvisorMsgIds.length > 0) {
+                const placeholders = referencedAdvisorMsgIds.map(() => "?").join(", ");
+                const statsRows = yield* sql.unsafe<{
+                  readonly parent_message_id: string;
+                  readonly reply_count: number;
+                  readonly orchestrator_replied: number;
+                }>(
+                  `SELECT
+                     parent_message_id,
+                     COUNT(*) AS reply_count,
+                     MAX(CASE WHEN author_thread_id = ? OR author_label = 'Orchestrator' THEN 1 ELSE 0 END) AS orchestrator_replied
+                   FROM board_messages
+                   WHERE swarm_id = ? AND parent_message_id IN (${placeholders})
+                   GROUP BY parent_message_id`,
+                  [swarmRow.root_thread_id, swarmId, ...referencedAdvisorMsgIds],
+                );
+                for (const stat of statsRows) {
+                  advisorReplyStatsByPostId.set(stat.parent_message_id, {
+                    replyCount: Number(stat.reply_count),
+                    orchestratorReplied: Number(stat.orchestrator_replied) > 0,
+                  });
+                }
+              }
+
+              const missingParentIds = Array.from(
+                new Set(
+                  Array.from(messageById.values())
+                    .map((m) => m.parentMessageId)
+                    .filter((id): id is string => id !== null && !messageById.has(id)),
+                ),
+              );
+              if (missingParentIds.length > 0) {
+                const CHUNK_SIZE = 400;
+                for (let offset = 0; offset < missingParentIds.length; offset += CHUNK_SIZE) {
+                  const chunk = missingParentIds.slice(offset, offset + CHUNK_SIZE);
+                  const placeholders = chunk.map(() => "?").join(", ");
+                  const parentRows = yield* sql.unsafe<MessageRow>(
+                    `SELECT * FROM board_messages
+                     WHERE swarm_id = ? AND message_id IN (${placeholders})`,
+                    [swarmId, ...chunk],
+                  );
+                  for (const row of parentRows) {
+                    messageById.set(row.message_id, decodeMessageRow(row));
+                  }
+                }
+              }
+
+              const combinedMessages = Array.from(messageById.values()).toSorted(
+                (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+              );
+              const enrichedMessages = yield* enrichTopLevelMessages(swarmId, combinedMessages);
               return {
                 swarm: decodeSwarmRow(swarmRow),
-                channels: channels.map(decodeChannelRow),
-                messages: messagesDesc.toReversed().map(decodeMessageRow),
+                channels: sortedChannels,
+                messages: enrichedMessages,
                 tasks: tasks.map(decodeTaskRow),
                 comments: comments.map(decodeTaskCommentRow),
                 samples: downsampleMetricSampleRows(samplesAsc).map(decodeMetricSampleRow),
                 locks: locks.map(decodeLockRow),
                 subscriptions: subscriptions.map(decodeSubscriptionRow),
+                advisorRuns: advisorRunRows.map((row) => {
+                  const decoded = decodeAdvisorRunRow(row);
+                  const stats =
+                    row.posted_message_id !== null
+                      ? advisorReplyStatsByPostId.get(row.posted_message_id)
+                      : undefined;
+                  return {
+                    ...decoded,
+                    replyCount: stats?.replyCount ?? 0,
+                    orchestratorReplied: stats?.orchestratorReplied ?? false,
+                  };
+                }),
                 orchestratorDirectEditCount: editCounts.get(swarmId) ?? 0,
               };
             }),
@@ -1210,6 +1531,14 @@ const make = Effect.gen(function* () {
             const nextInterval = input.heartbeatIntervalSec ?? current.heartbeatIntervalSec;
             const nextHeartbeatAt =
               input.nextHeartbeatAt === undefined ? current.nextHeartbeatAt : input.nextHeartbeatAt;
+            const nextAdvisorInterval =
+              input.advisorIntervalSec ??
+              current.advisorIntervalSec ??
+              DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
+            const nextAdvisorAt =
+              input.nextAdvisorAt === undefined
+                ? (current.nextAdvisorAt ?? null)
+                : input.nextAdvisorAt;
             const nextPausedProviders = input.pausedProviders ?? current.pausedProviders;
             const pausedProvidersJson = encodeUnknownJson(nextPausedProviders);
             const nextCompletionSummary =
@@ -1222,6 +1551,8 @@ const make = Effect.gen(function* () {
               SET status = ${nextStatus},
                   heartbeat_interval_sec = ${nextInterval},
                   next_heartbeat_at = ${nextHeartbeatAt},
+                  advisor_interval_sec = ${nextAdvisorInterval},
+                  next_advisor_at = ${nextAdvisorAt},
                   paused_providers_json = ${pausedProvidersJson},
                   completion_summary = ${nextCompletionSummary},
                   updated_at = ${updatedAt}
@@ -1234,6 +1565,34 @@ const make = Effect.gen(function* () {
       );
       yield* emit({ swarmId: updated.id, kind: "swarm" });
       return updated;
+    }),
+
+    ensureAdvisorChannel: Effect.fn("BoardStore.ensureAdvisorChannel")(function* (swarmId) {
+      const createdAt = yield* nowIso();
+      const channelId = yield* random.uuidV4();
+      const result = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireSwarmRow(swarmId);
+            const existing = yield* sql<ChannelRow>`
+              SELECT * FROM board_channels WHERE swarm_id = ${swarmId} AND name = 'advisor' LIMIT 1
+            `;
+            if (existing[0]) {
+              return { channel: decodeChannelRow(existing[0]), created: false };
+            }
+            const rows = yield* sql<ChannelRow>`
+              INSERT INTO board_channels (channel_id, swarm_id, name, description, created_at)
+              VALUES (${channelId}, ${swarmId}, 'advisor', ${ADVISOR_CHANNEL_DESCRIPTION}, ${createdAt})
+              RETURNING *
+            `;
+            return { channel: decodeChannelRow(rows[0]!), created: true };
+          }),
+        ),
+      );
+      if (result.created) {
+        yield* emit({ swarmId, kind: "channel" });
+      }
+      return result.channel;
     }),
 
     createChannel: Effect.fn("BoardStore.createChannel")(function* (input) {
@@ -1278,7 +1637,7 @@ const make = Effect.gen(function* () {
               const rows = yield* sql<ChannelRow>`
               SELECT * FROM board_channels WHERE swarm_id = ${swarmId} ORDER BY created_at ASC, rowid ASC
             `;
-              return rows.map(decodeChannelRow);
+              return sortChannels(rows.map(decodeChannelRow));
             }),
           )
           .pipe(NodeSqliteClient.readOnly),
@@ -1300,6 +1659,47 @@ const make = Effect.gen(function* () {
         });
       }
       return decodeChannelRow(row);
+    }),
+
+    getChannelById: Effect.fn("BoardStore.getChannelById")(function* (swarmId, channelId) {
+      const rows = yield* sql<ChannelRow>`
+        SELECT * FROM board_channels
+        WHERE swarm_id = ${swarmId} AND channel_id = ${channelId}
+        LIMIT 1
+      `.pipe(NodeSqliteClient.readOnly, Effect.orDie);
+      const row = rows[0];
+      if (!row) {
+        return yield* new SwarmRequestError({
+          code: "not_found",
+          message: `Channel "${channelId}" was not found in swarm "${swarmId}".`,
+        });
+      }
+      return decodeChannelRow(row);
+    }),
+
+    getMessage: Effect.fn("BoardStore.getMessage")(function* (swarmId, messageId) {
+      return yield* mapTxError(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* requireSwarmRow(swarmId);
+              const rows = yield* sql<MessageRow>`
+                SELECT * FROM board_messages
+                WHERE swarm_id = ${swarmId} AND message_id = ${messageId}
+                LIMIT 1
+              `;
+              if (!rows[0]) {
+                return yield* new SwarmRequestError({
+                  code: "not_found",
+                  message: `Message "${messageId}" was not found in swarm "${swarmId}".`,
+                });
+              }
+              const enriched = yield* enrichTopLevelMessages(swarmId, [decodeMessageRow(rows[0])]);
+              return enriched[0]!;
+            }),
+          )
+          .pipe(NodeSqliteClient.readOnly),
+      );
     }),
 
     postMessage: Effect.fn("BoardStore.postMessage")(function* (input) {
@@ -1327,16 +1727,35 @@ const make = Effect.gen(function* () {
                 message: `Channel "${input.channelId}" was not found in swarm "${input.swarmId}".`,
               });
             }
+            let resolvedParentId: string | null = null;
             if (input.parentMessageId) {
-              const parentRows = yield* sql<{ readonly message_id: string }>`
-                SELECT message_id FROM board_messages
-                WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId} AND message_id = ${input.parentMessageId}
-              `;
-              if (parentRows.length === 0) {
-                return yield* new SwarmRequestError({
-                  code: "not_found",
-                  message: `Parent message "${input.parentMessageId}" was not found in channel "${input.channelId}".`,
-                });
+              let currentId = input.parentMessageId;
+              const visited = new Set<string>();
+              while (!visited.has(currentId)) {
+                visited.add(currentId);
+                const parentRows = yield* sql<{
+                  readonly message_id: string;
+                  readonly parent_message_id: string | null;
+                }>`
+                  SELECT message_id, parent_message_id FROM board_messages
+                  WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId} AND message_id = ${currentId}
+                  LIMIT 1
+                `;
+                const parentRow = parentRows[0];
+                if (!parentRow) {
+                  if (visited.size === 1) {
+                    return yield* new SwarmRequestError({
+                      code: "not_found",
+                      message: `Parent message "${input.parentMessageId}" was not found in channel "${input.channelId}".`,
+                    });
+                  }
+                  break;
+                }
+                resolvedParentId = parentRow.message_id;
+                if (parentRow.parent_message_id === null) {
+                  break;
+                }
+                currentId = parentRow.parent_message_id;
               }
             }
             const rows = yield* sql<MessageRow>`
@@ -1355,7 +1774,7 @@ const make = Effect.gen(function* () {
                 ${messageId},
                 ${input.swarmId},
                 ${input.channelId},
-                ${input.parentMessageId ?? null},
+                ${resolvedParentId},
                 ${input.authorThreadId ?? null},
                 ${input.authorLabel},
                 ${body},
@@ -1420,46 +1839,205 @@ const make = Effect.gen(function* () {
     listMessagesPage: Effect.fn("BoardStore.listMessagesPage")(function* (input) {
       const limit = Math.max(1, Math.min(input.limit ?? 20, 200));
       const fetchLimit = limit + 1;
+      const topLevelOnly = input.topLevelOnly === true;
       return yield* mapTxError(
         sql
           .withTransaction(
             Effect.gen(function* () {
               yield* requireSwarmRow(input.swarmId);
-              const rowsDesc = yield* input.channelId && input.afterIso
-                ? sql<MessageRow>`
-                  SELECT * FROM board_messages
-                  WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId} AND created_at > ${input.afterIso}
-                  ORDER BY created_at DESC, rowid DESC
-                  LIMIT ${fetchLimit}
-                `
-                : input.channelId
+              const rowsDesc = yield* topLevelOnly
+                ? input.channelId && input.afterIso
                   ? sql<MessageRow>`
                     SELECT * FROM board_messages
-                    WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId}
+                    WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId} AND parent_message_id IS NULL AND created_at > ${input.afterIso}
                     ORDER BY created_at DESC, rowid DESC
                     LIMIT ${fetchLimit}
                   `
-                  : input.afterIso
+                  : input.channelId
                     ? sql<MessageRow>`
                       SELECT * FROM board_messages
-                      WHERE swarm_id = ${input.swarmId} AND created_at > ${input.afterIso}
+                      WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId} AND parent_message_id IS NULL
                       ORDER BY created_at DESC, rowid DESC
                       LIMIT ${fetchLimit}
                     `
-                    : sql<MessageRow>`
+                    : input.afterIso
+                      ? sql<MessageRow>`
+                        SELECT * FROM board_messages
+                        WHERE swarm_id = ${input.swarmId} AND parent_message_id IS NULL AND created_at > ${input.afterIso}
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT ${fetchLimit}
+                      `
+                      : sql<MessageRow>`
+                        SELECT * FROM board_messages
+                        WHERE swarm_id = ${input.swarmId} AND parent_message_id IS NULL
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT ${fetchLimit}
+                      `
+                : input.channelId && input.afterIso
+                  ? sql<MessageRow>`
+                    SELECT * FROM board_messages
+                    WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId} AND created_at > ${input.afterIso}
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ${fetchLimit}
+                  `
+                  : input.channelId
+                    ? sql<MessageRow>`
                       SELECT * FROM board_messages
-                      WHERE swarm_id = ${input.swarmId}
+                      WHERE swarm_id = ${input.swarmId} AND channel_id = ${input.channelId}
                       ORDER BY created_at DESC, rowid DESC
                       LIMIT ${fetchLimit}
-                    `;
+                    `
+                    : input.afterIso
+                      ? sql<MessageRow>`
+                        SELECT * FROM board_messages
+                        WHERE swarm_id = ${input.swarmId} AND created_at > ${input.afterIso}
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT ${fetchLimit}
+                      `
+                      : sql<MessageRow>`
+                        SELECT * FROM board_messages
+                        WHERE swarm_id = ${input.swarmId}
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT ${fetchLimit}
+                      `;
               const hasMore = rowsDesc.length > limit;
-              const page = rowsDesc.slice(0, limit).toReversed().map(decodeMessageRow);
+              const page = yield* enrichTopLevelMessages(
+                input.swarmId,
+                rowsDesc.slice(0, limit).toReversed().map(decodeMessageRow),
+              );
               return { messages: page, hasMore };
             }),
           )
           .pipe(NodeSqliteClient.readOnly),
       );
     }),
+
+    listThreadReplies: Effect.fn("BoardStore.listThreadReplies")(function* (input) {
+      const limit = Math.max(1, Math.min(input.limit ?? 50, 200));
+      const fetchLimit = limit + 1;
+      return yield* mapTxError(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* requireSwarmRow(input.swarmId);
+              const initialRows = yield* sql<MessageRow>`
+                SELECT * FROM board_messages
+                WHERE swarm_id = ${input.swarmId} AND message_id = ${input.parentMessageId}
+                LIMIT 1
+              `;
+              const initialRow = initialRows[0];
+              if (!initialRow) {
+                return yield* new SwarmRequestError({
+                  code: "not_found",
+                  message: `Thread parent message "${input.parentMessageId}" was not found in swarm "${input.swarmId}".`,
+                });
+              }
+              let parentRow = initialRow;
+              const visited = new Set<string>([parentRow.message_id]);
+              while (
+                parentRow.parent_message_id !== null &&
+                !visited.has(parentRow.parent_message_id)
+              ) {
+                visited.add(parentRow.parent_message_id);
+                const nextRows = yield* sql<MessageRow>`
+                  SELECT * FROM board_messages
+                  WHERE swarm_id = ${input.swarmId} AND message_id = ${parentRow.parent_message_id}
+                  LIMIT 1
+                `;
+                if (!nextRows[0]) break;
+                parentRow = nextRows[0];
+              }
+              const rootParentId = parentRow.message_id;
+              const cursorSeq =
+                input.afterSeq !== undefined
+                  ? input.afterSeq
+                  : input.afterIso && input.afterMessageId
+                    ? ((yield* sql<{ readonly row_id: number }>`
+                          SELECT rowid AS row_id FROM board_messages
+                          WHERE swarm_id = ${input.swarmId} AND message_id = ${input.afterMessageId}
+                          LIMIT 1
+                        `)[0]?.row_id ?? null)
+                    : null;
+              type SequencedMessageRow = MessageRow & { readonly row_id: number };
+              const replyRows = yield* input.afterIso
+                ? cursorSeq !== null
+                  ? sql<SequencedMessageRow>`
+                      SELECT rowid AS row_id, * FROM board_messages
+                      WHERE swarm_id = ${input.swarmId}
+                        AND parent_message_id = ${rootParentId}
+                        AND (
+                          created_at > ${input.afterIso}
+                          OR (created_at = ${input.afterIso} AND rowid > ${cursorSeq})
+                        )
+                      ORDER BY created_at ASC, rowid ASC
+                      LIMIT ${fetchLimit}
+                    `
+                  : sql<SequencedMessageRow>`
+                      SELECT rowid AS row_id, * FROM board_messages
+                      WHERE swarm_id = ${input.swarmId}
+                        AND parent_message_id = ${rootParentId}
+                        AND created_at > ${input.afterIso}
+                      ORDER BY created_at ASC, rowid ASC
+                      LIMIT ${fetchLimit}
+                    `
+                : input.latest === true
+                  ? sql<SequencedMessageRow>`
+                      SELECT rowid AS row_id, * FROM board_messages
+                      WHERE swarm_id = ${input.swarmId} AND parent_message_id = ${rootParentId}
+                      ORDER BY created_at DESC, rowid DESC
+                      LIMIT ${fetchLimit}
+                    `
+                  : sql<SequencedMessageRow>`
+                      SELECT rowid AS row_id, * FROM board_messages
+                      WHERE swarm_id = ${input.swarmId} AND parent_message_id = ${rootParentId}
+                      ORDER BY created_at ASC, rowid ASC
+                      LIMIT ${fetchLimit}
+                    `;
+              const hasMore = replyRows.length > limit;
+              const sliced = replyRows.slice(0, limit);
+              const orderedRows =
+                input.latest === true && !input.afterIso ? sliced.toReversed() : sliced;
+              const replies = orderedRows.map(decodeMessageRow);
+              const lastOrderedRow = orderedRows.at(-1);
+              const nextCursor: BoardThreadCursor | null =
+                hasMore && lastOrderedRow
+                  ? {
+                      afterIso: IsoDateTime.make(lastOrderedRow.created_at),
+                      afterMessageId: lastOrderedRow.message_id,
+                      afterSeq: Number(lastOrderedRow.row_id),
+                    }
+                  : null;
+              const enrichedParent = (yield* enrichTopLevelMessages(input.swarmId, [
+                decodeMessageRow(parentRow),
+              ]))[0]!;
+              return { parent: enrichedParent, replies, hasMore, nextCursor };
+            }),
+          )
+          .pipe(NodeSqliteClient.readOnly),
+      );
+    }),
+
+    listThreadParticipantThreadIds: Effect.fn("BoardStore.listThreadParticipantThreadIds")(
+      function* (swarmId, parentMessageId) {
+        return yield* mapTxError(
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* requireSwarmRow(swarmId);
+                const rows = yield* sql<{ readonly author_thread_id: string }>`
+                  SELECT DISTINCT author_thread_id
+                  FROM board_messages
+                  WHERE swarm_id = ${swarmId}
+                    AND (message_id = ${parentMessageId} OR parent_message_id = ${parentMessageId})
+                    AND author_thread_id IS NOT NULL
+                `;
+                return rows.map((row) => ThreadId.make(row.author_thread_id));
+              }),
+            )
+            .pipe(NodeSqliteClient.readOnly),
+        );
+      },
+    ),
 
     createTask: Effect.fn("BoardStore.createTask")(function* (input) {
       const title = input.title.trim();
@@ -2625,6 +3203,166 @@ const make = Effect.gen(function* () {
       if (exists) {
         yield* emit({ swarmId, kind: "metrics" });
       }
+    }),
+
+    createAdvisorRun: Effect.fn("BoardStore.createAdvisorRun")(function* (input) {
+      const runId = yield* random.uuidV4();
+      const startedAt = input.startedAt ?? (yield* nowIso());
+      const run = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireSwarmRow(input.swarmId);
+            const rows = yield* sql<AdvisorRunRow>`
+              INSERT INTO swarm_advisor_runs (
+                run_id,
+                swarm_id,
+                thread_id,
+                trigger,
+                status,
+                outcome,
+                posted_message_id,
+                summary,
+                duration_ms,
+                started_at,
+                completed_at
+              )
+              VALUES (
+                ${runId},
+                ${input.swarmId},
+                ${input.threadId},
+                ${input.trigger},
+                'running',
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                ${startedAt},
+                NULL
+              )
+              RETURNING *
+            `;
+            return decodeAdvisorRunRow(rows[0]!);
+          }),
+        ),
+      );
+      yield* emit({ swarmId: input.swarmId, kind: "advisor" });
+      return run;
+    }),
+
+    markAdvisorRunPosted: Effect.fn("BoardStore.markAdvisorRunPosted")(function* (input) {
+      const updated = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireSwarmRow(input.swarmId);
+            const existing = yield* sql<AdvisorRunRow>`
+              SELECT * FROM swarm_advisor_runs
+              WHERE swarm_id = ${input.swarmId} AND thread_id = ${input.threadId}
+              ORDER BY started_at DESC, rowid DESC
+              LIMIT 1
+            `;
+            if (!existing[0]) return null;
+            const rows = yield* sql<AdvisorRunRow>`
+              UPDATE swarm_advisor_runs
+              SET outcome = 'posted',
+                  posted_message_id = ${input.messageId},
+                  summary = ${input.summary}
+              WHERE run_id = ${existing[0].run_id}
+              RETURNING *
+            `;
+            return rows[0] ? decodeAdvisorRunRow(rows[0]) : null;
+          }),
+        ),
+      );
+      if (updated) {
+        yield* emit({ swarmId: input.swarmId, kind: "advisor" });
+      }
+      return updated;
+    }),
+
+    completeAdvisorRun: Effect.fn("BoardStore.completeAdvisorRun")(function* (input) {
+      const completedAt = input.completedAt ?? (yield* nowIso());
+      const updated = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireSwarmRow(input.swarmId);
+            const existing = yield* sql<AdvisorRunRow>`
+              SELECT * FROM swarm_advisor_runs
+              WHERE swarm_id = ${input.swarmId} AND thread_id = ${input.threadId}
+              ORDER BY started_at DESC, rowid DESC
+              LIMIT 1
+            `;
+            const current = existing[0];
+            if (!current) return null;
+            const finalPostedMessageId =
+              input.postedMessageId === undefined
+                ? current.posted_message_id
+                : input.postedMessageId;
+            const finalOutcome =
+              input.status === "failed"
+                ? null
+                : input.outcome !== null
+                  ? input.outcome
+                  : current.posted_message_id !== null
+                    ? "posted"
+                    : null;
+            const finalSummary = input.summary === undefined ? current.summary : input.summary;
+            const durationMs =
+              input.durationMs === undefined ? current.duration_ms : input.durationMs;
+            const rows = yield* sql<AdvisorRunRow>`
+              UPDATE swarm_advisor_runs
+              SET status = ${input.status},
+                  outcome = ${finalOutcome},
+                  posted_message_id = ${finalPostedMessageId},
+                  summary = ${finalSummary},
+                  duration_ms = ${durationMs},
+                  completed_at = ${completedAt}
+              WHERE run_id = ${current.run_id}
+              RETURNING *
+            `;
+            return rows[0] ? decodeAdvisorRunRow(rows[0]) : null;
+          }),
+        ),
+      );
+      if (updated) {
+        yield* emit({ swarmId: input.swarmId, kind: "advisor" });
+      }
+      return updated;
+    }),
+
+    listAdvisorRuns: Effect.fn("BoardStore.listAdvisorRuns")(function* (swarmId, limit = 100) {
+      const clampedLimit = Math.max(1, Math.min(limit, 500));
+      return yield* mapTxError(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* requireSwarmRow(swarmId);
+              const rows = yield* sql<AdvisorRunRow>`
+                SELECT * FROM swarm_advisor_runs
+                WHERE swarm_id = ${swarmId}
+                ORDER BY started_at DESC, rowid DESC
+                LIMIT ${clampedLimit}
+              `;
+              return rows.map(decodeAdvisorRunRow);
+            }),
+          )
+          .pipe(NodeSqliteClient.readOnly),
+      );
+    }),
+
+    countAdvisorRuns: Effect.fn("BoardStore.countAdvisorRuns")(function* (swarmId) {
+      return yield* mapTxError(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* requireSwarmRow(swarmId);
+              const rows = yield* sql<{ readonly count: number }>`
+                SELECT COUNT(*) AS count FROM swarm_advisor_runs WHERE swarm_id = ${swarmId}
+              `;
+              return Number(rows[0]?.count ?? 0);
+            }),
+          )
+          .pipe(NodeSqliteClient.readOnly),
+      );
     }),
 
     purgeByRootThreadIds: Effect.fn("BoardStore.purgeByRootThreadIds")(function* (rootThreadIds) {

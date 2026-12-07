@@ -10,6 +10,7 @@ export type SwarmRailSection =
   | { readonly kind: "brief" }
   | { readonly kind: "tasks" }
   | { readonly kind: "chats" }
+  | { readonly kind: "advisor" }
   | { readonly kind: "quota" }
   | { readonly kind: "compute" }
   | { readonly kind: "channel"; readonly channelId: string };
@@ -34,6 +35,7 @@ export interface SwarmTabUiState {
   readonly section: SwarmRailSection;
   readonly taskFilter: BoardTaskStatus | "all";
   readonly selectedTaskId: string | null;
+  readonly openThreadMessageId: string | null;
   readonly agentFilter: SwarmAgentStatusFilter;
   readonly chartRange: SwarmChartTimeRange;
   readonly sidebarCollapsed: boolean | null;
@@ -43,6 +45,7 @@ const DEFAULT_SWARM_TAB_UI_STATE: SwarmTabUiState = {
   section: { kind: "dashboard" },
   taskFilter: "in_progress",
   selectedTaskId: null,
+  openThreadMessageId: null,
   agentFilter: "running",
   chartRange: { preset: "24h" },
   sidebarCollapsed: null,

@@ -4,7 +4,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { IsoDateTime, ProjectId, ThreadId } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
+  DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
   DEFAULT_SWARM_DEFAULTS,
+  SWARM_ADVISOR_TAG,
   SWARM_COORDINATOR_TAG,
   SWARM_DASHBOARD_TAG,
   SWARM_ROOT_TAG,
@@ -17,6 +19,7 @@ import {
   extractSwarmIdFromTags,
   extractSwarmWorkerKeyFromTags,
   hasRunningSwarmTag,
+  hasSwarmAdvisorTag,
   hasSwarmCoordinatorTag,
   hasSwarmDashboardTag,
   isSwarmThreadTag,
@@ -38,6 +41,7 @@ describe("swarm thread tags", () => {
         SWARM_RUNNING_TAG,
         SWARM_COORDINATOR_TAG,
         SWARM_DASHBOARD_TAG,
+        SWARM_ADVISOR_TAG,
         swarmWorkerKeyTag("w-2"),
         swarmDepthTag(1),
         swarmTagForId(swarmId),
@@ -46,15 +50,19 @@ describe("swarm thread tags", () => {
     expect(extractSwarmIdFromTags([SWARM_ROOT_TAG, SWARM_RUNNING_TAG])).toBeNull();
     expect(extractSwarmIdFromTags([SWARM_COORDINATOR_TAG, swarmDepthTag(1)])).toBeNull();
     expect(extractSwarmIdFromTags([SWARM_DASHBOARD_TAG, swarmWorkerKeyTag("W-1")])).toBeNull();
+    expect(extractSwarmIdFromTags([SWARM_ADVISOR_TAG])).toBeNull();
     expect(extractSwarmIdFromTags([SWARM_RUNNING_TAG])).toBeNull();
   });
 
-  it("extracts worker keys and dashboard tag helpers cleanly", () => {
+  it("extracts worker keys and dashboard/advisor tag helpers cleanly", () => {
     expect(hasSwarmDashboardTag(undefined)).toBe(false);
     expect(hasSwarmDashboardTag([SWARM_DASHBOARD_TAG, swarmTagForId("swarm-123")])).toBe(true);
+    expect(hasSwarmAdvisorTag(undefined)).toBe(false);
+    expect(hasSwarmAdvisorTag([SWARM_ADVISOR_TAG, swarmTagForId("swarm-123")])).toBe(true);
     expect(extractSwarmWorkerKeyFromTags(undefined)).toBeNull();
     expect(extractSwarmWorkerKeyFromTags([swarmWorkerKeyTag("w-7")])).toBe("W-7");
     expect(isSwarmThreadTag(SWARM_DASHBOARD_TAG)).toBe(true);
+    expect(isSwarmThreadTag(SWARM_ADVISOR_TAG)).toBe(true);
     expect(isSwarmThreadTag(swarmWorkerKeyTag("W-1"))).toBe(true);
   });
 
@@ -137,6 +145,8 @@ describe("swarm thread tags", () => {
     expect(decodedDefaults.modelBuckets).toEqual([]);
     expect(decodedDefaults.modelPolicyNote).toBe("");
     expect(decodedDefaults.dashboardModel).toBeNull();
+    expect(decodedDefaults.defaultAdvisorIntervalSec).toBe(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC);
+    expect(DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec).toBe(7200);
     expect(DEFAULT_SWARM_DEFAULTS.modelBuckets).toEqual([]);
   });
 });

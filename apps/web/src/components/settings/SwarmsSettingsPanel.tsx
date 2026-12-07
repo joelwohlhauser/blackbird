@@ -196,6 +196,55 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
+          title={gt`Default Advisor interval`}
+          description={gt`How often the read-only Swarm Advisor runs a fresh-context retrospective audit (in minutes, 15–1440; default 120).`}
+          resetAction={
+            (swarmDefaults.defaultAdvisorIntervalSec ??
+              DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec) !==
+            DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset default advisor interval`}
+                onClick={() =>
+                  patchDefaults({
+                    defaultAdvisorIntervalSec: DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                size="sm"
+                className="w-24"
+                min={15}
+                max={1440}
+                value={Math.round(
+                  (swarmDefaults.defaultAdvisorIntervalSec ??
+                    DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec) / 60,
+                )}
+                onChange={(e) => {
+                  const minutes = clampInt(
+                    Number(e.target.value),
+                    Math.round(
+                      (swarmDefaults.defaultAdvisorIntervalSec ??
+                        DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec) / 60,
+                    ),
+                    15,
+                    1440,
+                  );
+                  patchDefaults({ defaultAdvisorIntervalSec: minutes * 60 });
+                }}
+              />
+              <span className="text-xs text-muted-foreground">{gt`min`}</span>
+            </div>
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          settingKeys={["swarmDefaults"]}
           title={gt`Default max host CPU (%)`}
           description={gt`Default host CPU limit applied to new swarms on this environment.`}
           control={

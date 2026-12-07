@@ -1,4 +1,10 @@
-import type { ServerSettings, ThreadToolOverrides, ProjectId } from "@t3tools/contracts";
+import {
+  hasSwarmAdvisorTag,
+  hasSwarmDashboardTag,
+  type ProjectId,
+  type ServerSettings,
+  type ThreadToolOverrides,
+} from "@t3tools/contracts";
 
 import type { McpGatewayUpstream } from "./McpGateway.ts";
 import { REFERENCE } from "./mcpEnvironmentReferences.ts";
@@ -59,10 +65,18 @@ export const gatewayStillAllows = (
   thread: {
     readonly projectId: ProjectId | null;
     readonly toolOverrides?: ThreadToolOverrides | undefined;
+    readonly tags?: ReadonlyArray<string> | undefined;
   } | null,
   upstream: McpGatewayUpstream,
 ): boolean => {
-  if (!settings.mcpGatewayEnabled || thread === null) return false;
+  if (
+    !settings.mcpGatewayEnabled ||
+    thread === null ||
+    hasSwarmAdvisorTag(thread.tags) ||
+    hasSwarmDashboardTag(thread.tags)
+  ) {
+    return false;
+  }
   const server = resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers.find(
     (candidate) => candidate.name === upstream.name,
   );
@@ -83,7 +97,14 @@ export const gatewayCandidate = (
   thread: Parameters<typeof gatewayStillAllows>[1],
   name: string,
 ): McpGatewayUpstream | undefined => {
-  if (!settings.mcpGatewayEnabled || thread === null) return undefined;
+  if (
+    !settings.mcpGatewayEnabled ||
+    thread === null ||
+    hasSwarmAdvisorTag(thread.tags) ||
+    hasSwarmDashboardTag(thread.tags)
+  ) {
+    return undefined;
+  }
   const server = resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers.find(
     (candidate) => candidate.name === name,
   );

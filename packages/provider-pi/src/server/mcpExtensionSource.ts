@@ -523,11 +523,17 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     // model-only keeps it out of codemode; it hides its own declaration.
     const prefixes = supportsExposure ? ["mcp__blackbird__", ALIAS_PREFIX] : ["mcp__blackbird__"];
     readOnlyMcpTools.clear();
+    const allowSwarmBoardTools = env("T3_PI_ALLOW_SWARM_BOARD_TOOLS") === "1";
     for (const tool of catalog) {
       const name = tool.name;
       for (const prefix of prefixes) {
         const toolName = \`\${prefix}\${name}\`;
-        if (tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
+        if (
+          tool.annotations?.readOnlyHint === true ||
+          (allowSwarmBoardTools && (name === "board" || name === "swarm"))
+        ) {
+          readOnlyMcpTools.add(toolName);
+        }
         const isAlias = prefix === ALIAS_PREFIX;
         const exposure = isAlias ? "model-only" : isDeferred(name) ? "deferred" : "direct";
         pi.registerTool({

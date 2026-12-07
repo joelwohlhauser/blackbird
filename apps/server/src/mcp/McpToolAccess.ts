@@ -1,5 +1,7 @@
 import {
   type EnvironmentId,
+  hasSwarmAdvisorTag,
+  hasSwarmDashboardTag,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -134,14 +136,48 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+const assertNotReadOnlySwarmRole = (
+  caller: Caller,
+  options?: { readonly allowSwarmAdvisor?: boolean | undefined },
+) => {
+  const tags = caller.caller?.tags;
+  if (hasSwarmDashboardTag(tags)) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "The Swarm Dashboard Reporter is strictly read-only and cannot invoke write tools.",
+      }),
+    );
+  }
+  if (hasSwarmAdvisorTag(tags) && options?.allowSwarmAdvisor !== true) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "The Swarm Advisor is strictly read-only and advisory-only; it may only post advice to #advisor.",
+      }),
+    );
+  }
+  return Effect.void;
+};
+
 const writingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
   Effect.tap(assertLiveCaller),
+  Effect.tap((caller) => assertNotReadOnlySwarmRole(caller)),
+);
+
+const writingCallerAllowingAdvisor = refuseReadOnlyClient.pipe(
+  Effect.andThen(loadCaller()),
+  Effect.tap(assertLiveCaller),
+  Effect.tap((caller) => assertNotReadOnlySwarmRole(caller, { allowSwarmAdvisor: true })),
 );
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
+  Effect.tap((caller) => assertNotReadOnlySwarmRole(caller)),
 );
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
@@ -219,15 +255,21 @@ export const writesOwnerWork = <P, A, E, R>(
 };
 
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
-export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
+export const writesWithCapability = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowSwarmAdvisor?: boolean | undefined },
+) => {
+  const callerCheck =
+    options?.allowSwarmAdvisor === true ? writingCallerAllowingAdvisor : writingCaller;
+  return declare(
     (params: P) =>
-      writingCaller.pipe(
+      callerCheck.pipe(
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    () => callerCheck,
   );
+};
 
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,

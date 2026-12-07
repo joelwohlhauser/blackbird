@@ -188,11 +188,16 @@ export function antigravitySessionMode(
 
 // Only calls that name T3's server: before agy 1.5.8 "Running <tool>" names no server, so another
 // MCP server's tool of the same name would pass.
-const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
+const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_(?:t3-code|blackbird)_(?<tool>[A-Za-z0-9_]+)\??$/;
 
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
 const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
+
+const ANTIGRAVITY_SWARM_ADVISOR_TOOLS = new Set(["board", "t3_board", "swarm", "t3_swarm"]);
+
+const isAntigravityT3McpServerName = (value: unknown): boolean =>
+  value === "t3-code" || value === "blackbird";
 
 const isAntigravityT3McpTool = (
   tool: string,
@@ -209,26 +214,61 @@ const isAntigravityT3McpTool = (
   );
 };
 
+const isAntigravitySwarmAdvisorMcpTool = (
+  tool: string,
+  toolArgs: Record<string, unknown> | undefined,
+): boolean => {
+  if (ANTIGRAVITY_SWARM_ADVISOR_TOOLS.has(tool) || tool === TOOL_SEARCH) return true;
+  if (tool !== TOOL_CALL) return false;
+  const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
+  return ANTIGRAVITY_SWARM_ADVISOR_TOOLS.has(target);
+};
+
 function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionRequest): boolean {
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
+  if (typeof rawInput?.CommandLine === "string") return false;
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
   if (proxiedTool !== undefined) {
     return (
-      rawInput?.ServerName === "t3-code" &&
-      rawInput.ToolName === proxiedTool &&
+      isAntigravityT3McpServerName(rawInput?.ServerName) &&
+      rawInput?.ToolName === proxiedTool &&
       isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
     );
   }
-  if (typeof rawInput?.CommandLine === "string") return false;
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
   return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
+}
+
+function isAntigravitySwarmAdvisorMcpRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  const title = request.toolCall.title?.trim() ?? "";
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  if (typeof rawInput?.CommandLine === "string") return false;
+  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  if (proxiedTool !== undefined) {
+    return (
+      isAntigravityT3McpServerName(rawInput?.ServerName) &&
+      rawInput?.ToolName === proxiedTool &&
+      isAntigravitySwarmAdvisorMcpTool(proxiedTool, unknownRecord(rawInput.Arguments))
+    );
+  }
+  const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
+  return tool !== undefined && isAntigravitySwarmAdvisorMcpTool(tool, rawInput);
 }
 
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
+  context?: { readonly allowReadOnlySwarmBoardTools?: boolean | undefined },
 ) {
+  if (
+    context?.allowReadOnlySwarmBoardTools === true &&
+    isAntigravitySwarmAdvisorMcpRequest(request)
+  ) {
+    return "allow";
+  }
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
   // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.

@@ -415,8 +415,14 @@ type TurnTerminal =
 type Rule = Permission.Rule;
 type RulesPolicy = Pick<
   ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  "runtimeMode" | "interactionMode" | "workspace"
+  "runtimeMode" | "interactionMode" | "workspace" | "sandboxPolicy"
 >;
+
+const isReadOnlySandboxPolicy = (sandboxPolicy: unknown): boolean =>
+  typeof sandboxPolicy === "object" &&
+  sandboxPolicy !== null &&
+  "type" in sandboxPolicy &&
+  (sandboxPolicy as { readonly type?: unknown }).type === "readOnly";
 type NativeForm = EventOf<"form.created">["data"]["form"];
 
 interface PendingRequest {
@@ -501,7 +507,7 @@ interface UserToolRules {
   readonly disabledSkills: ReadonlyArray<string>;
 }
 
-const sessionRules = (
+export const sessionRules = (
   policy: RulesPolicy,
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
@@ -525,9 +531,11 @@ const sessionRules = (
           })),
       ]),
   ...grants,
-  // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
-  ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
-  ...paths,
+  // Read-only sandboxes (e.g. Swarm Advisor) unconditionally deny edits without re-allowing plan paths.
+  // Normal plan mode denies general edits while re-allowing plan paths.
+  ...(isReadOnlySandboxPolicy(policy.sandboxPolicy)
+    ? [rule("edit", "deny")]
+    : [...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []), ...paths]),
   ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
   // Skills the user switched off follow every allow, including saved grants.
   ...userTools.disabledSkills.map((name): Rule => ({

@@ -1,9 +1,11 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  type BoardGetThreadResult,
   type BoardTaskPriority,
   type BoardTaskStatus,
   DEFAULT_SWARM_DEFAULTS,
   type EnvironmentId,
+  type IsoDateTime,
   type ScopedThreadRef,
   type SwarmControlAction,
   type SwarmLimits,
@@ -13,9 +15,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import * as Cause from "effect/Cause";
 import { useGT } from "gt-react";
 import {
   BotIcon,
+  CompassIcon,
   CpuIcon,
   FileTextIcon,
   GaugeIcon,
@@ -43,7 +47,9 @@ import { selectSwarmTabUiState, type SwarmRailSection, useSwarmTabStore } from "
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SwarmAdvisorPanel } from "./SwarmAdvisorPanel";
 import { SwarmBriefPanel } from "./SwarmBriefPanel";
 import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
 import { SwarmChatsPanel } from "./SwarmChatsPanel";
@@ -87,6 +93,8 @@ function sectionTitle(
       return gt`Tasks`;
     case "chats":
       return gt`Agents`;
+    case "advisor":
+      return gt`Advisor`;
     case "quota":
       return gt`Quota`;
     case "compute":
@@ -108,7 +116,18 @@ export interface SwarmTabViewContentProps {
   readonly onPostMessage: (input: {
     readonly channelId: string;
     readonly body: string;
+    readonly parentMessageId?: string | null | undefined;
   }) => Promise<void>;
+  readonly onLoadThread?:
+    | ((
+        parentMessageId: string,
+        options?: {
+          readonly afterIso?: IsoDateTime | undefined;
+          readonly afterMessageId?: string | undefined;
+          readonly afterSeq?: number | undefined;
+        },
+      ) => Promise<BoardGetThreadResult | null>)
+    | undefined;
   readonly onCreateTask: (input: {
     readonly title: string;
     readonly description: string;
@@ -122,6 +141,8 @@ export interface SwarmTabViewContentProps {
   readonly onAddComment: (taskId: string, body: string) => Promise<void>;
   readonly onOpenChat: (threadId: ThreadId) => void;
   readonly onRefreshDashboard?: (() => Promise<void>) | undefined;
+  readonly onRunAdvisor?: (() => Promise<void>) | undefined;
+  readonly onSetAdvisorInterval?: ((intervalSec: number) => Promise<void>) | undefined;
   readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
   readonly modelPolicyNote?: string | undefined;
   readonly cwd?: string | undefined;
@@ -136,11 +157,14 @@ export function SwarmTabViewContent({
   onUpdateBrief,
   onCreateChannel,
   onPostMessage,
+  onLoadThread,
   onCreateTask,
   onUpdateTask,
   onAddComment,
   onOpenChat,
   onRefreshDashboard,
+  onRunAdvisor,
+  onSetAdvisorInterval,
   modelBuckets,
   modelPolicyNote,
   cwd,
@@ -219,9 +243,21 @@ export function SwarmTabViewContent({
       : 0;
   const isCompactMain = mainWidth > 0 && mainWidth < COMPACT_MAIN_PX;
 
-  const setSection = (next: SwarmRailSection) => {
+  const setSection = (
+    next: SwarmRailSection,
+    options?: { readonly openThreadMessageId?: string | null | undefined },
+  ) => {
     const wasDrawerOpen = drawerOpen;
-    patchSwarmUiState(storageKey, { section: next });
+    const channelChanged =
+      next.kind === "channel" && section.kind === "channel" && next.channelId !== section.channelId;
+    patchSwarmUiState(storageKey, {
+      section: next,
+      ...(options?.openThreadMessageId !== undefined
+        ? { openThreadMessageId: options.openThreadMessageId }
+        : channelChanged
+          ? { openThreadMessageId: null }
+          : {}),
+    });
     if (wasDrawerOpen) {
       closeDrawer(false);
       window.requestAnimationFrame(() => {
@@ -252,10 +288,20 @@ export function SwarmTabViewContent({
     if (quota.enabled) activeQuotaCount += 1;
   }
   const participantChats = chats.filter((chat) => !chat.isOrchestrator);
+  const advisorRuns = snapshot.advisorRuns ?? [];
+  const advisorChannel = channels.find((c) => c.name === "advisor") ?? null;
   const activeChannel =
     section.kind === "channel"
       ? (channels.find((c) => c.id === section.channelId) ?? channels[0] ?? null)
       : null;
+
+  const openAdvisorMessage = (messageId: string) => {
+    if (!advisorChannel) return;
+    setSection(
+      { kind: "channel", channelId: advisorChannel.id },
+      { openThreadMessageId: messageId },
+    );
+  };
 
   const closeAddChannel = () => {
     setNewChannelName("");
@@ -381,6 +427,27 @@ export function SwarmTabViewContent({
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
               {participantChats.length}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection({ kind: "advisor" })}
+            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+              section.kind === "advisor"
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <CompassIcon className="size-3.5" />
+              {gt`Advisor`}
+            </span>
+            {snapshot.advisorRunning ? (
+              <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-warning" />
+            ) : advisorRuns.length > 0 ? (
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
+                {advisorRuns.length}
+              </span>
+            ) : null}
           </button>
         </section>
 
@@ -795,11 +862,31 @@ export function SwarmTabViewContent({
               environmentId={environmentId}
               threadRef={threadRef}
             />
+          ) : section.kind === "advisor" ? (
+            <SwarmAdvisorPanel
+              swarmStatus={swarm.status}
+              rootThreadId={swarm.rootThreadId}
+              advisorIntervalSec={swarm.advisorIntervalSec}
+              nextAdvisorAt={swarm.nextAdvisorAt}
+              advisorRunning={snapshot.advisorRunning === true}
+              advisorRuns={advisorRuns}
+              messages={messages}
+              onRunAdvisor={onRunAdvisor}
+              onSetAdvisorInterval={onSetAdvisorInterval}
+              onOpenAdvisorMessage={advisorChannel ? openAdvisorMessage : undefined}
+              onOpenChat={onOpenChat}
+            />
           ) : section.kind === "channel" ? (
             <SwarmChannelsPanel
               channel={activeChannel}
               messages={messages}
               onPostMessage={onPostMessage}
+              onLoadThread={onLoadThread}
+              openThreadMessageId={uiState.openThreadMessageId}
+              onOpenThreadMessageIdChange={(openThreadMessageId) =>
+                patchSwarmUiState(storageKey, { openThreadMessageId })
+              }
+              isCompact={isCompactMain}
               cwd={cwd}
               environmentId={environmentId}
               threadRef={threadRef}
@@ -839,10 +926,13 @@ export function SwarmTabView({
   const controlSwarm = useAtomCommand(swarmEnvironment.control);
   const createChannel = useAtomCommand(swarmEnvironment.createChannel);
   const postMessage = useAtomCommand(swarmEnvironment.postMessage);
+  const getThread = useAtomCommand(swarmEnvironment.getThread);
   const createTask = useAtomCommand(swarmEnvironment.createTask);
   const updateTask = useAtomCommand(swarmEnvironment.updateTask);
   const addComment = useAtomCommand(swarmEnvironment.addTaskComment);
   const refreshDashboard = useAtomCommand(swarmEnvironment.refreshDashboard);
+  const runAdvisor = useAtomCommand(swarmEnvironment.runAdvisor);
+  const setAdvisorInterval = useAtomCommand(swarmEnvironment.setAdvisorInterval);
   const swarmDefaults = useEnvironmentSettings(
     environmentId,
     (s) => s.swarmDefaults ?? DEFAULT_SWARM_DEFAULTS,
@@ -875,16 +965,34 @@ export function SwarmTabView({
           input: { swarmId: snapshot.swarm.id, name, description },
         });
       }}
-      onPostMessage={async ({ channelId, body }) => {
-        await postMessage({
+      onPostMessage={async ({ channelId, body, parentMessageId }) => {
+        const result = await postMessage({
           environmentId,
           input: {
             swarmId: snapshot.swarm.id,
             channelId,
             body,
-            parentMessageId: null,
+            parentMessageId: parentMessageId ?? null,
           },
         });
+        if (result._tag !== "Success") {
+          throw new Error("Failed to post message.");
+        }
+      }}
+      onLoadThread={async (parentMessageId, options) => {
+        const result = await getThread({
+          environmentId,
+          input: {
+            swarmId: snapshot.swarm.id,
+            parentMessageId,
+            ...(options?.afterIso !== undefined ? { afterIso: options.afterIso } : {}),
+            ...(options?.afterMessageId !== undefined
+              ? { afterMessageId: options.afterMessageId }
+              : {}),
+            ...(options?.afterSeq !== undefined ? { afterSeq: options.afterSeq } : {}),
+          },
+        });
+        return result._tag === "Success" ? result.value : null;
       }}
       onCreateTask={async ({ title, description, priority }) => {
         await createTask({
@@ -921,6 +1029,38 @@ export function SwarmTabView({
           environmentId,
           input: { swarmId: snapshot.swarm.id },
         });
+      }}
+      onRunAdvisor={async () => {
+        const result = await runAdvisor({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id },
+        });
+        if (result._tag === "Failure") {
+          const err = Cause.squash(result.cause);
+          const description =
+            err instanceof Error && err.message.trim().length > 0 ? err.message : undefined;
+          toastManager.add({
+            type: "error",
+            title: gt`Could not run Advisor`,
+            ...(description ? { description } : {}),
+          });
+        }
+      }}
+      onSetAdvisorInterval={async (intervalSec) => {
+        const result = await setAdvisorInterval({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id, intervalSec },
+        });
+        if (result._tag === "Failure") {
+          const err = Cause.squash(result.cause);
+          const description =
+            err instanceof Error && err.message.trim().length > 0 ? err.message : undefined;
+          toastManager.add({
+            type: "error",
+            title: gt`Could not update Advisor cadence`,
+            ...(description ? { description } : {}),
+          });
+        }
       }}
       modelBuckets={swarmDefaults.modelBuckets}
       modelPolicyNote={swarmDefaults.modelPolicyNote}

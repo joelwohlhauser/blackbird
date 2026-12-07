@@ -811,6 +811,26 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     );
   });
 
+  it("allows Swarm Advisor board and swarm tools in a read-only sandbox without pre-approving other mutating tools", () => {
+    const threadId = ThreadId.make("thread-claude-mcp-advisor-read-only");
+    const mcpSession = mcpSessionFor(threadId);
+    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession,
+      readOnlySandbox: true,
+      allowedTools: [...ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS],
+      extraMcpAllowedTools: ["mcp__t3-code__t3_board", "mcp__t3-code__t3_swarm"],
+    });
+
+    assert.include(overrides.allowedTools ?? [], rebrand("mcp__t3-code__t3_board"));
+    assert.include(overrides.allowedTools ?? [], rebrand("mcp__t3-code__t3_swarm"));
+    assert.isFalse(
+      overrides.allowedTools?.includes(rebrand(ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_WILDCARD)),
+    );
+    assert.isFalse(overrides.allowedTools?.includes(rebrand("mcp__t3-code__t3_delegate_task")));
+    assert.isFalse(overrides.allowedTools?.includes("Bash"));
+    assert.isFalse(overrides.allowedTools?.includes("Edit"));
+  });
+
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = mcpSessionFor(threadId);

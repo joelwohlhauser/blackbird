@@ -2,6 +2,7 @@ import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   extractSwarmIdFromTags,
+  hasSwarmAdvisorTag,
   hasSwarmCoordinatorTag,
   hasSwarmDashboardTag,
   isDelegatedAppThread,
@@ -2276,13 +2277,19 @@ export const layer: Layer.Layer<
                     input.appThread.tags?.includes(SWARM_ROOT_TAG) === true ||
                     data.swarm.rootThreadId === input.run.threadId;
                   const isDashboard = !isRoot && hasSwarmDashboardTag(input.appThread.tags);
+                  const isAdvisor =
+                    !isRoot && !isDashboard && hasSwarmAdvisorTag(input.appThread.tags);
                   const isCoordinator =
-                    !isRoot && !isDashboard && hasSwarmCoordinatorTag(input.appThread.tags);
+                    !isRoot &&
+                    !isDashboard &&
+                    !isAdvisor &&
+                    hasSwarmCoordinatorTag(input.appThread.tags);
                   return buildSwarmAgentContext(data, {
                     threadId: input.run.threadId,
                     isRoot,
                     isCoordinator,
                     isDashboard,
+                    isAdvisor,
                     ...(swarmDefaults
                       ? {
                           modelPolicy: {
@@ -2301,6 +2308,17 @@ export const layer: Layer.Layer<
             ? `${baseInstructions}\n\n${swarmContext}`
             : swarmContext
           : baseInstructions;
+        const isSwarmAdvisorThread =
+          hasSwarmAdvisorTag(input.appThread.tags) &&
+          input.appThread.tags?.includes(SWARM_ROOT_TAG) !== true;
+        const effectiveRuntimePolicy = isSwarmAdvisorThread
+          ? {
+              ...input.runtimePolicy,
+              runtimeMode: "approval-required" as const,
+              sandboxPolicy: { type: "readOnly" },
+              ...(input.session.driver === "codex" ? { approvalPolicy: "never" } : {}),
+            }
+          : input.runtimePolicy;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2322,7 +2340,7 @@ export const layer: Layer.Layer<
           modelSelection: swarmId
             ? stripSwarmFastModeOptions(input.modelSelection)
             : input.modelSelection,
-          runtimePolicy: input.runtimePolicy,
+          runtimePolicy: effectiveRuntimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(instructions.length === 0 ? {} : { agentInstructions: instructions }),
         };

@@ -62,6 +62,8 @@ export async function loadMcpBridge(
     readonly activatesOnRegistration?: boolean;
     readonly allowsTool?: (name: string) => boolean;
     readonly runtimeMode?: string;
+    readonly allowSwarmBoardTools?: boolean;
+    readonly includeSwarmTools?: boolean;
     readonly inputSchema?: Record<string, unknown>;
   } = {},
 ) {
@@ -88,6 +90,20 @@ export async function loadMcpBridge(
       description: "Check delegated work.",
       annotations: { readOnlyHint: false },
     },
+    ...(options.includeSwarmTools
+      ? [
+          {
+            name: "board",
+            description: "Read and post to the swarm board.",
+            annotations: { readOnlyHint: false, destructiveHint: true },
+          },
+          {
+            name: "swarm",
+            description: "Inspect swarm state.",
+            annotations: { readOnlyHint: false, destructiveHint: true },
+          },
+        ]
+      : []),
     { name: "preview_snapshot", description: "Inspect the collaborative browser." },
   ].map((tool) => ({
     ...tool,
@@ -107,6 +123,7 @@ export async function loadMcpBridge(
         T3_MCP_BEARER_TOKEN: "fixture-token",
         T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
         T3_PI_RUNTIME_MODE: options.runtimeMode,
+        ...(options.allowSwarmBoardTools ? { T3_PI_ALLOW_SWARM_BOARD_TOOLS: "1" } : {}),
       },
     },
     AbortSignal,

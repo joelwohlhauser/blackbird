@@ -53,6 +53,16 @@ export function createSwarmEnvironmentAtoms<R, E>(
       tag: WS_METHODS.swarmRefreshDashboard,
       scheduler: mutationScheduler,
     }),
+    runAdvisor: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:swarm:run-advisor",
+      tag: WS_METHODS.swarmRunAdvisor,
+      scheduler: mutationScheduler,
+    }),
+    setAdvisorInterval: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:swarm:set-advisor-interval",
+      tag: WS_METHODS.swarmSetAdvisorInterval,
+      scheduler: mutationScheduler,
+    }),
     control: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:swarm:control",
       tag: WS_METHODS.swarmControl,
@@ -76,6 +86,10 @@ export function createSwarmEnvironmentAtoms<R, E>(
       label: "environment-data:board:post-message",
       tag: WS_METHODS.boardPostMessage,
       scheduler: mutationScheduler,
+    }),
+    getThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:board:get-thread",
+      tag: WS_METHODS.boardGetThread,
     }),
     createTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:board:create-task",

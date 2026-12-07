@@ -205,6 +205,62 @@ describe("Antigravity Auto", () => {
       }
     },
   );
+
+  it("allows only Blackbird board/swarm MCP calls for read-only Swarm Advisor threads", () => {
+    const advisorPolicy = {
+      runtimeMode: "approval-required" as const,
+      sandboxPolicy: { type: "readOnly" },
+      cwd: "/workspace",
+    };
+    const request = (
+      title: string,
+      kind: EffectAcpSchema.ToolKind,
+      rawInput?: Record<string, unknown>,
+    ): EffectAcpSchema.RequestPermissionRequest => ({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "call-1", title, kind, rawInput },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+
+    for (const permitted of [
+      request("Run mcp_blackbird_board?", "execute", { action: "post", channel: "advisor" }),
+      request("Run mcp_t3-code_board?", "other", { action: "read" }),
+      request("Run mcp_blackbird_swarm?", "execute", { action: "status" }),
+      request("Run mcp_blackbird_tool_search?", "execute", { query: "board" }),
+      request("MCP Tool board", "execute", { ServerName: "blackbird", ToolName: "board" }),
+      request("MCP Tool tool_call", "execute", {
+        ServerName: "blackbird",
+        ToolName: "tool_call",
+        Arguments: { name: "board", arguments: { action: "post" } },
+      }),
+    ]) {
+      expect(
+        antigravityPermissionDisposition(advisorPolicy, permitted, {
+          allowReadOnlySwarmBoardTools: true,
+        }),
+      ).toBe("allow");
+      // Normal read-only approval-required threads never auto-allow board/swarm.
+      expect(antigravityPermissionDisposition(advisorPolicy, permitted)).not.toBe("allow");
+    }
+
+    for (const blocked of [
+      request("Run mcp_blackbird_delegate_task?", "execute"),
+      request("Run mcp_github_create_issue?", "execute"),
+      request("Run mcp_blackbird_board?", "execute", { CommandLine: "rm -rf ." }),
+      request("MCP Tool board", "execute", {
+        ServerName: "blackbird",
+        ToolName: "board",
+        CommandLine: "rm -rf .",
+      }),
+      request("Edit", "edit", { path: "/workspace/file.ts" }),
+    ]) {
+      expect(
+        antigravityPermissionDisposition(advisorPolicy, blocked, {
+          allowReadOnlySwarmBoardTools: true,
+        }),
+      ).not.toBe("allow");
+    }
+  });
 });
 
 describe("applyAntigravityAcpModelSelection", () => {

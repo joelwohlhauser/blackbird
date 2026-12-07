@@ -532,6 +532,8 @@ import {
   BoardChannel,
   BoardCreateChannelInput,
   BoardCreateTaskInput,
+  BoardGetThreadInput,
+  BoardGetThreadResult,
   BoardMessage,
   BoardPostMessageInput,
   BoardTask,
@@ -549,6 +551,8 @@ import {
   SwarmRemoveWorktreesInput,
   SwarmRemoveWorktreesResult,
   SwarmRequestError,
+  SwarmRunAdvisorInput,
+  SwarmSetAdvisorIntervalInput,
   SwarmSnapshot,
   SwarmSubscribeInput,
   SwarmUpdateBriefInput,
@@ -746,12 +750,15 @@ export const WS_METHODS = {
   swarmUpdateLimits: "swarm.updateLimits",
   swarmUpdateBrief: "swarm.updateBrief",
   swarmRefreshDashboard: "swarm.refreshDashboard",
+  swarmRunAdvisor: "swarm.runAdvisor",
+  swarmSetAdvisorInterval: "swarm.setAdvisorInterval",
   swarmControl: "swarm.control",
   swarmListDirtyWorktrees: "swarm.listDirtyWorktrees",
   swarmRemoveWorktrees: "swarm.removeWorktrees",
   swarmSubscribe: "swarm.subscribe",
   boardCreateChannel: "board.createChannel",
   boardPostMessage: "board.postMessage",
+  boardGetThread: "board.getThread",
   boardCreateTask: "board.createTask",
   boardUpdateTask: "board.updateTask",
   boardAddTaskComment: "board.addTaskComment",
@@ -2740,6 +2747,18 @@ const WsSwarmRefreshDashboardRpc = Rpc.make(WS_METHODS.swarmRefreshDashboard, {
   error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsSwarmRunAdvisorRpc = Rpc.make(WS_METHODS.swarmRunAdvisor, {
+  payload: SwarmRunAdvisorInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsSwarmSetAdvisorIntervalRpc = Rpc.make(WS_METHODS.swarmSetAdvisorInterval, {
+  payload: SwarmSetAdvisorIntervalInput,
+  success: SwarmSnapshot,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsSwarmControlRpc = Rpc.make(WS_METHODS.swarmControl, {
   payload: SwarmControlInput,
   success: SwarmSnapshot,
@@ -2774,6 +2793,12 @@ const WsBoardCreateChannelRpc = Rpc.make(WS_METHODS.boardCreateChannel, {
 const WsBoardPostMessageRpc = Rpc.make(WS_METHODS.boardPostMessage, {
   payload: BoardPostMessageInput,
   success: BoardMessage,
+  error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardGetThreadRpc = Rpc.make(WS_METHODS.boardGetThread, {
+  payload: BoardGetThreadInput,
+  success: BoardGetThreadResult,
   error: Schema.Union([SwarmRequestError, EnvironmentAuthorizationError]),
 });
 
@@ -2997,12 +3022,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsSwarmUpdateLimitsRpc,
   WsSwarmUpdateBriefRpc,
   WsSwarmRefreshDashboardRpc,
+  WsSwarmRunAdvisorRpc,
+  WsSwarmSetAdvisorIntervalRpc,
   WsSwarmControlRpc,
   WsSwarmListDirtyWorktreesRpc,
   WsSwarmRemoveWorktreesRpc,
   WsSwarmSubscribeRpc,
   WsBoardCreateChannelRpc,
   WsBoardPostMessageRpc,
+  WsBoardGetThreadRpc,
   WsBoardCreateTaskRpc,
   WsBoardUpdateTaskRpc,
   WsBoardAddTaskCommentRpc,

@@ -324,4 +324,27 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(dashboardPrompt, "NEVER edit files");
   assert.include(dashboardPrompt, "ask user questions");
   assert.include(dashboardPrompt, "<!doctype html><html>...</html>");
+
+  const advisorPrompt = buildSwarmAgentContext(withProviders, {
+    threadId: ThreadId.make("thread-advisor-1"),
+    isRoot: false,
+    isAdvisor: true,
+  });
+  assert.include(advisorPrompt, "Swarm Advisor");
+  assert.include(advisorPrompt, "strictly read-only");
+  assert.include(advisorPrompt, "Default to silence");
+  assert.include(advisorPrompt, 'board(action="post", channel="advisor"');
+
+  // Orchestrator includes #advisor mandatory thread-reply rule + 1-level threading instructions.
+  assert.include(rootPrompt, "`#advisor` channel & mandatory threaded replies");
+  assert.include(rootPrompt, "MUST ALWAYS reply to every Advisor message");
+  assert.include(rootPrompt, "does NOT wake the Advisor");
+  assert.include(rootPrompt, "1-level threaded");
+
+  // Worker includes early high-signal mid-run alert rules + strict anti-noise guardrail.
+  assert.include(workerPrompt, "Early high-signal mid-run alerts");
+  assert.include(workerPrompt, "major breakthrough");
+  assert.include(workerPrompt, "reusable tool");
+  assert.include(workerPrompt, "Never post routine status updates");
+  assert.include(workerPrompt, "parentMessageId");
 });

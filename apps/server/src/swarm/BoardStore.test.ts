@@ -1,5 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Duration from "effect/Duration";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import {
@@ -12,6 +14,7 @@ import {
   ThreadId,
   defaultSwarmLimitsFromDefaults,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -248,7 +251,7 @@ it.effect("manages channels, messages, comments, metric pruning, and root-thread
     });
 
     const data = yield* store.listSwarmData(swarm.id);
-    assert.equal(data.channels.length, 2);
+    assert.equal(data.channels.length, 3);
     assert.equal(data.messages.length, 2);
     assert.equal(data.comments.length, 1);
     // Older than 7d sample was pruned while 36h sample was retained.
@@ -718,10 +721,11 @@ it.effect(
       // Insert 300 historical points spanning days 0..6.9 plus all 241 inclusive 30s points in the last 2h.
       const historicalCount = 300;
       const historicalSpanMs = recentStartMs - 30_000 - startMs;
+      const isoAt = (ms: number) => IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
       for (let i = 0; i < historicalCount; i++) {
         const ts = startMs + Math.round((i * historicalSpanMs) / (historicalCount - 1));
         yield* store.appendMetricSample(swarm.id, {
-          sampledAt: IsoDateTime.make(new Date(ts).toISOString()),
+          sampledAt: isoAt(ts),
           cpuPercent: (i % 80) + 10,
           memoryPercent: 40,
           providerWeeklyPercent: { codex: Math.min(100, Math.round((i / historicalCount) * 60)) },
@@ -730,7 +734,7 @@ it.effect(
       for (let i = 0; i <= 240; i++) {
         const ts = recentStartMs + i * 30_000;
         yield* store.appendMetricSample(swarm.id, {
-          sampledAt: IsoDateTime.make(new Date(ts).toISOString()),
+          sampledAt: isoAt(ts),
           cpuPercent: 50 + (i % 20),
           memoryPercent: 45,
           providerWeeklyPercent: { codex: 60 + Math.round((i / 240) * 30) },
@@ -739,13 +743,423 @@ it.effect(
 
       const data = yield* store.listSwarmData(swarm.id);
       assert.equal(data.samples.length, 480);
-      assert.equal(data.samples[0]?.sampledAt, IsoDateTime.make(new Date(startMs).toISOString()));
-      assert.equal(data.samples.at(-1)?.sampledAt, IsoDateTime.make(new Date(endMs).toISOString()));
+      assert.equal(data.samples[0]?.sampledAt, isoAt(startMs));
+      assert.equal(data.samples.at(-1)?.sampledAt, isoAt(endMs));
       const recentReturned = data.samples.filter((s) => Date.parse(s.sampledAt) >= recentStartMs);
       assert.equal(recentReturned.length, 241);
       const spanHours =
         (Date.parse(data.samples.at(-1)!.sampledAt) - Date.parse(data.samples[0]!.sampledAt)) /
         (60 * 60 * 1000);
       assert.equal(spanHours, 24 * 7);
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "seeds #advisor after #general, enforces 1-level channel threads with reply summaries, and persists advisor runs",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const created = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("thread-root-advisor-threads"),
+        projectId: ProjectId.make("project-advisor-threads"),
+        title: "Advisor & Threading Swarm",
+        limits: defaultLimits,
+        heartbeatIntervalSec: 180,
+      });
+      const swarmId = created.swarm.id;
+      assert.equal(created.generalChannel.name, "general");
+      assert.equal(created.advisorChannel.name, "advisor");
+      assert.equal(created.swarm.advisorIntervalSec, 7200);
+      assert.isNotNull(created.swarm.nextAdvisorAt);
+
+      yield* store.createChannel({ swarmId, name: "backend", description: "API notes" });
+      const channels = yield* store.listChannels(swarmId);
+      assert.deepEqual(
+        channels.map((c) => c.name),
+        ["general", "advisor", "backend"],
+      );
+
+      // Idempotent backfill returns existing #advisor without duplicating it.
+      const ensured = yield* store.ensureAdvisorChannel(swarmId);
+      assert.equal(ensured.id, created.advisorChannel.id);
+
+      // 1-level threading: replying to a reply flattens to the top-level root message.
+      const rootMsg = yield* store.postMessage({
+        swarmId,
+        channelId: created.advisorChannel.id,
+        authorThreadId: ThreadId.make("thread-advisor-1"),
+        authorLabel: "Advisor",
+        body: "Consider splitting the verification harness.",
+      });
+      const reply1 = yield* store.postMessage({
+        swarmId,
+        channelId: created.advisorChannel.id,
+        authorThreadId: created.swarm.rootThreadId,
+        authorLabel: "Orchestrator",
+        body: "Good call, scheduling TASK-4 next.",
+        parentMessageId: rootMsg.id,
+      });
+      assert.equal(reply1.parentMessageId, rootMsg.id);
+
+      const nestedReply = yield* store.postMessage({
+        swarmId,
+        channelId: created.advisorChannel.id,
+        authorThreadId: null,
+        authorLabel: "User",
+        body: "Agreed, let's keep it focused.",
+        parentMessageId: reply1.id,
+      });
+      assert.equal(nestedReply.parentMessageId, rootMsg.id);
+
+      // Top-level page includes replyCount, lastReplyAt, and unique participant labels.
+      const page = yield* store.listMessagesPage({
+        swarmId,
+        channelId: created.advisorChannel.id,
+        topLevelOnly: true,
+      });
+      assert.equal(page.messages.length, 1);
+      assert.equal(page.messages[0]?.id, rootMsg.id);
+      assert.equal(page.messages[0]?.replyCount, 2);
+      assert.equal(page.messages[0]?.lastReplyAt, nestedReply.createdAt);
+      assert.deepEqual(page.messages[0]?.replyParticipantLabels, ["Orchestrator", "User"]);
+
+      // Thread read returns parent + chronological replies.
+      const thread = yield* store.listThreadReplies({
+        swarmId,
+        parentMessageId: rootMsg.id,
+      });
+      assert.equal(thread.parent.id, rootMsg.id);
+      assert.deepEqual(
+        thread.replies.map((r) => r.id),
+        [reply1.id, nestedReply.id],
+      );
+
+      // Advisor run lifecycle persistence.
+      const run1 = yield* store.createAdvisorRun({
+        swarmId,
+        threadId: ThreadId.make("thread-advisor-1"),
+        trigger: "scheduled",
+      });
+      assert.equal(run1.status, "running");
+      const marked = yield* store.markAdvisorRunPosted({
+        swarmId,
+        threadId: ThreadId.make("thread-advisor-1"),
+        messageId: rootMsg.id,
+        summary: "Consider splitting the verification harness.",
+      });
+      assert.equal(marked?.outcome, "posted");
+      assert.equal(marked?.postedMessageId, rootMsg.id);
+
+      const completed = yield* store.completeAdvisorRun({
+        swarmId,
+        threadId: ThreadId.make("thread-advisor-1"),
+        status: "completed",
+        outcome: "posted",
+        durationMs: 12_500,
+      });
+      assert.equal(completed?.status, "completed");
+      assert.equal(completed?.outcome, "posted");
+      assert.equal(completed?.durationMs, 12_500);
+
+      const runs = yield* store.listAdvisorRuns(swarmId);
+      assert.equal(runs.length, 1);
+      assert.equal(runs[0]?.postedMessageId, rootMsg.id);
+
+      // Even after 510 newer #general messages, listSwarmData retains #advisor advice + Orchestrator replies.
+      for (let i = 0; i < 510; i++) {
+        yield* store.postMessage({
+          swarmId,
+          channelId: created.generalChannel.id,
+          authorThreadId: null,
+          authorLabel: "System",
+          body: `Noise message ${i}`,
+          notify: false,
+        });
+      }
+      const dataAfter510 = yield* store.listSwarmData(swarmId);
+      assert.isTrue(dataAfter510.messages.some((m) => m.id === rootMsg.id));
+      assert.isTrue(dataAfter510.messages.some((m) => m.id === reply1.id));
+
+      // listThreadParticipantThreadIds returns participants joining past the first 200 replies.
+      const deepRoot = yield* store.postMessage({
+        swarmId,
+        channelId: created.generalChannel.id,
+        authorThreadId: ThreadId.make("thread-author-0"),
+        authorLabel: "Worker-0",
+        body: "Deep discussion root",
+      });
+      for (let i = 0; i < 205; i++) {
+        yield* store.postMessage({
+          swarmId,
+          channelId: created.generalChannel.id,
+          parentMessageId: deepRoot.id,
+          authorThreadId: ThreadId.make(i === 204 ? "thread-late-205" : "thread-author-0"),
+          authorLabel: i === 204 ? "Late-Worker" : "Worker-0",
+          body: `Reply ${i}`,
+        });
+      }
+      const participants = yield* store.listThreadParticipantThreadIds(swarmId, deepRoot.id);
+      assert.include(participants, ThreadId.make("thread-author-0"));
+      assert.include(participants, ThreadId.make("thread-late-205"));
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "flattens legacy 3-level nested replies on migration and attaches new replies to the true root",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "board-nested-migrate-" });
+        const dbPath = path.join(tmpDir, "boards.sqlite");
+
+        // Seed a legacy database with a 3-level chain: root -> child -> grandchild.
+        const rawClientLayer = NodeSqliteClient.layer({ filename: dbPath });
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const now = "1969-12-31T23:55:00.000Z";
+          yield* sql.unsafe(`
+            CREATE TABLE swarms (
+              swarm_id TEXT PRIMARY KEY,
+              root_thread_id TEXT NOT NULL UNIQUE,
+              project_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              status TEXT NOT NULL,
+              limits_json TEXT NOT NULL,
+              heartbeat_interval_sec INTEGER NOT NULL DEFAULT 180,
+              next_heartbeat_at TEXT,
+              paused_providers_json TEXT NOT NULL DEFAULT '{}',
+              completion_summary TEXT,
+              next_task_seq INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            )
+          `);
+          yield* sql.unsafe(`
+            CREATE TABLE board_channels (
+              channel_id TEXT PRIMARY KEY,
+              swarm_id TEXT NOT NULL,
+              name TEXT NOT NULL,
+              description TEXT,
+              created_at TEXT NOT NULL
+            )
+          `);
+          yield* sql.unsafe(`
+            CREATE TABLE board_messages (
+              message_id TEXT PRIMARY KEY,
+              swarm_id TEXT NOT NULL,
+              channel_id TEXT NOT NULL,
+              parent_message_id TEXT,
+              author_thread_id TEXT,
+              author_label TEXT NOT NULL,
+              body TEXT NOT NULL,
+              notify INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL
+            )
+          `);
+          yield* sql.unsafe(`
+            CREATE TABLE board_tasks (
+              task_id TEXT PRIMARY KEY,
+              swarm_id TEXT NOT NULL,
+              task_key TEXT NOT NULL,
+              title TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL,
+              priority TEXT NOT NULL DEFAULT 'medium',
+              labels_json TEXT NOT NULL DEFAULT '[]',
+              assignee_thread_id TEXT,
+              lease_expires_at TEXT,
+              claim_epoch INTEGER NOT NULL DEFAULT 0,
+              branch_name TEXT,
+              worktree_path TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            )
+          `);
+          yield* sql.unsafe(`
+            CREATE TABLE swarm_metric_samples (
+              sample_id TEXT PRIMARY KEY,
+              swarm_id TEXT NOT NULL,
+              sampled_at TEXT NOT NULL,
+              cpu_percent REAL,
+              memory_percent REAL NOT NULL,
+              provider_weekly_percent_json TEXT NOT NULL DEFAULT '{}'
+            )
+          `);
+          yield* sql`
+            INSERT INTO swarms (swarm_id, root_thread_id, project_id, title, status, limits_json, created_at, updated_at)
+            VALUES ('swarm-legacy-3lvl', 'thread-legacy-root', 'proj-legacy', 'Legacy', 'running', ${JSON.stringify(defaultLimits)}, ${now}, ${now})
+          `;
+          yield* sql`
+            INSERT INTO board_channels (channel_id, swarm_id, name, description, created_at)
+            VALUES ('ch-legacy', 'swarm-legacy-3lvl', 'general', NULL, ${now})
+          `;
+          yield* sql`
+            INSERT INTO board_messages (message_id, swarm_id, channel_id, parent_message_id, author_thread_id, author_label, body, notify, created_at)
+            VALUES
+              ('m-root', 'swarm-legacy-3lvl', 'ch-legacy', NULL, NULL, 'User', 'Root', 0, '1969-12-31T23:00:00.000Z')
+          `;
+          // Seed 39 nested replies (40 levels total) to verify migration handles depth > 32.
+          for (let i = 1; i <= 39; i++) {
+            const id = `m-${i}`;
+            const parent = i === 1 ? "m-root" : `m-${i - 1}`;
+            const ts = IsoDateTime.make(
+              DateTime.formatIso(
+                DateTime.makeUnsafe(Date.parse("1969-12-31T23:00:00.000Z") + i * 1000),
+              ),
+            );
+            yield* sql`
+              INSERT INTO board_messages (message_id, swarm_id, channel_id, parent_message_id, author_thread_id, author_label, body, notify, created_at)
+              VALUES (${id}, 'swarm-legacy-3lvl', 'ch-legacy', ${parent}, NULL, 'User', ${`Reply ${i}`}, 0, ${ts})
+            `;
+          }
+        }).pipe(Effect.provide(rawClientLayer));
+
+        // Opening via BoardSqlite.makeLayer runs the unlimited-depth recursive flattening migration.
+        const migratedLayer = boardStoreLayer.pipe(
+          Layer.provideMerge(BoardSqlite.makeLayer(dbPath)),
+          Layer.provide(NodeCrypto.layer),
+        );
+        yield* Effect.gen(function* () {
+          const store = yield* BoardStore;
+          const swarmId = SwarmId.make("swarm-legacy-3lvl");
+          const deepest = yield* store.getMessage(swarmId, "m-39");
+          assert.equal(deepest.parentMessageId, "m-root");
+
+          // Posting a new reply targeting m-39 also attaches to m-root.
+          const newReply = yield* store.postMessage({
+            swarmId,
+            channelId: "ch-legacy",
+            parentMessageId: "m-39",
+            authorLabel: "User",
+            body: "Level 41 flattened to root",
+          });
+          assert.equal(newReply.parentMessageId, "m-root");
+
+          const thread = yield* store.listThreadReplies({ swarmId, parentMessageId: "m-root" });
+          assert.equal(thread.replies.length, 40);
+          assert.equal(thread.replies[0]?.id, "m-1");
+          assert.equal(thread.replies.at(-1)?.id, newReply.id);
+
+          // latest=true returns the newest N replies in chronological order.
+          const latestTwo = yield* store.listThreadReplies({
+            swarmId,
+            parentMessageId: "m-root",
+            limit: 2,
+            latest: true,
+          });
+          assert.deepEqual(
+            latestTwo.replies.map((r) => r.id),
+            ["m-39", newReply.id],
+          );
+          assert.equal(latestTwo.hasMore, true);
+        }).pipe(Effect.provide(migratedLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "paginates timestamp-tied replies via composite cursor without skipping and keeps advisor snapshots bounded",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const { swarm } = yield* store.createSwarm({
+        projectId: ProjectId.make("project-cursor"),
+        rootThreadId: ThreadId.make("thread-root-cursor"),
+        title: "Cursor & Bounded Snapshot Swarm",
+        heartbeatIntervalSec: 300,
+        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      });
+      const channels = yield* store.listChannels(swarm.id);
+      const advisorChannel = channels.find((c) => c.name === "advisor")!;
+
+      const advisorRun = yield* store.createAdvisorRun({
+        swarmId: swarm.id,
+        threadId: ThreadId.make("thread-advisor-cursor"),
+        trigger: "scheduled",
+      });
+      const rootMsg = yield* store.postMessage({
+        swarmId: swarm.id,
+        channelId: advisorChannel.id,
+        authorThreadId: ThreadId.make("thread-advisor-cursor"),
+        authorLabel: "Advisor",
+        body: "Root advice post",
+      });
+      yield* store.completeAdvisorRun({
+        swarmId: swarm.id,
+        threadId: ThreadId.make("thread-advisor-cursor"),
+        status: "completed",
+        outcome: "posted",
+        postedMessageId: rootMsg.id,
+      });
+
+      // Post 6 replies with the exact same timestamp (TestClock stays frozen at epoch).
+      const postedIds: Array<string> = [];
+      for (let i = 0; i < 6; i++) {
+        const reply = yield* store.postMessage({
+          swarmId: swarm.id,
+          channelId: advisorChannel.id,
+          parentMessageId: rootMsg.id,
+          authorThreadId: i === 5 ? swarm.rootThreadId : ThreadId.make(`thread-worker-${i}`),
+          authorLabel: i === 5 ? "Orchestrator" : `Worker-${i}`,
+          body: `Tied reply ${i}`,
+        });
+        postedIds.push(reply.id);
+      }
+
+      // Walk through all 6 tied replies using page size 2 via nextCursor (including afterSeq).
+      const collected: Array<string> = [];
+      let cursor: {
+        readonly afterIso: string;
+        readonly afterMessageId: string;
+        readonly afterSeq?: number | undefined;
+      } | null = null;
+      const sql = yield* BoardSqlite.BoardSqlClient;
+      for (let page = 0; page < 5; page++) {
+        const res: Awaited<Effect.Success<ReturnType<typeof store.listThreadReplies>>> =
+          yield* store.listThreadReplies({
+            swarmId: swarm.id,
+            parentMessageId: rootMsg.id,
+            limit: 2,
+            ...(cursor
+              ? {
+                  afterIso: cursor.afterIso,
+                  afterMessageId: cursor.afterMessageId,
+                  ...(cursor.afterSeq !== undefined ? { afterSeq: cursor.afterSeq } : {}),
+                }
+              : {}),
+          });
+        collected.push(...res.replies.map((r) => r.id));
+        cursor = res.nextCursor;
+        // Delete the page-1 cursor row before fetching page 2: afterSeq must still advance cleanly without repeating or skipping.
+        if (page === 0 && cursor) {
+          assert.isDefined(cursor.afterSeq);
+          yield* sql`DELETE FROM board_messages WHERE swarm_id = ${swarm.id} AND message_id = ${cursor.afterMessageId}`;
+        }
+        if (!res.hasMore) break;
+      }
+      assert.deepEqual(collected, postedIds);
+      assert.isNull(cursor);
+
+      // Push rootMsg + its replies past the 500-message snapshot window by posting 510 newer #advisor messages.
+      yield* TestClock.adjust(Duration.seconds(1));
+      for (let i = 0; i < 510; i++) {
+        yield* store.postMessage({
+          swarmId: swarm.id,
+          channelId: advisorChannel.id,
+          authorLabel: "User",
+          body: `Newer advisor chatter ${i}`,
+          notify: false,
+        });
+      }
+
+      const data = yield* store.listSwarmData(swarm.id);
+      const hydratedRun = data.advisorRuns?.find((r) => r.id === advisorRun.id);
+      // 5 remaining replies after deleting the page-1 cursor row above.
+      assert.equal(hydratedRun?.replyCount, 5);
+      assert.equal(hydratedRun?.orchestratorReplied, true);
+      // Snapshot messages stay bounded instead of pulling all historical Advisor reply bodies.
+      assert.isFalse(data.messages.some((m) => m.parentMessageId === rootMsg.id));
     }).pipe(Effect.provide(makeTestLayer())),
 );

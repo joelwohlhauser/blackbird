@@ -18,6 +18,7 @@ import {
   SwarmRequestError,
   ThreadTag,
   type UsageLimitSourceSnapshot,
+  hasSwarmAdvisorTag,
   hasSwarmDashboardTag,
   swarmTagForId,
 } from "@t3tools/contracts";
@@ -602,7 +603,7 @@ const make = Effect.gen(function* () {
       }
 
       const isActive = thread.activeRunId != null || thread.status === "running";
-      if (allowGrace && isActive) {
+      if (allowGrace && isActive && !hasSwarmAdvisorTag(thread.tags)) {
         const wrapCmdId = CommandId.make(`swarm:wrapup-cmd:${yield* random.uuidV4()}`);
         const wrapMsgId = MessageId.make(`swarm:wrapup-msg:${yield* random.uuidV4()}`);
         yield* threads

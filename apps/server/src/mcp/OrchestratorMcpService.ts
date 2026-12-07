@@ -65,6 +65,7 @@ import {
   ThreadId,
   extractSwarmIdFromTags,
   extractSwarmWorkerKeyFromTags,
+  hasSwarmAdvisorTag,
   hasSwarmDashboardTag,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
@@ -1617,6 +1618,7 @@ const make = Effect.gen(function* () {
         (shell) =>
           shell.deletedAt === null &&
           !hasSwarmDashboardTag(shell.tags) &&
+          !hasSwarmAdvisorTag(shell.tags) &&
           (shell.id === familyOf || shell.tags?.includes(swarmTag)),
       );
       const trimmed = rawThreadId.trim();

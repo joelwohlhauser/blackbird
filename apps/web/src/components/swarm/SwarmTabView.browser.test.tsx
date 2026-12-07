@@ -1177,3 +1177,356 @@ it("scopes task shortcuts to panel focus, keeps drawer Escape isolated, keeps ex
       .toBe(true);
   }
 });
+
+it("renders Advisor subpage, deep-links into #advisor threads, and supports Slack-style 1-level channel threads", async () => {
+  using _tabStore = cleanSwarmTabStore();
+  const base = makeFixtureSnapshot();
+  const advisorChannelId = "ch-advisor";
+  const advisorThreadId = ThreadId.make("thread-advisor-run-1");
+  const silentAdvisorThreadId = ThreadId.make("thread-advisor-run-2");
+  const advisorMsgId = "msg-advisor-1";
+  const generalParentId = "msg-general-parent";
+
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: {
+      ...base.swarm,
+      advisorIntervalSec: 7200,
+      nextAdvisorAt: IsoDateTime.make("2026-11-29T20:00:00.000Z"),
+    },
+    channels: [
+      base.channels[0]!,
+      {
+        id: advisorChannelId,
+        swarmId: base.swarm.id,
+        name: "advisor",
+        description: "Periodic read-only strategic advice from the Swarm Advisor",
+        createdAt: base.swarm.createdAt,
+      },
+      ...base.channels.slice(1),
+    ],
+    messages: [
+      {
+        id: generalParentId,
+        swarmId: base.swarm.id,
+        channelId: base.channels[0]!.id,
+        parentMessageId: null,
+        authorThreadId: base.chats[1]!.threadId,
+        authorLabel: "Implement tests",
+        body: "Shared benchmark harness ready at scripts/bench.ts",
+        notify: true,
+        replyCount: 1,
+        lastReplyAt: base.swarm.updatedAt,
+        replyParticipantLabels: ["Orchestrator"],
+        createdAt: base.swarm.createdAt,
+      },
+      {
+        id: "msg-general-reply-1",
+        swarmId: base.swarm.id,
+        channelId: base.channels[0]!.id,
+        parentMessageId: generalParentId,
+        authorThreadId: base.swarm.rootThreadId,
+        authorLabel: "Orchestrator",
+        body: "Nice, pointing W-2 to reuse scripts/bench.ts.",
+        notify: false,
+        createdAt: base.swarm.updatedAt,
+      },
+      {
+        id: advisorMsgId,
+        swarmId: base.swarm.id,
+        channelId: advisorChannelId,
+        parentMessageId: null,
+        authorThreadId: advisorThreadId,
+        authorLabel: "Advisor",
+        body: "Split verification into a fast smoke pass before full runs.",
+        notify: true,
+        replyCount: 1,
+        lastReplyAt: base.swarm.updatedAt,
+        replyParticipantLabels: ["Orchestrator"],
+        createdAt: base.swarm.createdAt,
+      },
+      {
+        id: "msg-advisor-reply-1",
+        swarmId: base.swarm.id,
+        channelId: advisorChannelId,
+        parentMessageId: advisorMsgId,
+        authorThreadId: base.swarm.rootThreadId,
+        authorLabel: "Orchestrator",
+        body: "Adopting this in TASK-4.",
+        notify: false,
+        createdAt: base.swarm.updatedAt,
+      },
+    ],
+    advisorRuns: [
+      {
+        id: "adv-run-2",
+        swarmId: base.swarm.id,
+        threadId: silentAdvisorThreadId,
+        trigger: "scheduled",
+        status: "completed",
+        outcome: "silent",
+        postedMessageId: null,
+        summary: "Swarm is making steady progress with no bottlenecks.",
+        durationMs: 9_200,
+        startedAt: base.swarm.updatedAt,
+        completedAt: base.swarm.updatedAt,
+      },
+      {
+        id: "adv-run-1",
+        swarmId: base.swarm.id,
+        threadId: advisorThreadId,
+        trigger: "manual",
+        status: "completed",
+        outcome: "posted",
+        postedMessageId: advisorMsgId,
+        summary: "Split verification into a fast smoke pass before full runs.",
+        durationMs: 18_000,
+        startedAt: base.swarm.createdAt,
+        completedAt: base.swarm.updatedAt,
+      },
+    ],
+    advisorRunning: false,
+  };
+
+  const onPostMessage = vi.fn(async () => {});
+  const onRunAdvisor = vi.fn(async () => {});
+  const onSetAdvisorInterval = vi.fn(async () => {});
+  const onOpenChat = vi.fn();
+
+  await using screen = await render(
+    <div style={{ width: 980, height: 640 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={async () => {}}
+        onUpdateLimits={() => {}}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={onPostMessage}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={onOpenChat}
+        onRunAdvisor={onRunAdvisor}
+        onSetAdvisorInterval={onSetAdvisorInterval}
+      />
+    </div>,
+  );
+
+  // Advisor nav sits in BOARD right below Agents; #advisor sits right below #general in CHANNELS.
+  const boardButtons = Array.from(
+    screen.container.querySelectorAll<HTMLButtonElement>(
+      '[data-swarm-rail-section="BOARD"] button',
+    ),
+  )
+    .map((btn) => btn.textContent?.trim() ?? "")
+    .filter((label) => label.length > 0);
+  const agentsIdx = boardButtons.findIndex((label) => label.startsWith("Agents"));
+  const advisorIdx = boardButtons.findIndex((label) => label.startsWith("Advisor"));
+  expect(agentsIdx).toBeGreaterThan(-1);
+  expect(advisorIdx).toBe(agentsIdx + 1);
+
+  const channelButtons = Array.from(
+    screen.container.querySelectorAll<HTMLButtonElement>(
+      '[data-swarm-rail-section="CHANNELS"] button',
+    ),
+  )
+    .map((btn) => btn.textContent?.trim() ?? "")
+    .filter((label) => label.length > 0);
+  expect(channelButtons[0]).toBe("general");
+  expect(channelButtons[1]).toBe("advisor");
+
+  // 1. Open #general: reply is hidden from the main feed and shown behind the thread summary bar.
+  await page.getByRole("button", { name: /^general/ }).click();
+  await expect
+    .element(page.getByText("Shared benchmark harness ready at scripts/bench.ts"))
+    .toBeVisible();
+  expect(
+    screen.container.querySelector("[data-swarm-channel-messages]")?.textContent,
+  ).not.toContain("Nice, pointing W-2 to reuse scripts/bench.ts.");
+  const summaryBtn = screen.container.querySelector<HTMLButtonElement>(
+    `[data-swarm-thread-summary="${generalParentId}"]`,
+  );
+  expect(summaryBtn).not.toBeNull();
+  expect(summaryBtn?.textContent).toContain("1 reply");
+  summaryBtn!.click();
+
+  await expect
+    .element(page.getByText("Nice, pointing W-2 to reuse scripts/bench.ts."))
+    .toBeVisible();
+  const replyInput = page.getByPlaceholder("Reply in thread…");
+  await replyInput.fill("Confirmed, benchmarks are passing.");
+  await page.getByRole("button", { name: "Reply", exact: true }).click();
+  expect(onPostMessage).toHaveBeenCalledWith({
+    channelId: base.channels[0]!.id,
+    body: "Confirmed, benchmarks are passing.",
+    parentMessageId: generalParentId,
+  });
+
+  // 2. Open Advisor subpage: inspect silent & posted runs, trigger manual run, inspect transcript, and deep-link to #advisor thread.
+  await page.getByRole("button", { name: /^Advisor/ }).click();
+  await expect.element(page.getByRole("heading", { name: "Swarm Advisor" })).toBeVisible();
+  await expect.element(page.getByText("Silent (no advice)")).toBeVisible();
+  await expect.element(page.getByText("Posted advice")).toBeVisible();
+  await expect.element(page.getByText("Orchestrator replied")).toBeVisible();
+
+  await page.getByRole("button", { name: "Run Advisor now" }).click();
+  expect(onRunAdvisor).toHaveBeenCalledTimes(1);
+
+  await page.getByRole("button", { name: "Inspect transcript" }).first().click();
+  expect(onOpenChat).toHaveBeenCalledWith(silentAdvisorThreadId);
+
+  await page.getByRole("button", { name: "View in #advisor" }).click();
+  await expect.element(page.getByText("Adopting this in TASK-4.")).toBeVisible();
+  expect(screen.container.querySelector("[data-swarm-thread-drawer]")).not.toBeNull();
+
+  // 3. Per-thread reply drafts stay isolated when switching between threads and survive a failed send.
+  await page.getByPlaceholder("Reply in thread…").fill("Draft only for #advisor thread");
+  await page.getByRole("button", { name: /^general/ }).click();
+  await page.getByRole("button", { name: /1 reply/ }).click();
+  await expect.element(page.getByPlaceholder("Reply in thread…")).toBeVisible();
+  const generalReplyInput = page.getByPlaceholder("Reply in thread…").element() as HTMLInputElement;
+  expect(generalReplyInput.value).toBe("");
+
+  onPostMessage.mockRejectedValueOnce(new Error("network failure"));
+  await page.getByPlaceholder("Reply in thread…").fill("Unsent draft must survive failure");
+  await page.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect.poll(() => generalReplyInput.value).toBe("Unsent draft must survive failure");
+});
+
+it("paginates Load more replies from the fetched cursor even when newer snapshot replies are present", async () => {
+  const rootThreadId = ThreadId.make("thread-root-cursor-ui");
+  const generalChannelId = "ch-general-cursor";
+  const parentMessageId = "msg-parent-cursor";
+
+  const parentMsg = {
+    id: parentMessageId,
+    swarmId: SwarmId.make("swarm-cursor-ui"),
+    channelId: generalChannelId,
+    parentMessageId: null,
+    authorThreadId: rootThreadId,
+    authorLabel: "Orchestrator",
+    body: "Long thread parent",
+    notify: true,
+    createdAt: IsoDateTime.make("2026-01-03T12:00:00.000Z"),
+    replyCount: 5,
+    lastReplyAt: IsoDateTime.make("2026-01-03T12:05:00.000Z"),
+    replyParticipantLabels: ["Worker-1"],
+  };
+  const reply1 = {
+    id: "msg-r1",
+    swarmId: SwarmId.make("swarm-cursor-ui"),
+    channelId: generalChannelId,
+    parentMessageId,
+    authorThreadId: ThreadId.make("thread-w1"),
+    authorLabel: "Worker-1",
+    body: "Reply 1",
+    notify: false,
+    createdAt: IsoDateTime.make("2026-01-03T12:01:00.000Z"),
+  };
+  const reply2 = {
+    id: "msg-r2",
+    swarmId: SwarmId.make("swarm-cursor-ui"),
+    channelId: generalChannelId,
+    parentMessageId,
+    authorThreadId: ThreadId.make("thread-w1"),
+    authorLabel: "Worker-1",
+    body: "Reply 2",
+    notify: false,
+    createdAt: IsoDateTime.make("2026-01-03T12:02:00.000Z"),
+  };
+  const reply3 = {
+    id: "msg-r3",
+    swarmId: SwarmId.make("swarm-cursor-ui"),
+    channelId: generalChannelId,
+    parentMessageId,
+    authorThreadId: ThreadId.make("thread-w1"),
+    authorLabel: "Worker-1",
+    body: "Middle reply 3",
+    notify: false,
+    createdAt: IsoDateTime.make("2026-01-03T12:03:00.000Z"),
+  };
+  const reply5 = {
+    id: "msg-r5",
+    swarmId: SwarmId.make("swarm-cursor-ui"),
+    channelId: generalChannelId,
+    parentMessageId,
+    authorThreadId: ThreadId.make("thread-w1"),
+    authorLabel: "Worker-1",
+    body: "Newest snapshot reply 5",
+    notify: false,
+    createdAt: IsoDateTime.make("2026-01-03T12:05:00.000Z"),
+  };
+
+  const base = makeFixtureSnapshot();
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: { ...base.swarm, id: SwarmId.make("swarm-cursor-ui"), rootThreadId },
+    channels: [
+      {
+        id: generalChannelId,
+        swarmId: SwarmId.make("swarm-cursor-ui"),
+        name: "general",
+        description: "General",
+        createdAt: IsoDateTime.make("2026-01-03T12:00:00.000Z"),
+      },
+    ],
+    // Snapshot carries parent + newest reply 5 (simulating replies 1-4 outside the 500-msg window).
+    messages: [parentMsg, reply5],
+  };
+
+  const onLoadThread = vi.fn(
+    async (
+      _parentId: string,
+      options?: {
+        readonly afterIso?: IsoDateTime | undefined;
+        readonly afterMessageId?: string | undefined;
+      },
+    ) => {
+      if (!options?.afterIso) {
+        return {
+          parent: parentMsg,
+          replies: [reply1, reply2],
+          hasMore: true,
+          nextCursor: { afterIso: reply2.createdAt, afterMessageId: reply2.id },
+        };
+      }
+      return {
+        parent: parentMsg,
+        replies: [reply3],
+        hasMore: false,
+        nextCursor: null,
+      };
+    },
+  );
+
+  await page.viewport(1280, 900);
+  await using _screen = await render(
+    <div style={{ width: 1200, height: 800 }}>
+      <SwarmTabViewContent
+        snapshot={snapshot}
+        onControl={vi.fn(async () => {})}
+        onUpdateLimits={vi.fn(async () => {})}
+        onUpdateBrief={vi.fn(async () => {})}
+        onCreateChannel={vi.fn(async () => {})}
+        onPostMessage={vi.fn(async () => {})}
+        onLoadThread={onLoadThread}
+        onCreateTask={vi.fn(async () => {})}
+        onUpdateTask={vi.fn(async () => {})}
+        onAddComment={vi.fn(async () => {})}
+        onOpenChat={vi.fn()}
+      />
+    </div>,
+  );
+
+  await page.getByRole("button", { name: /^general/ }).click();
+  await page.getByRole("button", { name: /5 replies/ }).click();
+  await expect.element(page.getByText("Reply 2")).toBeVisible();
+  await expect.element(page.getByText("Newest snapshot reply 5")).toBeVisible();
+
+  await page.getByRole("button", { name: "Load more replies" }).click();
+  await expect.element(page.getByText("Middle reply 3")).toBeVisible();
+  expect(onLoadThread).toHaveBeenLastCalledWith(parentMessageId, {
+    afterIso: reply2.createdAt,
+    afterMessageId: reply2.id,
+  });
+});

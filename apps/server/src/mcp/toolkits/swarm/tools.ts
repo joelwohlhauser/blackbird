@@ -104,7 +104,7 @@ const SwarmTool = Tool.make("t3_swarm", {
 
 const BoardTool = Tool.make("t3_board", {
   description:
-    "Swarm board (channels, tasks, subscriptions, resource locks; defaults `swarmId` from thread). Worker identifiers accept full threadId, short worker ID (`W-1`), or unique title. read: compact/paginated channels, messages (`channel`, `since`, `full`), tasks (`status`, `limit`, `includeDescriptions`), single task + comments (`taskId`), locks, subscriptions. create_channel, post (`channel` + `body`), create_task (`title`, optional `blockedBy`, optional `softTimeoutMinutes`), update_task, claim_task, release_task, assign_task (`taskId` + `assigneeThreadId` + optional `note`), comment_task, subscribe (`kind`: channel|task|thread, `target`, optional `mode`: all|mentions, `oneShot`), unsubscribe, acquire_lock / release_lock (`resource`, optional `reason`).",
+    "Swarm board (channels, 1-level channel threads, tasks, subscriptions, resource locks; defaults `swarmId` from thread). Worker identifiers accept full threadId, short worker ID (`W-1`), or unique title. read: compact/paginated channels, top-level messages with reply counts (`channel`, `since`, `full`), a single message thread (`parentMessageId`), tasks (`status`, `limit`, `includeDescriptions`), single task + comments (`taskId`), locks, subscriptions. create_channel, post (`channel` + `body`, plus optional `parentMessageId` to reply in a 1-level thread; `channel` can be omitted when `parentMessageId` is given), create_task (`title`, optional `blockedBy`, optional `softTimeoutMinutes`), update_task, claim_task, release_task, assign_task (`taskId` + `assigneeThreadId` + optional `note`), comment_task, subscribe (`kind`: channel|task|thread, `target`, optional `mode`: all|mentions, `oneShot`), unsubscribe, acquire_lock / release_lock (`resource`, optional `reason`).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...BOARD_READ_ACTIONS,
@@ -150,6 +150,7 @@ const BoardTool = Tool.make("t3_board", {
   }),
   success: Schema.Struct({
     channels: Schema.optional(Schema.Array(BoardChannel)),
+    parentMessage: Schema.optional(BoardMessage),
     messages: Schema.optional(Schema.Array(BoardMessage)),
     tasks: Schema.optional(Schema.Array(BoardTask)),
     comments: Schema.optional(Schema.Array(BoardTaskComment)),

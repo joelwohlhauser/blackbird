@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 import { expect, vi } from "vite-plus/test";
 
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
+import { sessionRules } from "./adapter.ts";
 import { replaceOutdatedService } from "./OpenCode2Service.ts";
 
 const service = vi.hoisted(() => ({ discover: vi.fn(), stop: vi.fn(), ensure: vi.fn() }));
@@ -93,4 +94,45 @@ it.layer(NodeServices.layer)("replaceOutdatedService", (it) => {
         });
       }),
   );
+});
+
+it("sessionRules denies all edits without re-allowing plan paths in a readOnly sandbox", () => {
+  const planPathAllow = [
+    { action: "edit", resource: "/repo/.opencode/plans/*", effect: "allow" as const },
+  ];
+  const advisorRules = sessionRules(
+    {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      sandboxPolicy: { type: "readOnly" },
+    },
+    planPathAllow,
+    [],
+    "blackbird-1234",
+    { mcpServers: [], staleMcpServers: [], disabledSkills: [] },
+  );
+  expect(advisorRules.some((r) => r.action === "edit" && r.effect === "allow")).toBe(false);
+  expect(
+    advisorRules.some((r) => r.action === "edit" && r.resource === "*" && r.effect === "deny"),
+  ).toBe(true);
+  expect(advisorRules.some((r) => r.action === "blackbird-1234_*" && r.effect === "allow")).toBe(
+    true,
+  );
+
+  const normalPlanRules = sessionRules(
+    {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    },
+    planPathAllow,
+    [],
+    "blackbird-1234",
+    { mcpServers: [], staleMcpServers: [], disabledSkills: [] },
+  );
+  expect(
+    normalPlanRules.some(
+      (r) =>
+        r.action === "edit" && r.resource === "/repo/.opencode/plans/*" && r.effect === "allow",
+    ),
+  ).toBe(true);
 });
