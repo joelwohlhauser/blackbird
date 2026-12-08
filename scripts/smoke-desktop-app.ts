@@ -68,6 +68,7 @@ let step = "launching the app";
 let child: NodeChildProcess.ChildProcess | undefined;
 let browser: Browser | undefined;
 try {
+  const { ELECTRON_RUN_AS_NODE: _, ...childEnv } = process.env;
   child = NodeChildProcess.spawn(
     executable,
     [
@@ -81,7 +82,7 @@ try {
       // HOME stays real: on macOS a fake HOME has no login keychain, and safeStorage blocks the
       // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
       env: {
-        ...process.env,
+        ...childEnv,
         T3CODE_APP_DATA_DIR: NodePath.join(home, "app-data"),
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
