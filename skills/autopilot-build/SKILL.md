@@ -84,7 +84,7 @@ Independent agreement between reviewers carries more weight; check a single-mode
 
 ## 6. Pull request
 
-1. Commit with a short subject. Later fixes are small commits on the same pull request.
+1. Stage only the files you mean to commit (no `git add -A` or `git commit -a`), check `git status` and the staged diff for stray files or secrets, then commit with a short subject. Later fixes are small commits on the same pull request.
 2. Push and open a real pull request, not a draft. The title says why the change matters. Keep the description short; the pull request guide gives the tour.
    - Open with 1 to 3 sentences: the problem from the brief and what the change does about it.
    - Then a short **What changes** list: a few bullets, one line each, about behavior a reviewer should know. Leave out implementation details, numbers, and copy that the diff already shows.
