@@ -150,6 +150,10 @@ export function SwarmsSettingsPanel() {
     });
   };
 
+  const defaultAdvisorIntervalSec =
+    swarmDefaults.defaultAdvisorIntervalSec ?? DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec;
+  const defaultAdvisorEnabled = defaultAdvisorIntervalSec > 0;
+
   return (
     <SettingsPageContainer>
       <SettingsSection title={gt`Swarm Defaults`}>
@@ -196,12 +200,10 @@ export function SwarmsSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["swarmDefaults"]}
-          title={gt`Default Advisor interval`}
-          description={gt`How often the read-only Swarm Advisor runs a fresh-context retrospective audit (in minutes, 15–1440; default 120).`}
+          title={gt`Default Swarm Advisor`}
+          description={gt`Run a periodic read-only retrospective audit on new swarms (15–1440 minutes; default 120). Turn off to disable by default.`}
           resetAction={
-            (swarmDefaults.defaultAdvisorIntervalSec ??
-              DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec) !==
-            DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec ? (
+            defaultAdvisorIntervalSec !== DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec ? (
               <SettingResetButton
                 ariaLabel={gt`Reset default advisor interval`}
                 onClick={() =>
@@ -213,31 +215,42 @@ export function SwarmsSettingsPanel() {
             ) : null
           }
           control={
-            <div className="flex items-center gap-2">
-              <Input
-                type="number"
-                size="sm"
-                className="w-24"
-                min={15}
-                max={1440}
-                value={Math.round(
-                  (swarmDefaults.defaultAdvisorIntervalSec ??
-                    DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec) / 60,
-                )}
-                onChange={(e) => {
-                  const minutes = clampInt(
-                    Number(e.target.value),
-                    Math.round(
-                      (swarmDefaults.defaultAdvisorIntervalSec ??
-                        DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec) / 60,
-                    ),
-                    15,
-                    1440,
-                  );
-                  patchDefaults({ defaultAdvisorIntervalSec: minutes * 60 });
-                }}
+            <div className="flex items-center gap-3">
+              <Switch
+                aria-label={gt`Enable Swarm Advisor by default`}
+                checked={defaultAdvisorEnabled}
+                onCheckedChange={(checked) =>
+                  patchDefaults({
+                    defaultAdvisorIntervalSec: checked
+                      ? DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec
+                      : 0,
+                  })
+                }
               />
-              <span className="text-xs text-muted-foreground">{gt`min`}</span>
+              {defaultAdvisorEnabled ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    size="sm"
+                    className="w-24"
+                    min={15}
+                    max={1440}
+                    value={Math.round(defaultAdvisorIntervalSec / 60)}
+                    onChange={(e) => {
+                      const minutes = clampInt(
+                        Number(e.target.value),
+                        Math.round(defaultAdvisorIntervalSec / 60),
+                        15,
+                        1440,
+                      );
+                      patchDefaults({ defaultAdvisorIntervalSec: minutes * 60 });
+                    }}
+                  />
+                  <span className="text-xs text-muted-foreground">{gt`min`}</span>
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">{gt`Disabled`}</span>
+              )}
             </div>
           }
         />

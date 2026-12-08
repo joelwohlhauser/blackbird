@@ -226,12 +226,18 @@ describe("Antigravity Auto", () => {
       request("Run mcp_blackbird_board?", "execute", { action: "post", channel: "advisor" }),
       request("Run mcp_t3-code_board?", "other", { action: "read" }),
       request("Run mcp_blackbird_swarm?", "execute", { action: "status" }),
+      request("Run mcp_blackbird_thread_read?", "execute", { threadId: "thread-1" }),
       request("Run mcp_blackbird_tool_search?", "execute", { query: "board" }),
       request("MCP Tool board", "execute", { ServerName: "blackbird", ToolName: "board" }),
       request("MCP Tool tool_call", "execute", {
         ServerName: "blackbird",
         ToolName: "tool_call",
         Arguments: { name: "board", arguments: { action: "post" } },
+      }),
+      request("MCP Tool tool_call", "execute", {
+        ServerName: "blackbird",
+        ToolName: "tool_call",
+        Arguments: { name: "thread_read", arguments: { threadId: "thread-1" } },
       }),
     ]) {
       expect(
@@ -245,6 +251,12 @@ describe("Antigravity Auto", () => {
 
     for (const blocked of [
       request("Run mcp_blackbird_delegate_task?", "execute"),
+      request("Run mcp_blackbird_thread_send?", "execute"),
+      request("MCP Tool tool_call", "execute", {
+        ServerName: "blackbird",
+        ToolName: "tool_call",
+        Arguments: { name: "thread_send", arguments: { threadId: "thread-1", message: "hi" } },
+      }),
       request("Run mcp_github_create_issue?", "execute"),
       request("Run mcp_blackbird_board?", "execute", { CommandLine: "rm -rf ." }),
       request("MCP Tool board", "execute", {

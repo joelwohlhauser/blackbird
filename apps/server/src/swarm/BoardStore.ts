@@ -995,7 +995,8 @@ const make = Effect.gen(function* () {
       const advisorChannelId = yield* random.uuidV4();
       const nextHeartbeatAt = addMsIso(createdAt, input.heartbeatIntervalSec * 1000);
       const advisorIntervalSec = input.advisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
-      const nextAdvisorAt = addMsIso(createdAt, advisorIntervalSec * 1000);
+      const nextAdvisorAt =
+        advisorIntervalSec > 0 ? addMsIso(createdAt, advisorIntervalSec * 1000) : null;
       const initialTaskTitle = input.initialTaskTitle?.trim();
       const initialTaskId = initialTaskTitle ? yield* random.uuidV4() : null;
 

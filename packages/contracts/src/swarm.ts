@@ -143,10 +143,13 @@ export const SwarmComputePercent = Schema.Number.check(
 export const SwarmHeartbeatIntervalSec = Schema.Int.check(
   Schema.isBetween({ minimum: 30, maximum: 3600 }),
 );
-export const SwarmAdvisorIntervalSec = Schema.Int.check(
-  Schema.isBetween({ minimum: 900, maximum: 86_400 }),
-);
+export const SwarmAdvisorIntervalSec = Schema.Union([
+  Schema.Literal(0),
+  Schema.Int.check(Schema.isBetween({ minimum: 900, maximum: 86_400 })),
+]);
 export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
+export const isSwarmAdvisorEnabled = (intervalSec: number | undefined): boolean =>
+  (intervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC) > 0;
 
 export const SwarmProviderQuotaPolicy = Schema.Struct({
   enabled: Schema.Boolean,

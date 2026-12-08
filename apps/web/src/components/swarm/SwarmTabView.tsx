@@ -443,6 +443,10 @@ export function SwarmTabViewContent({
             </span>
             {snapshot.advisorRunning ? (
               <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-warning" />
+            ) : (swarm.advisorIntervalSec ?? 1) <= 0 ? (
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-muted-foreground">
+                {gt`Off`}
+              </span>
             ) : advisorRuns.length > 0 ? (
               <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
                 {advisorRuns.length}

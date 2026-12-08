@@ -194,7 +194,36 @@ const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_(?:t3-code|blackbird)_(?<tool>[A-Za-z
 // rawInput is the tool's own arguments.
 const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 
-const ANTIGRAVITY_SWARM_ADVISOR_TOOLS = new Set(["board", "t3_board", "swarm", "t3_swarm"]);
+const ANTIGRAVITY_SWARM_ADVISOR_TOOLS = new Set([
+  "board",
+  "t3_board",
+  "swarm",
+  "t3_swarm",
+  "thread_read",
+  "t3_thread_read",
+  "thread_list",
+  "t3_thread_list",
+  "thread_search",
+  "t3_thread_search",
+  "project_list",
+  "t3_project_list",
+  "project_read",
+  "t3_project_read",
+  "worktree_list",
+  "t3_worktree_list",
+  "worktree_status",
+  "t3_worktree_status",
+  "environment_read",
+  "t3_environment_read",
+  "environment_links",
+  "t3_environment_links",
+  "mcp_servers_read",
+  "t3_mcp_servers_read",
+  "theme_read",
+  "t3_theme_read",
+  "preview_list",
+  "t3_preview_list",
+]);
 
 const isAntigravityT3McpServerName = (value: unknown): boolean =>
   value === "t3-code" || value === "blackbird";

@@ -8,6 +8,7 @@ import {
   SWARM_MAX_SPAWN_DEPTH,
   SWARM_ROOT_TAG,
   SwarmId,
+  type SwarmRecord,
   SwarmRequestError,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -163,18 +164,26 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
       Effect.gen(function* () {
         const identity = yield* resolveCallerIdentity();
         const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
+        const sanitizeSwarmForAgent = (swarm: SwarmRecord) => {
+          const {
+            advisorIntervalSec: _advisorIntervalSec,
+            nextAdvisorAt: _nextAdvisorAt,
+            ...rest
+          } = swarm;
+          return rest;
+        };
         if (input.action === "list") {
           if (identity.isAdvisor || identity.isDashboard) {
             const boundSwarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
             const snapshot = yield* runtime
               .getSnapshot(boundSwarmId)
               .pipe(Effect.mapError(mapSwarmError));
-            return { swarms: [snapshot.swarm] };
+            return { swarms: [sanitizeSwarmForAgent(snapshot.swarm)] };
           }
           const swarms = yield* runtime.listSwarms({
             includeEnded: input.includeEnded ?? false,
           });
-          return { swarms: [...swarms] };
+          return { swarms: swarms.map(sanitizeSwarmForAgent) };
         }
         const swarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
         const snapshot = yield* runtime.getSnapshot(swarmId).pipe(Effect.mapError(mapSwarmError));
@@ -217,7 +226,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
               }
             : undefined;
         return {
-          swarm: snapshot.swarm,
+          swarm: sanitizeSwarmForAgent(snapshot.swarm),
           quotas: [...snapshot.quotas],
           compute: snapshot.compute,
           chats,

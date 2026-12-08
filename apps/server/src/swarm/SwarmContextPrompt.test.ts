@@ -333,14 +333,24 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(advisorPrompt, "Swarm Advisor");
   assert.include(advisorPrompt, "strictly read-only");
   assert.include(advisorPrompt, "shell commands are auto-declined");
-  assert.include(advisorPrompt, "Default to silence");
+  assert.include(advisorPrompt, "default to silence");
   assert.include(advisorPrompt, 'board(action="post", channel="advisor"');
 
-  // Orchestrator includes #advisor mandatory thread-reply rule + 1-level threading instructions.
-  assert.include(rootPrompt, "`#advisor` channel & mandatory threaded replies");
-  assert.include(rootPrompt, "MUST ALWAYS reply to every Advisor message");
+  // Orchestrator includes async #advisor rule (never wait for it) + 1-level threading instructions.
+  assert.include(rootPrompt, "NEVER wait, hold, or pause work for the Advisor");
   assert.include(rootPrompt, "does NOT wake the Advisor");
   assert.include(rootPrompt, "1-level threaded");
+
+  // When Advisor is disabled (advisorIntervalSec === 0), Orchestrator prompt omits #advisor entirely.
+  const disabledAdvisorRootPrompt = buildSwarmAgentContext(
+    {
+      ...withProviders,
+      swarm: { ...withProviders.swarm, advisorIntervalSec: 0, nextAdvisorAt: null },
+    },
+    { threadId: withProviders.swarm.rootThreadId, isRoot: true },
+  );
+  assert.notInclude(disabledAdvisorRootPrompt, "#advisor");
+  assert.notInclude(disabledAdvisorRootPrompt, "Swarm Advisor");
 
   // Worker includes early high-signal mid-run alert rules + strict anti-noise guardrail.
   assert.include(workerPrompt, "Early high-signal mid-run alerts");

@@ -24,6 +24,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const ADVISOR_CADENCE_OPTIONS = [
+  0, // off / disabled
   900, // 15m
   1_800, // 30m
   3_600, // 1h
@@ -35,6 +36,9 @@ const ADVISOR_CADENCE_OPTIONS = [
 ] as const;
 
 function formatCadenceOption(seconds: number, gt: ReturnType<typeof useGT>): string {
+  if (seconds <= 0) {
+    return gt`Off (disabled)`;
+  }
   if (seconds < 3_600) {
     return gt`Every ${{ minutes: Math.round(seconds / 60) }}m`;
   }
@@ -76,12 +80,14 @@ function formatTimeAgo(
 
 function formatNextRun(
   nextAdvisorAt: IsoDateTime | null | undefined,
+  advisorDisabled: boolean,
   swarmStatus: SwarmStatus,
   advisorRunning: boolean,
   nowMs: number,
   gt: ReturnType<typeof useGT>,
   m: ReturnType<typeof useMessages>,
 ): string {
+  if (advisorDisabled) return gt`Disabled`;
   if (advisorRunning) return gt`Running audit now…`;
   if (swarmStatus !== "running") return gt`Paused while swarm is not running`;
   if (!nextAdvisorAt) return gt`Scheduled on next tick`;
@@ -173,8 +179,17 @@ export function SwarmAdvisorPanel({
     }
   };
 
+  const advisorDisabled = effectiveIntervalSec <= 0;
   const busy = advisorRunning || triggering;
-  const nextRunText = formatNextRun(nextAdvisorAt, swarmStatus, busy, nowMs, gt, m);
+  const nextRunText = formatNextRun(
+    nextAdvisorAt,
+    advisorDisabled,
+    swarmStatus,
+    busy,
+    nowMs,
+    gt,
+    m,
+  );
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-4">
@@ -192,7 +207,7 @@ export function SwarmAdvisorPanel({
           <Button
             size="xs"
             variant="outline"
-            disabled={busy || swarmStatus === "stopped"}
+            disabled={busy || advisorDisabled || swarmStatus === "stopped"}
             onClick={() => void handleRunNow()}
           >
             {busy ? (
@@ -237,7 +252,7 @@ export function SwarmAdvisorPanel({
         </div>
         <div className="flex items-center gap-1.5 text-muted-foreground">
           <ClockIcon className="size-3.5 shrink-0" />
-          {nextAdvisorAt && swarmStatus === "running" && !busy ? (
+          {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
             <Tooltip>
               <TooltipTrigger render={<span className="cursor-default" />}>
                 {nextRunText}
@@ -253,7 +268,9 @@ export function SwarmAdvisorPanel({
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
         {advisorRuns.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-            {gt`No advisor runs yet. The first check runs on schedule or when you click Run Advisor now.`}
+            {advisorDisabled
+              ? gt`Swarm Advisor is disabled. Pick a cadence above to enable periodic audits.`
+              : gt`No advisor runs yet. The first check runs on schedule or when you click Run Advisor now.`}
           </div>
         ) : (
           advisorRuns.map((run) => {

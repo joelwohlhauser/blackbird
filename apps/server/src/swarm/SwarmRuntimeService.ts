@@ -60,6 +60,7 @@ import {
   hasSwarmAdvisorTag,
   hasSwarmCoordinatorTag,
   hasSwarmDashboardTag,
+  isSwarmAdvisorEnabled,
   stripSwarmFastModeOptions,
   swarmDepthTag,
   swarmTagForId,
@@ -1816,8 +1817,8 @@ const make = Effect.gen(function* () {
         "5. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
         "",
         "Decision rule:",
-        "- Default to SILENCE. If the swarm is healthy and making solid progress, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
-        '- Only if you identify concrete, high-leverage, non-obvious advice, post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
+        "- Default to SILENCE. Most runs should post NOTHING. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. If the swarm is healthy or making sensible bets, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
+        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, workers repeating already-closed dead ends, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
       ].join("\n"),
     ].join("\n\n");
   });
@@ -1849,6 +1850,20 @@ const make = Effect.gen(function* () {
           return;
         }
         const activeSwarm = latestOpt.value;
+        if (!isSwarmAdvisorEnabled(activeSwarm.advisorIntervalSec)) {
+          if (activeSwarm.nextAdvisorAt !== null) {
+            yield* boardStore
+              .updateSwarmState({ swarmId: activeSwarm.id, nextAdvisorAt: null })
+              .pipe(Effect.ignore);
+          }
+          if (trigger === "scheduled") {
+            return;
+          }
+          return yield* new SwarmRequestError({
+            code: "invalid_input",
+            message: `Swarm Advisor is disabled for swarm "${activeSwarm.title}". Enable it before running an audit.`,
+          });
+        }
         if (activeSwarm.status === "paused_budget") {
           return yield* new SwarmRequestError({
             code: "budget_exceeded",
@@ -1894,9 +1909,11 @@ const make = Effect.gen(function* () {
           if (activeSwarm.status === "running") {
             const advisorIntervalSec =
               activeSwarm.advisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
-            const nextAdvisorAt = IsoDateTime.make(
-              DateTime.formatIso(DateTime.makeUnsafe(nowMs + advisorIntervalSec * 1000)),
-            );
+            const nextAdvisorAt = isSwarmAdvisorEnabled(advisorIntervalSec)
+              ? IsoDateTime.make(
+                  DateTime.formatIso(DateTime.makeUnsafe(nowMs + advisorIntervalSec * 1000)),
+                )
+              : null;
             yield* boardStore
               .updateSwarmState({ swarmId: activeSwarm.id, nextAdvisorAt })
               .pipe(Effect.ignore);
@@ -1993,20 +2010,72 @@ const make = Effect.gen(function* () {
     input: SwarmSetAdvisorIntervalInput,
   ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
     const swarm = yield* boardStore.requireSwarm(input.swarmId);
-    const clamped = Math.max(
-      MIN_ADVISOR_INTERVAL_SEC,
-      Math.min(MAX_ADVISOR_INTERVAL_SEC, Math.round(input.intervalSec)),
-    );
+    const rounded = Math.round(input.intervalSec);
+    const nextIntervalSec =
+      rounded <= 0
+        ? 0
+        : Math.max(MIN_ADVISOR_INTERVAL_SEC, Math.min(MAX_ADVISOR_INTERVAL_SEC, rounded));
     const nowMs = yield* Clock.currentTimeMillis;
-    const nextAdvisorAt =
-      swarm.status === "running"
-        ? IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs + clamped * 1000)))
-        : swarm.nextAdvisorAt;
-    yield* boardStore.updateSwarmState({
-      swarmId: swarm.id,
-      advisorIntervalSec: clamped,
-      nextAdvisorAt,
-    });
+    const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+
+    yield* advisorDispatchLocks.withLock(
+      swarm.id,
+      Effect.gen(function* () {
+        const latestOpt = yield* boardStore.getSwarm(swarm.id);
+        const latestSwarm = latestOpt._tag === "Some" ? latestOpt.value : swarm;
+        const nextAdvisorAt =
+          nextIntervalSec === 0
+            ? null
+            : latestSwarm.status === "running"
+              ? IsoDateTime.make(
+                  DateTime.formatIso(DateTime.makeUnsafe(nowMs + nextIntervalSec * 1000)),
+                )
+              : latestSwarm.nextAdvisorAt;
+        yield* boardStore.updateSwarmState({
+          swarmId: latestSwarm.id,
+          advisorIntervalSec: nextIntervalSec,
+          nextAdvisorAt,
+        });
+        if (nextIntervalSec === 0) {
+          const activeThreadId = (yield* Ref.get(advisorActiveThreadBySwarmRef)).get(
+            latestSwarm.id,
+          );
+          yield* clearAdvisorInFlight(latestSwarm.id);
+          const runningRuns = (yield* boardStore
+            .listAdvisorRuns(latestSwarm.id, 20)
+            .pipe(Effect.orElseSucceed(() => []))).filter((run) => run.status === "running");
+          const threadsToInterrupt = new Set<ThreadId>();
+          if (activeThreadId !== undefined) threadsToInterrupt.add(activeThreadId);
+          for (const run of runningRuns) {
+            threadsToInterrupt.add(run.threadId);
+            yield* boardStore
+              .completeAdvisorRun({
+                swarmId: latestSwarm.id,
+                threadId: run.threadId,
+                status: "failed",
+                outcome: null,
+                summary: "Advisor disabled before completion.",
+                durationMs: Math.max(0, nowMs - Date.parse(run.startedAt)),
+                completedAt: nowIso,
+              })
+              .pipe(Effect.ignore);
+          }
+          for (const advisorThreadId of threadsToInterrupt) {
+            const interruptCommandId = CommandId.make(
+              `swarm:advisor-disable-interrupt:${yield* random.uuidV4()}`,
+            );
+            yield* threads
+              .interruptThread({
+                projectId: latestSwarm.projectId,
+                threadId: advisorThreadId,
+                commandId: interruptCommandId,
+                reason: "Swarm Advisor disabled.",
+              })
+              .pipe(Effect.ignore);
+          }
+        }
+      }),
+    );
     return yield* getSnapshot(swarm.id);
   });
 
@@ -2113,8 +2182,9 @@ const make = Effect.gen(function* () {
           DateTime.formatIso(DateTime.makeUnsafe(nowMs + swarm.heartbeatIntervalSec * 1000)),
         );
         const advisorIntervalSec = swarm.advisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
-        const nextAdvisorAt =
-          swarm.nextAdvisorAt && swarm.nextAdvisorAt > nowIso
+        const nextAdvisorAt = !isSwarmAdvisorEnabled(advisorIntervalSec)
+          ? null
+          : swarm.nextAdvisorAt && swarm.nextAdvisorAt > nowIso
             ? swarm.nextAdvisorAt
             : IsoDateTime.make(
                 DateTime.formatIso(DateTime.makeUnsafe(nowMs + advisorIntervalSec * 1000)),
@@ -3202,6 +3272,7 @@ const make = Effect.gen(function* () {
         ]);
         const nextAdvisorAt = swarm.nextAdvisorAt ?? null;
         if (
+          isSwarmAdvisorEnabled(swarm.advisorIntervalSec) &&
           nextAdvisorAt !== null &&
           Date.parse(nextAdvisorAt) <= nowMs &&
           !advisorActiveAfterReconcile.has(swarm.id) &&
@@ -3431,8 +3502,16 @@ const make = Effect.gen(function* () {
       for (const swarm of allSwarms) {
         yield* boardStore.ensureAdvisorChannel(swarm.id).pipe(Effect.ignore);
         yield* ensureSwarmRunningTag(swarm.rootThreadId, swarm.status === "running");
-        if (swarm.status === "running" && (swarm.nextAdvisorAt ?? null) === null) {
-          const advisorIntervalSec = swarm.advisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
+        const advisorIntervalSec = swarm.advisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
+        if (!isSwarmAdvisorEnabled(advisorIntervalSec) && (swarm.nextAdvisorAt ?? null) !== null) {
+          yield* boardStore
+            .updateSwarmState({ swarmId: swarm.id, nextAdvisorAt: null })
+            .pipe(Effect.ignore);
+        } else if (
+          swarm.status === "running" &&
+          isSwarmAdvisorEnabled(advisorIntervalSec) &&
+          (swarm.nextAdvisorAt ?? null) === null
+        ) {
           const nextAdvisorAt = IsoDateTime.make(
             DateTime.formatIso(DateTime.makeUnsafe(nowMs + advisorIntervalSec * 1000)),
           );

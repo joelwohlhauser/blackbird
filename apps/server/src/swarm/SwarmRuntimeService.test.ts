@@ -2963,6 +2963,36 @@ it.effect(
           // 4. Pausing the swarm interrupts a running Advisor thread too.
           yield* runtime.control({ swarmId, action: "pause" });
           assert.include(yield* Ref.get(h.interruptedThreadIdsRef), adv3.threadId);
+
+          // 5. Disabling the Advisor (intervalSec = 0) clears nextAdvisorAt, interrupts any active Advisor,
+          // prevents scheduled and manual runs, and stays off across resume until re-enabled.
+          yield* runtime.control({ swarmId, action: "resume" });
+          const afterDisable = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 0 });
+          assert.equal(afterDisable.swarm.advisorIntervalSec, 0);
+          assert.isNull(afterDisable.swarm.nextAdvisorAt);
+          assert.equal(afterDisable.advisorRunning, false);
+
+          const manualWhileDisabled = yield* Effect.flip(
+            runtime.runAdvisor(swarmId, { trigger: "manual" }),
+          );
+          assert.equal(manualWhileDisabled.code, "invalid_input");
+
+          yield* TestClock.adjust(Duration.hours(3));
+          yield* Effect.yieldNow;
+          const launchedWhileDisabled = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
+            l.tags.includes(SWARM_ADVISOR_TAG),
+          );
+          assert.equal(launchedWhileDisabled.length, 3);
+
+          yield* runtime.control({ swarmId, action: "pause" });
+          const afterResumeStillDisabled = yield* runtime.control({ swarmId, action: "resume" });
+          assert.equal(afterResumeStillDisabled.swarm.advisorIntervalSec, 0);
+          assert.isNull(afterResumeStillDisabled.swarm.nextAdvisorAt);
+
+          // Re-enabling restores scheduling cleanly.
+          const afterReenable = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 900 });
+          assert.equal(afterReenable.swarm.advisorIntervalSec, 900);
+          assert.isNotNull(afterReenable.swarm.nextAdvisorAt);
         }),
       ).pipe(Effect.provide(h.layer));
     }),
