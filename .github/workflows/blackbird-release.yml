@@ -121,8 +121,38 @@ jobs:
           rm -rf release release-cli release-publish .desktop-build.lock
 
       - uses: ./.github/actions/setup-ci-deps
+        if: runner.environment != 'self-hosted'
         with:
           install-args: --frozen-lockfile --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Check local Vite+ (self-hosted)
+        id: local_vp
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "node=$(jq -r '.engines.node' package.json)" >> "$GITHUB_OUTPUT"
+          if [[ -x "$HOME/.vite-plus/bin/vp" ]]; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Vite+ (self-hosted)
+        if: runner.environment == 'self-hosted' && steps.local_vp.outputs.installed != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install dependencies (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
+          "$HOME/.vite-plus/bin/vp" env use "${{ steps.local_vp.outputs.node }}"
+          "$HOME/.vite-plus/bin/vp" install --frozen-lockfile --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
 
       - name: Cache macOS resource monitor
         id: mac_resource_monitor_cache
