@@ -82,6 +82,7 @@ try {
       // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
       env: {
         ...process.env,
+        T3CODE_APP_DATA_DIR: NodePath.join(home, "app-data"),
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
         T3CODE_HOME: t3Home,

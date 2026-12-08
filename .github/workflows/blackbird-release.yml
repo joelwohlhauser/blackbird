@@ -4,10 +4,18 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Runner for the macOS build job
+        type: choice
+        default: self-hosted
+        options:
+          - self-hosted
+          - macos-26
 
 concurrency:
   group: blackbird-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -87,7 +95,7 @@ jobs:
   build:
     needs: remote-resource-monitor
     if: github.repository == 'joelwohlhauser/blackbird' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
     timeout-minutes: 60
     env:
       VERSION: 0.3.${{ github.run_number }}
@@ -100,18 +108,31 @@ jobs:
         run: |
           set -euo pipefail
           git init .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          if git remote get-url origin >/dev/null 2>&1; then
+            git remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          else
+            git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          fi
           authorization=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$authorization"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $authorization" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git checkout --detach FETCH_HEAD
+          git checkout --force --detach FETCH_HEAD
+          rm -rf release release-cli release-publish .desktop-build.lock
 
       - uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --frozen-lockfile --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
 
+      - name: Cache macOS resource monitor
+        id: mac_resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor
+          key: blackbird-resource-monitor-darwin-arm64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        if: steps.mac_resource_monitor_cache.outputs.cache-hit != 'true' && runner.environment != 'self-hosted'
         with:
           toolchain: stable
           targets: aarch64-apple-darwin
@@ -166,6 +187,7 @@ jobs:
       - name: Build signed DMG and update ZIP
         env:
           BLACKBIRD_SELF_SIGNED: "true"
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.mac_resource_monitor_cache.outputs.cache-hit == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           chmod 0755 "$RUNNER_TEMP/remote-resource-monitor"/*/t3-resource-monitor
