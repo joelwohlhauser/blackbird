@@ -1,7 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
-  DEFAULT_SWARM_DEFAULTS,
   IsoDateTime,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -17,7 +16,7 @@ import {
   ThreadId,
   UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
   swarmTagForId,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -292,7 +291,7 @@ it.effect(
       const store = yield* BoardStore;
       const monitor = yield* SwarmQuotaMonitor;
       const limits: SwarmLimits = {
-        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        ...defaultSwarmLimits(),
         providerQuotas: {
           codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
           claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -480,7 +479,7 @@ it.effect(
     return Effect.gen(function* () {
       const store = yield* BoardStore;
       const monitor = yield* SwarmQuotaMonitor;
-      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS, "codex");
+      const limits = defaultSwarmLimits("codex");
       const { swarm } = yield* store.createSwarm({
         rootThreadId: ThreadId.make("root-filter-test"),
         projectId: ProjectId.make("proj-filter"),
@@ -874,7 +873,7 @@ it.effect(
       const store = yield* BoardStore;
       const monitor = yield* SwarmQuotaMonitor;
       const limits: SwarmLimits = {
-        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        ...defaultSwarmLimits(),
         providerQuotas: {
           antigravity: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
           claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -961,7 +960,7 @@ it.effect(
       const store = yield* BoardStore;
       const monitor = yield* SwarmQuotaMonitor;
       const limits: SwarmLimits = {
-        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        ...defaultSwarmLimits(),
         providerQuotas: {
           antigravity: { enabled: true, softLimitPercent: 45, hardLimitPercent: 50 },
         },
@@ -1074,7 +1073,7 @@ it.effect(
       const store = yield* BoardStore;
       const monitor = yield* SwarmQuotaMonitor;
       const limits: SwarmLimits = {
-        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        ...defaultSwarmLimits(),
         providerQuotas: {
           antigravity: { enabled: true, softLimitPercent: 45, hardLimitPercent: 50 },
         },
@@ -1253,7 +1252,7 @@ it.effect(
       const store = yield* BoardStore;
       const monitor = yield* SwarmQuotaMonitor;
       const limits: SwarmLimits = {
-        ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        ...defaultSwarmLimits(),
         providerQuotas: {
           "codex-a": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
           "codex-ambiguous": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -1381,7 +1380,7 @@ it.effect(
         projectId: ProjectId.make("proj-dual-ws"),
         title: "Dual workspace check",
         limits: {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           providerQuotas: {
             "codex-dual-1": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
             "codex-dual-2": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -1422,7 +1421,7 @@ it.effect(
         projectId: ProjectId.make("proj-swarm-cpu"),
         title: "Swarm CPU delta check",
         limits: {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
           providerQuotas: {
             codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -1475,7 +1474,7 @@ it.effect(
         projectId: ProjectId.make("proj-swarm-cpu-tighter"),
         title: "Tighter swarm",
         limits: {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
           providerQuotas: {
             codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -1536,7 +1535,7 @@ it.effect(
         projectId,
         title: "Reset Jitter Swarm",
         limits: {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           autoResumeOnReset: false,
           providerQuotas: {
             claudeAgent: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
@@ -1618,7 +1617,7 @@ it.effect(
       yield* store.updateSwarmLimits({
         swarmId: swarm.id,
         limits: {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           autoResumeOnReset: false,
           providerQuotas: {
             claudeAgent: { enabled: true, softLimitPercent: 92, hardLimitPercent: 95 },

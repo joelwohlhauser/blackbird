@@ -1,5 +1,4 @@
 import {
-  DEFAULT_SWARM_DEFAULTS,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -119,11 +118,7 @@ it("tracks orchestrator model selection changes until providers are manually cus
         autoResumeOnReset: true,
       },
       customizedProviders: false,
-      baseDefaultSoft: 65,
-      baseDefaultHard: 70,
-      baseProviderQuotas: {},
     },
-    DEFAULT_SWARM_DEFAULTS,
     ProviderInstanceId.make("codex"),
   );
   expect(entries.compute).toEqual({ maxCpuPercent: 40, maxMemoryPercent: 60 });
@@ -143,7 +138,6 @@ it("tracks orchestrator model selection changes until providers are manually cus
       },
       customizedProviders: true,
     },
-    DEFAULT_SWARM_DEFAULTS,
     ProviderInstanceId.make("codex"),
   );
   expect(Object.keys(customized.providerQuotas).toSorted()).toEqual(["antigravity", "claude"]);
@@ -198,8 +192,6 @@ it("summarizes model policy buckets per provider and displays bucket hints insid
           note: "Default",
         },
       ]}
-      defaultSoft={65}
-      defaultHard={75}
       onChange={() => {}}
     />,
   );

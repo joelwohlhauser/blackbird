@@ -22,11 +22,12 @@ import {
   PreviewAnnotationPayloadSchema,
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
+  DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+  DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
   RuntimeMode,
-  type SwarmDefaults,
   type SwarmLimits,
   type SwarmProviderQuotaPolicy,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
   ThreadContextRecord,
   ThreadGroup,
   EnvironmentContextRecord,
@@ -578,36 +579,22 @@ export interface ComposerSwarmDraft {
   readonly enabled: boolean;
   readonly limits: SwarmLimits;
   readonly customizedProviders?: boolean | undefined;
-  readonly baseDefaultSoft?: number | undefined;
-  readonly baseDefaultHard?: number | undefined;
-  readonly baseProviderQuotas?: Readonly<Record<string, SwarmProviderQuotaPolicy>> | undefined;
 }
 
 export function resolveDraftSwarmLimits(
   draft: ComposerSwarmDraft | null,
-  fallbackDefaults: SwarmDefaults,
   selectedInstanceId: ProviderInstanceId | null | undefined,
 ): SwarmLimits {
   if (draft?.customizedProviders) {
     return draft.limits;
   }
-  const baseLimits = draft?.limits ?? defaultSwarmLimitsFromDefaults(fallbackDefaults);
-  const baseProviderQuotas = draft?.baseProviderQuotas ?? fallbackDefaults.providerQuotas;
-  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {
-    ...baseProviderQuotas,
-  };
+  const baseLimits = draft?.limits ?? defaultSwarmLimits();
+  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {};
   if (selectedInstanceId) {
-    const existing = providerQuotas[selectedInstanceId];
     providerQuotas[selectedInstanceId] = {
       enabled: true,
-      softLimitPercent:
-        existing?.softLimitPercent ??
-        draft?.baseDefaultSoft ??
-        fallbackDefaults.defaultSoftQuotaPercent,
-      hardLimitPercent:
-        existing?.hardLimitPercent ??
-        draft?.baseDefaultHard ??
-        fallbackDefaults.defaultHardQuotaPercent,
+      softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+      hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
     };
   }
   return {

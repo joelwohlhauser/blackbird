@@ -1,13 +1,12 @@
 import { assert, it } from "@effect/vitest";
 import {
-  DEFAULT_SWARM_DEFAULTS,
   IsoDateTime,
   ProjectId,
   ProviderInstanceId,
   SwarmId,
   type SwarmStatus,
   ThreadId,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
 } from "@t3tools/contracts";
 
 import type { SwarmStoredData } from "./BoardStore.ts";
@@ -32,7 +31,7 @@ function makeSwarmData(overrides?: {
       title: "Auth Hardening Swarm",
       brief: overrides?.brief ?? "Ship OAuth cookie hardening safely.",
       status: overrides?.status ?? "running",
-      limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+      limits: defaultSwarmLimits(),
       heartbeatIntervalSec: 180,
       nextHeartbeatAt: now,
       pausedProviders: {},

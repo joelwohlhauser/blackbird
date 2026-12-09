@@ -5,14 +5,13 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import {
-  DEFAULT_SWARM_DEFAULTS,
   IsoDateTime,
   ProjectId,
   SWARM_BRIEF_MAX_CHARS,
   SwarmId,
   SwarmRequestError,
   ThreadId,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -34,7 +33,7 @@ const makeTestLayer = () =>
   );
 
 const isSwarmRequestError = Schema.is(SwarmRequestError);
-const defaultLimits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+const defaultLimits = defaultSwarmLimits();
 
 it.effect("createSwarm seeds #general and sequential TASK-N task keys", () =>
   Effect.gen(function* () {
@@ -1069,7 +1068,7 @@ it.effect(
         rootThreadId: ThreadId.make("thread-root-cursor"),
         title: "Cursor & Bounded Snapshot Swarm",
         heartbeatIntervalSec: 300,
-        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        limits: defaultSwarmLimits(),
       });
       const channels = yield* store.listChannels(swarm.id);
       const advisorChannel = channels.find((c) => c.name === "advisor")!;

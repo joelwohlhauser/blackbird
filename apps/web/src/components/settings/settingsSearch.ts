@@ -575,10 +575,10 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "swarms-defaults",
-    title: msg("Swarm defaults"),
+    title: msg("Swarms"),
     to: "/settings/swarms",
     scope: "environment",
-    searchTerms: [msg("swarm orchestrator heartbeat quota compute cpu ram board")],
+    searchTerms: [msg("swarm model buckets policy guidance dashboard reporter board")],
   },
   {
     id: "boring-sidebar",

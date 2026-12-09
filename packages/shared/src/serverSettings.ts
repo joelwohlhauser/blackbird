@@ -664,9 +664,6 @@ export function applyServerSettingsPatch(
           swarmDefaults: {
             ...current.swarmDefaults,
             ...swarmDefaultsPatch,
-            ...(swarmDefaultsPatch.providerQuotas !== undefined
-              ? { providerQuotas: swarmDefaultsPatch.providerQuotas }
-              : {}),
           },
         }
       : {}),

@@ -1,9 +1,11 @@
-import type {
-  SwarmLimits,
-  SwarmMetricSample,
-  SwarmModelBucketEntry,
-  SwarmProviderLiveQuota,
-  SwarmProviderQuotaPolicy,
+import {
+  DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+  DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+  type SwarmLimits,
+  type SwarmMetricSample,
+  type SwarmModelBucketEntry,
+  type SwarmProviderLiveQuota,
+  type SwarmProviderQuotaPolicy,
 } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
@@ -98,8 +100,8 @@ export function SwarmQuotaPanel({
   const updatePolicy = (providerId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
     const current = limits.providerQuotas[providerId] ?? {
       enabled: false,
-      softLimitPercent: 65,
-      hardLimitPercent: 70,
+      softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+      hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
     };
     const soft = patch.softLimitPercent ?? current.softLimitPercent;
     const hard = Math.max(soft, patch.hardLimitPercent ?? current.hardLimitPercent);

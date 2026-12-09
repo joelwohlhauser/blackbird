@@ -6,6 +6,7 @@ import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
   DEFAULT_SWARM_DEFAULTS,
+  DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC,
   SWARM_ADVISOR_TAG,
   SWARM_COORDINATOR_TAG,
   SWARM_DASHBOARD_TAG,
@@ -14,7 +15,7 @@ import {
   SwarmDefaults,
   SwarmId,
   SwarmRecord,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
   extractSwarmDepthFromTags,
   extractSwarmIdFromTags,
   extractSwarmWorkerKeyFromTags,
@@ -115,7 +116,7 @@ describe("swarm thread tags", () => {
       projectId: ProjectId.make("project-123"),
       title: "Remote swarm",
       status: "running" as const,
-      limits: defaultSwarmLimitsFromDefaults(),
+      limits: defaultSwarmLimits(),
       heartbeatIntervalSec: 180,
       nextHeartbeatAt: null,
       pausedProviders: {},
@@ -141,12 +142,22 @@ describe("swarm thread tags", () => {
     expect(decodedModern.dashboardHtml).toBe("<h1>Hi</h1>");
     expect(decodedModern.dashboardUpdateCount).toBe(3);
 
-    const decodedDefaults = decodeSwarmDefaults({});
+    const decodedDefaults = decodeSwarmDefaults({
+      maxCpuPercent: 80,
+      defaultHeartbeatSec: 90,
+      defaultAdvisorIntervalSec: 0,
+      providerQuotas: { codex: { enabled: true, softLimitPercent: 50, hardLimitPercent: 60 } },
+    });
+    expect(decodedDefaults).toEqual(DEFAULT_SWARM_DEFAULTS);
     expect(decodedDefaults.modelBuckets).toEqual([]);
     expect(decodedDefaults.modelPolicyNote).toBe("");
     expect(decodedDefaults.dashboardModel).toBeNull();
-    expect(decodedDefaults.defaultAdvisorIntervalSec).toBe(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC);
-    expect(DEFAULT_SWARM_DEFAULTS.defaultAdvisorIntervalSec).toBe(7200);
-    expect(DEFAULT_SWARM_DEFAULTS.modelBuckets).toEqual([]);
+    expect(DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC).toBe(180);
+    expect(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC).toBe(7200);
+    expect(defaultSwarmLimits("codex")).toEqual({
+      compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
+      providerQuotas: { codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 } },
+      autoResumeOnReset: true,
+    });
   });
 });

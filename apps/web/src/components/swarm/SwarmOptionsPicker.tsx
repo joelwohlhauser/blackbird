@@ -1,5 +1,7 @@
 import {
   DEFAULT_SWARM_DEFAULTS,
+  DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+  DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
   type EnvironmentId,
   type ProviderInstanceId,
   SWARM_ROOT_TAG,
@@ -107,8 +109,6 @@ export function SwarmLimitsEditor({
   orchestratorInstanceId,
   liveQuotas,
   modelBuckets,
-  defaultSoft,
-  defaultHard,
   onChange,
 }: {
   readonly limits: SwarmLimits;
@@ -116,8 +116,6 @@ export function SwarmLimitsEditor({
   readonly orchestratorInstanceId?: ProviderInstanceId | null | undefined;
   readonly liveQuotas?: ReadonlyArray<SwarmProviderLiveQuota> | undefined;
   readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
-  readonly defaultSoft: number;
-  readonly defaultHard: number;
   readonly onChange: (next: SwarmLimits, meta: { readonly providersChanged: boolean }) => void;
 }) {
   const gt = useGT();
@@ -153,8 +151,8 @@ export function SwarmLimitsEditor({
   const updateProviderPolicy = (instanceId: string, patch: Partial<SwarmProviderQuotaPolicy>) => {
     const existing = limits.providerQuotas[instanceId] ?? {
       enabled: false,
-      softLimitPercent: defaultSoft,
-      hardLimitPercent: defaultHard,
+      softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+      hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
     };
     const soft = patch.softLimitPercent ?? existing.softLimitPercent;
     const hard = Math.max(soft, patch.hardLimitPercent ?? existing.hardLimitPercent);
@@ -251,8 +249,8 @@ export function SwarmLimitsEditor({
             {activeProviders.map((entry) => {
               const policy = limits.providerQuotas[entry.instanceId] ?? {
                 enabled: true,
-                softLimitPercent: defaultSoft,
-                hardLimitPercent: defaultHard,
+                softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+                hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
               };
               const isOrchestrator = entry.instanceId === orchestratorInstanceId;
               const bucketHint = summarizeProviderModelBuckets(
@@ -441,7 +439,7 @@ function DraftSwarmOptionsPicker({
   const setSwarmDraft = useComposerDraftStore((state) => state.setSwarmDraft);
 
   const enabled = swarmDraft?.enabled === true;
-  const activeLimits = resolveDraftSwarmLimits(swarmDraft, swarmDefaults, selectedInstanceId);
+  const activeLimits = resolveDraftSwarmLimits(swarmDraft, selectedInstanceId);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -488,9 +486,6 @@ function DraftSwarmOptionsPicker({
                     enabled: Boolean(checked),
                     limits: activeLimits,
                     customizedProviders: swarmDraft?.customizedProviders ?? false,
-                    baseDefaultSoft: swarmDefaults.defaultSoftQuotaPercent,
-                    baseDefaultHard: swarmDefaults.defaultHardQuotaPercent,
-                    baseProviderQuotas: swarmDefaults.providerQuotas,
                   })
                 }
                 aria-label={gt`Enable Agent Swarm`}
@@ -504,8 +499,6 @@ function DraftSwarmOptionsPicker({
               providerInstanceEntries={providerInstanceEntries}
               orchestratorInstanceId={selectedInstanceId}
               modelBuckets={swarmDefaults.modelBuckets}
-              defaultSoft={swarmDefaults.defaultSoftQuotaPercent}
-              defaultHard={swarmDefaults.defaultHardQuotaPercent}
               onChange={(nextLimits, { providersChanged }) =>
                 setSwarmDraft(draftKey, {
                   enabled: true,
@@ -513,9 +506,6 @@ function DraftSwarmOptionsPicker({
                   customizedProviders: providersChanged
                     ? true
                     : (swarmDraft?.customizedProviders ?? false),
-                  baseDefaultSoft: swarmDefaults.defaultSoftQuotaPercent,
-                  baseDefaultHard: swarmDefaults.defaultHardQuotaPercent,
-                  baseProviderQuotas: swarmDefaults.providerQuotas,
                 })
               }
             />
@@ -648,8 +638,6 @@ function LiveSwarmOptionsPickerSubscribed({
             orchestratorInstanceId={selectedInstanceId}
             liveQuotas={snapshot.quotas}
             modelBuckets={swarmDefaults.modelBuckets}
-            defaultSoft={swarmDefaults.defaultSoftQuotaPercent}
-            defaultHard={swarmDefaults.defaultHardQuotaPercent}
             onChange={(nextLimits) => {
               void updateLimits({
                 environmentId,

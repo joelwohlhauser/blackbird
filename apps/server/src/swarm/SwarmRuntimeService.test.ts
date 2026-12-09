@@ -24,7 +24,7 @@ import {
   ThreadId,
   TurnItemId,
   type VcsStatusRemoteResult,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
   swarmDepthTag,
   swarmTagForId,
 } from "@t3tools/contracts";
@@ -607,7 +607,7 @@ it.effect(
     const h = makeRuntimeHarness();
     return Effect.gen(function* () {
       const runtime = yield* SwarmRuntimeService;
-      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+      const limits = defaultSwarmLimits();
 
       const snapshot = yield* runtime.createSwarm({
         rootThreadId: h.rootThreadId,
@@ -756,7 +756,7 @@ it.effect(
     const h = makeRuntimeHarness();
     return Effect.gen(function* () {
       const runtime = yield* SwarmRuntimeService;
-      const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+      const limits = defaultSwarmLimits();
 
       const initial = yield* runtime.createSwarm({
         rootThreadId: h.rootThreadId,
@@ -898,7 +898,7 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
   return Effect.gen(function* () {
     const runtime = yield* SwarmRuntimeService;
     const store = yield* BoardStore;
-    const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+    const limits = defaultSwarmLimits();
 
     const created = yield* runtime.createSwarm({
       rootThreadId: h.rootThreadId,
@@ -1011,7 +1011,7 @@ it.effect(
         rootThreadId: h.rootThreadId,
         projectId: h.projectId,
         title: "ReadBoard swarm",
-        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        limits: defaultSwarmLimits(),
       });
       const swarmId = snapshot.swarm.id;
       const generalId = snapshot.channels.find((c) => c.name === "general")!.id;
@@ -1103,7 +1103,7 @@ it.effect(
         rootThreadId: h.rootThreadId,
         projectId: h.projectId,
         title: "Heartbeat signal swarm",
-        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        limits: defaultSwarmLimits(),
       });
       const swarmId = snapshot.swarm.id;
 
@@ -1161,7 +1161,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "DAG & Mentions swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = snapshot.swarm.id;
 
@@ -1306,7 +1306,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Lock queue swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = snapshot.swarm.id;
 
@@ -1404,7 +1404,7 @@ it.effect(
         rootThreadId: h.rootThreadId,
         projectId: h.projectId,
         title: "Delegation & Reset swarm",
-        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        limits: defaultSwarmLimits(),
       });
       const swarmId = snapshot.swarm.id;
 
@@ -1507,7 +1507,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Worktree lifecycle swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = snapshot.swarm.id;
 
@@ -1683,7 +1683,7 @@ it.effect(
         rootThreadId: h.rootThreadId,
         projectId: h.projectId,
         title: "Model policy & workerKey swarm",
-        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        limits: defaultSwarmLimits(),
       });
       const swarmId = snapshot.swarm.id;
 
@@ -1767,7 +1767,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const runtime = yield* SwarmRuntimeService;
         const limits = {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
         };
         const snap = yield* runtime.createSwarm({
@@ -1786,7 +1786,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const runtime = yield* SwarmRuntimeService;
         const limits = {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
         };
         const snap = yield* runtime.createSwarm({
@@ -1816,7 +1816,7 @@ it.effect(
         rootThreadId: h.rootThreadId,
         projectId: h.projectId,
         title: "Wrap-up & soft timeout swarm",
-        limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        limits: defaultSwarmLimits(),
       });
       const swarmId = snap.swarm.id;
 
@@ -1887,7 +1887,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Dashboard swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = snap.swarm.id;
 
@@ -2041,7 +2041,7 @@ it.effect(
           yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
           yield* TestClock.adjust(Duration.minutes(10));
 
-          const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+          const limits = defaultSwarmLimits();
           const created = yield* runtime.createSwarm({
             rootThreadId: h.rootThreadId,
             projectId: h.projectId,
@@ -2092,7 +2092,7 @@ it.effect(
 
       return yield* Effect.gen(function* () {
         const runtime = yield* SwarmRuntimeService;
-        const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+        const limits = defaultSwarmLimits();
         const created = yield* runtime.createSwarm({
           projectId: h.projectId,
           rootThreadId: h.rootThreadId,
@@ -2536,7 +2536,7 @@ it.effect(
 
       return yield* Effect.gen(function* () {
         const runtime = yield* SwarmRuntimeService;
-        const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+        const limits = defaultSwarmLimits();
         const created = yield* runtime.createSwarm({
           projectId: h.projectId,
           rootThreadId: h.rootThreadId,
@@ -2624,7 +2624,7 @@ it.effect(
           projectId: h.projectId,
           title: "Wide 80% swarm",
           limits: {
-            ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            ...defaultSwarmLimits(),
             compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
             providerQuotas: {
               codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -2639,7 +2639,7 @@ it.effect(
           projectId: h.projectId,
           title: "Tight 50% swarm",
           limits: {
-            ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            ...defaultSwarmLimits(),
             compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
             providerQuotas: {
               codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -2686,7 +2686,7 @@ it.effect(
               projectId: h.projectId,
               title: "Purged 40% swarm",
               limits: {
-                ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+                ...defaultSwarmLimits(),
                 compute: { maxCpuPercent: 40, maxMemoryPercent: 80 },
                 providerQuotas: {
                   codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
@@ -2727,7 +2727,7 @@ it.effect(
             rootThreadId: h.rootThreadId,
             projectId: h.projectId,
             title: "Advisor Lifecycle Swarm",
-            limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            limits: defaultSwarmLimits(),
           });
           // Give the root orchestrator a model with reasoning options + fastMode to verify inheritance & fastMode stripping.
           yield* Ref.update(h.shellsRef, (list) =>
@@ -3063,7 +3063,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Scoped Threads Swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = created.swarm.id;
 
@@ -3222,7 +3222,7 @@ it.effect("enforces swarm budget admission before launching the Advisor", () =>
         projectId: h.projectId,
         title: "Budget Guarded Advisor Swarm",
         limits: {
-          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          ...defaultSwarmLimits(),
           providerQuotas: {
             codex: { enabled: true, softLimitPercent: 60, hardLimitPercent: 80 },
           },
@@ -3257,7 +3257,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Restart Reconcile Advisor Swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = created.swarm.id;
 
@@ -3337,7 +3337,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Transient Reconcile Swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = created.swarm.id;
 
@@ -3432,7 +3432,7 @@ it.effect("marks empty or tool-aborted Advisor runs as failed instead of silent"
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Aborted Advisor Swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = created.swarm.id;
 
@@ -3500,7 +3500,7 @@ it.effect(
             rootThreadId: h.rootThreadId,
             projectId: h.projectId,
             title: "Background Lease Swarm",
-            limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            limits: defaultSwarmLimits(),
           });
           const swarmId = created.swarm.id;
           const task = yield* store.createTask({
@@ -3605,7 +3605,7 @@ it.effect(
       const h = makeRuntimeHarness({ weeklyUsedPercent: 70 });
       return yield* Effect.gen(function* () {
         const runtime = yield* SwarmRuntimeService;
-        const baseLimits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+        const baseLimits = defaultSwarmLimits();
         const created = yield* runtime.createSwarm({
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
@@ -3700,7 +3700,7 @@ it.effect(
           const store = yield* BoardStore;
           yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
 
-          const baseLimits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+          const baseLimits = defaultSwarmLimits();
           const created = yield* runtime.createSwarm({
             rootThreadId: h.rootThreadId,
             projectId: h.projectId,
@@ -3927,7 +3927,7 @@ it.effect(
           rootThreadId: h.rootThreadId,
           projectId: h.projectId,
           title: "Auto-Unsubscribe Swarm",
-          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          limits: defaultSwarmLimits(),
         });
         const swarmId = created.swarm.id;
 
@@ -4016,7 +4016,7 @@ it.effect(
             rootThreadId: h.rootThreadId,
             projectId: h.projectId,
             title: "Restart Reconciliation Swarm",
-            limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+            limits: defaultSwarmLimits(),
           });
           const swarmId = created.swarm.id;
 

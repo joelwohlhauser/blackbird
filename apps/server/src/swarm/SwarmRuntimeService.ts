@@ -18,6 +18,9 @@ import {
   CommandId,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
+  DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+  DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC,
+  DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   IsoDateTime,
   MessageId,
@@ -53,7 +56,7 @@ import {
   type SwarmUpdateLimitsInput,
   ThreadId,
   ThreadTag,
-  defaultSwarmLimitsFromDefaults,
+  defaultSwarmLimits,
   extractSwarmDepthFromTags,
   extractSwarmIdFromTags,
   extractSwarmWorkerKeyFromTags,
@@ -1167,26 +1170,13 @@ const make = Effect.gen(function* () {
   const createSwarm = Effect.fn("SwarmRuntimeService.createSwarm")(function* (
     input: SwarmCreateInput,
   ) {
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const rootShell = yield* threads
       .getThreadShell(input.rootThreadId)
       .pipe(Effect.orElseSucceed(() => null));
-    const defaults = settings?.swarmDefaults;
-    const heartbeatIntervalSec = Math.max(
-      MIN_HEARTBEAT_SEC,
-      Math.min(MAX_HEARTBEAT_SEC, defaults?.defaultHeartbeatSec ?? 180),
-    );
-    const advisorIntervalSec = Math.max(
-      MIN_ADVISOR_INTERVAL_SEC,
-      Math.min(
-        MAX_ADVISOR_INTERVAL_SEC,
-        defaults?.defaultAdvisorIntervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
-      ),
-    );
+    const heartbeatIntervalSec = DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC;
+    const advisorIntervalSec = DEFAULT_SWARM_ADVISOR_INTERVAL_SEC;
     const title = input.title?.trim() || input.initialTaskTitle?.trim() || "Swarm";
-    const baseLimits =
-      input.limits ??
-      defaultSwarmLimitsFromDefaults(defaults, rootShell?.providerInstanceId ?? null);
+    const baseLimits = input.limits ?? defaultSwarmLimits(rootShell?.providerInstanceId ?? null);
     const limits =
       input.limits !== undefined &&
       Object.keys(input.limits.providerQuotas).length === 0 &&
@@ -1196,8 +1186,8 @@ const make = Effect.gen(function* () {
             providerQuotas: {
               [rootShell.providerInstanceId]: {
                 enabled: true,
-                softLimitPercent: defaults?.defaultSoftQuotaPercent ?? 65,
-                hardLimitPercent: defaults?.defaultHardQuotaPercent ?? 70,
+                softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+                hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
               },
             },
           }

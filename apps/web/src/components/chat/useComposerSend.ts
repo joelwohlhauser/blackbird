@@ -26,7 +26,6 @@ import {
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
   DEFAULT_MODEL,
-  DEFAULT_SWARM_DEFAULTS,
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
   swarmTagForId,
@@ -1698,7 +1697,6 @@ export function useComposerSend(input: ComposerSendInput) {
       if (swarmDraft?.enabled === true) {
         const resolvedLimits = resolveDraftSwarmLimits(
           swarmDraft,
-          DEFAULT_SWARM_DEFAULTS,
           ctxSelectedModelSelection.instanceId,
         );
         const createdSwarm = await createSwarm({

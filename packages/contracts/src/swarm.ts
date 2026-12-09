@@ -147,6 +147,12 @@ export const SwarmAdvisorIntervalSec = Schema.Union([
   Schema.Literal(0),
   Schema.Int.check(Schema.isBetween({ minimum: 900, maximum: 86_400 })),
 ]);
+const DEFAULT_SWARM_MAX_CPU_PERCENT = 50;
+const DEFAULT_SWARM_MAX_MEMORY_PERCENT = 50;
+export const DEFAULT_SWARM_SOFT_QUOTA_PERCENT = 65;
+export const DEFAULT_SWARM_HARD_QUOTA_PERCENT = 70;
+const DEFAULT_SWARM_AUTO_RESUME_ON_RESET = true;
+export const DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC = 180;
 export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
 export const isSwarmAdvisorEnabled = (intervalSec: number | undefined): boolean =>
   (intervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC) > 0;
@@ -189,20 +195,6 @@ export const SwarmDashboardModelConfig = Schema.Struct({
 export type SwarmDashboardModelConfig = typeof SwarmDashboardModelConfig.Type;
 
 export const SwarmDefaults = Schema.Struct({
-  maxCpuPercent: SwarmComputePercent.pipe(Schema.withDecodingDefault(Effect.succeed(50))),
-  maxMemoryPercent: SwarmComputePercent.pipe(Schema.withDecodingDefault(Effect.succeed(50))),
-  defaultSoftQuotaPercent: SwarmPercent.pipe(Schema.withDecodingDefault(Effect.succeed(65))),
-  defaultHardQuotaPercent: SwarmPercent.pipe(Schema.withDecodingDefault(Effect.succeed(70))),
-  defaultAutoResumeOnReset: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  defaultHeartbeatSec: SwarmHeartbeatIntervalSec.pipe(
-    Schema.withDecodingDefault(Effect.succeed(180)),
-  ),
-  defaultAdvisorIntervalSec: SwarmAdvisorIntervalSec.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC)),
-  ),
-  providerQuotas: Schema.Record(Schema.String, SwarmProviderQuotaPolicy).pipe(
-    Schema.withDecodingDefault(Effect.succeed({})),
-  ),
   modelBuckets: Schema.Array(SwarmModelBucketEntry).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -214,14 +206,6 @@ export const SwarmDefaults = Schema.Struct({
 export type SwarmDefaults = typeof SwarmDefaults.Type;
 
 export const SwarmDefaultsPatch = Schema.Struct({
-  maxCpuPercent: Schema.optionalKey(SwarmComputePercent),
-  maxMemoryPercent: Schema.optionalKey(SwarmComputePercent),
-  defaultSoftQuotaPercent: Schema.optionalKey(SwarmPercent),
-  defaultHardQuotaPercent: Schema.optionalKey(SwarmPercent),
-  defaultAutoResumeOnReset: Schema.optionalKey(Schema.Boolean),
-  defaultHeartbeatSec: Schema.optionalKey(SwarmHeartbeatIntervalSec),
-  defaultAdvisorIntervalSec: Schema.optionalKey(SwarmAdvisorIntervalSec),
-  providerQuotas: Schema.optionalKey(Schema.Record(Schema.String, SwarmProviderQuotaPolicy)),
   modelBuckets: Schema.optionalKey(Schema.Array(SwarmModelBucketEntry)),
   modelPolicyNote: Schema.optionalKey(Schema.String),
   dashboardModel: Schema.optionalKey(Schema.NullOr(SwarmDashboardModelConfig)),
@@ -230,28 +214,22 @@ export type SwarmDefaultsPatch = typeof SwarmDefaultsPatch.Type;
 
 export const DEFAULT_SWARM_DEFAULTS: SwarmDefaults = Schema.decodeSync(SwarmDefaults)({});
 
-export function defaultSwarmLimitsFromDefaults(
-  defaults: SwarmDefaults = DEFAULT_SWARM_DEFAULTS,
-  orchestratorInstanceId?: string | null,
-): SwarmLimits {
-  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {
-    ...defaults.providerQuotas,
-  };
+export function defaultSwarmLimits(orchestratorInstanceId?: string | null): SwarmLimits {
+  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {};
   if (orchestratorInstanceId) {
-    const existing = providerQuotas[orchestratorInstanceId];
     providerQuotas[orchestratorInstanceId] = {
       enabled: true,
-      softLimitPercent: existing?.softLimitPercent ?? defaults.defaultSoftQuotaPercent,
-      hardLimitPercent: existing?.hardLimitPercent ?? defaults.defaultHardQuotaPercent,
+      softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
+      hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
     };
   }
   return {
     compute: {
-      maxCpuPercent: defaults.maxCpuPercent,
-      maxMemoryPercent: defaults.maxMemoryPercent,
+      maxCpuPercent: DEFAULT_SWARM_MAX_CPU_PERCENT,
+      maxMemoryPercent: DEFAULT_SWARM_MAX_MEMORY_PERCENT,
     },
     providerQuotas,
-    autoResumeOnReset: defaults.defaultAutoResumeOnReset,
+    autoResumeOnReset: DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
   };
 }
 
