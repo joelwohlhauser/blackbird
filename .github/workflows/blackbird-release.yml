@@ -8,8 +8,9 @@ on:
       macos_runner:
         description: Runner for the macOS build job
         type: choice
-        default: self-hosted
+        default: auto
         options:
+          - auto
           - self-hosted
           - macos-26
 
@@ -25,6 +26,8 @@ jobs:
     if: github.repository == 'joelwohlhauser/blackbird' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      macos_runner: ${{ steps.select_macos_runner.outputs.runner }}
     steps:
       - name: Checkout source
         env:
@@ -92,10 +95,52 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Select macOS runner
+        id: select_macos_runner
+        env:
+          REQUESTED_RUNNER: ${{ inputs.macos_runner || 'auto' }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          set -euo pipefail
+          self_hosted='["self-hosted","macOS","ARM64"]'
+          hosted='"macos-26"'
+          if [[ "$REQUESTED_RUNNER" == "macos-26" ]]; then
+            echo "runner=$hosted" >> "$GITHUB_OUTPUT"
+            echo "Using GitHub-hosted macos-26 (requested)."
+            exit 0
+          fi
+          if [[ "$REQUESTED_RUNNER" == "self-hosted" ]]; then
+            echo "runner=$self_hosted" >> "$GITHUB_OUTPUT"
+            echo "Using self-hosted macOS ARM64 runner (requested)."
+            exit 0
+          fi
+          if [[ -z "$RUNNER_STATUS_TOKEN" ]]; then
+            echo "runner=$hosted" >> "$GITHUB_OUTPUT"
+            echo "RUNNER_STATUS_TOKEN is not set; falling back to macos-26."
+            exit 0
+          fi
+          for attempt in 1 2 3 4; do
+            if response=$(curl -fsSL \
+              -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners" 2>/dev/null); then
+              if printf '%s' "$response" | jq -e 'any(.runners[]; .status == "online" and ((.labels | map(.name)) | (index("self-hosted") and index("macOS") and index("ARM64"))))' >/dev/null 2>&1; then
+                echo "runner=$self_hosted" >> "$GITHUB_OUTPUT"
+                echo "Self-hosted macOS ARM64 runner is online; using it."
+                exit 0
+              fi
+            fi
+            if [[ "$attempt" -lt 4 ]]; then
+              sleep 5
+            fi
+          done
+          echo "runner=$hosted" >> "$GITHUB_OUTPUT"
+          echo "No online self-hosted macOS ARM64 runner found; falling back to macos-26."
+
   build:
     needs: remote-resource-monitor
     if: github.repository == 'joelwohlhauser/blackbird' && github.ref == 'refs/heads/main'
-    runs-on: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
+    runs-on: ${{ fromJSON(needs.remote-resource-monitor.outputs.macos_runner) }}
     timeout-minutes: 60
     env:
       VERSION: 0.3.${{ github.run_number }}
