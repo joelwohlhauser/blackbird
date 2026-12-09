@@ -17,6 +17,20 @@ In **Settings → Chat → Send shortcut**, choose whether Enter sends, requires
 `mod+Enter` for multiline prompts, or always requires `mod+Enter`. `Shift+Enter`
 inserts a new line. This applies to the web and desktop composer at desktop widths.
 
+| Action                      | Default         | Notes                                                                                                                                    |
+| --------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Start / finish dictation    | `mod+shift+d`   | `Esc` discards. See [Voice input](./voice-input.md).                                                                                     |
+| Opposite queue/steer action | `mod+Enter`     | Uses the non-default follow-up behavior while a turn runs.                                                                               |
+| Start thread in background  | `mod+Alt+Enter` | Also `mod+Enter` in a new thread; opens a fresh draft immediately.                                                                       |
+| Send and go to next thread  | `mod+Enter`     | In an idle thread. Add `Shift` if sending needs `mod+Enter`.                                                                             |
+| Send first queued message   | `Ctrl+Enter`    | Empty or unfocused composer on Windows/Linux; `mod+Shift+Enter` also works while typing. Steers if running, or starts a turn if stopped. |
+| Pick model                  | `mod+shift+m`   | `mod+shift+up/down` switches providers inside the picker.                                                                                |
+| Pick host / environment     | `mod+shift+h`   | Bind **Composer: Cycle Host** to step without a menu.                                                                                    |
+| Pick effort                 | `mod+shift+e`   | Bind **Increase/Decrease Effort** to step without a menu.                                                                                |
+| Pick permissions            | `mod+shift+a`   |                                                                                                                                          |
+| Pick workspace mode         | `mod+shift+x`   | `mod+shift+l` reuses the previous worktree directly.                                                                                     |
+| Pick Git branch             | `mod+shift+g`   |                                                                                                                                          |
+
 **Follow-up behavior** chooses Queue or Steer while the agent runs. Use
 `mod+Enter` to do the opposite for one message, even when the send shortcut
 requires a modifier. `mod+Alt+Enter` sends, keeps that thread running in the
@@ -128,7 +142,7 @@ Join modifiers and a key with `+`, such as `mod+shift+d` or `ctrl+l`.
 
 Available context keys are `terminalFocus`, `terminalOpen`, `previewFocus`,
 `previewOpen`, `rightPanelOpen`, `modelPickerOpen`, `usagePageOpen`, `composerFocus`,
-`draftThreadRoute`, `turnRunning`, `composerEmpty`, `editableFocus`, `isWeb`, and `isDesktop`.
+`draftThreadRoute`, `turnRunning`, `composerEmpty`, `editableFocus`, `isMac`, `isWeb`, and `isDesktop`.
 In a thread, `rightPanelOpen` is true while its right panel is open; the default
 `mod+t` uses it to open the panel's new-tab menu.
 `draftThreadRoute` is true on a draft thread, including a restored draft, until it is first sent.
@@ -158,12 +172,9 @@ update an older server to enable it. Select **Retry** if a search fails. It defa
 `mod+f` outside terminals and previews. Press **Enter** or **Shift+Enter** to move between matches,
 and **Escape** to close find.
 
-## Find on a browser page
+## Find on a browser page or PDF
 
-`preview.find` (`mod+f` while a browser has focus) searches the open page in the desktop app. It
-is also in the browser's **⋮** menu and the command palette. A page that handles `mod+f` itself,
-such as a code editor, keeps its own find. Use the **⋮** menu to reach the browser's find there.
-Streamed browser tabs and T3 Code in a web browser do not support it.
+`preview.find` (`mod+f` while a browser or PDF pane has focus) searches the open page in the desktop app, or the loaded PDF document. Press **Escape** to close find. In a browser tab, it is also in the browser's **⋮** menu and the command palette. A page that handles `mod+f` itself, such as a code editor, keeps its own find. Use the **⋮** menu to reach the browser's find there. Streamed browser tabs and T3 Code in a web browser do not support browser-page find.
 
 ## Precedence
 

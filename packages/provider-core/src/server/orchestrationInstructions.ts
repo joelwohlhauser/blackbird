@@ -94,6 +94,7 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
   readonly agentInstructions: string;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
@@ -110,6 +111,7 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.agentInstructions === input.state.agentInstructions &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return input.prompt;
@@ -121,7 +123,7 @@ export function t3AcpPromptWithInstructions(input: {
     ...(input.state.agentInstructions.length > 0 ? [input.state.agentInstructions] : []),
     ...(input.state.hasT3Mcp
       ? [
-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
           ...(input.state.toolExposure === "deferred-proxy"
@@ -134,30 +136,37 @@ export function t3AcpPromptWithInstructions(input: {
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean) =>
-  hasDeviceTools
-    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
-    : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
+const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
+  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+  (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
+  (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
 /** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
 export function t3OrchestrationPrompt(input: {
   readonly prompt: string;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools: boolean;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly agentInstructions?: string | undefined;
+  readonly browserInstructionsDelivered: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
 }): string {
   const instructions = input.hasT3Mcp
     ? [
-        !input.orchestrationDelivered
-          ? orchestrationInstructions(input.hasDeviceTools)
-          : input.hasDeviceTools && !input.deviceInstructionsDelivered
-            ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
-            : undefined,
+        ...(input.orchestrationDelivered
+          ? [
+              input.hasBrowserTools && !input.browserInstructionsDelivered
+                ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS
+                : undefined,
+              input.hasDeviceTools && !input.deviceInstructionsDelivered
+                ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+                : undefined,
+            ]
+          : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
         input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
       ].flatMap((part) => (part === undefined ? [] : [part.trim()]))
     : [];
@@ -177,6 +186,7 @@ export function t3OrchestrationPrompt(input: {
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools) : undefined;
+  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasBrowserTools) : undefined;
 }

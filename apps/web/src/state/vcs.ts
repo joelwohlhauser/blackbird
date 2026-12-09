@@ -34,6 +34,7 @@ export const vcsActionManager = createVcsActionManager(connectionAtomRuntime);
  */
 export const vcsStatusRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshStatus: vcsEnvironment.refreshStatus,
+  makeInput: (cwd) => ({ cwd, omitResult: true }),
   subscribeWake: subscribeDocumentReturn,
   wakeDebounceMs: 250,
 });

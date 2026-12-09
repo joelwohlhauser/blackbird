@@ -15,7 +15,7 @@ import {
   readHtmlRenderTextSelection,
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
-import { QuoteIcon } from "lucide-react";
+import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -25,11 +25,13 @@ import {
 import {
   isSelectionRectVisible,
   observeSelectionActions,
-  resolveSelectionActionPosition,
-  type SelectionActionPoint,
+  resolveSelectionToolbarMaxWidth,
+  resolveSelectionToolbarPosition,
 } from "~/lib/selectionActions";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup } from "../ui/popover";
+import { usePortalContainer } from "../ui/portal-container";
 import { AssistantCitationCommentEditor } from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
@@ -39,7 +41,10 @@ type SelectionAnchor =
   | {
       kind: "text";
       sourceAnchor: AssistantCitationSourceAnchor;
-      position: SelectionActionPoint;
+      placement: Pick<
+        Parameters<typeof resolveSelectionToolbarPosition>[0],
+        "bounds" | "selection" | "anchorLeft"
+      >;
     }
   | {
       kind: "frame";
@@ -51,23 +56,34 @@ export function AssistantSelectionToolbar({
   viewport,
   threadRef,
   onCite,
+  onAskInSideChat,
+  readFromHere,
 }: {
   viewport: HTMLElement | null;
   threadRef: ScopedThreadRef;
-  onCite: (citation: AssistantCitation, options?: { readonly send?: boolean }) => boolean;
+  onCite?: (citation: AssistantCitation, options?: { readonly send?: boolean }) => boolean;
+  /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
+  onAskInSideChat?: (citation: AssistantCitation) => boolean;
+  /** Reads a reply aloud from the start of the selection. */
+  readFromHere?: {
+    readonly canRead: (messageId: MessageId) => boolean;
+    readonly read: (messageId: MessageId, node: Node, offset: number) => void;
+  };
 }) {
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
     anchor: SelectionAnchor;
     commenting: boolean;
   } | null>(null);
-  const toolbarRef = useRef<HTMLButtonElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const commentPopupRef = useRef<HTMLDivElement>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const draftCommentRef = useRef<string | null>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   const gt = useGT();
+  const view = useOwnerWindow();
+  const portalContainer = usePortalContainer();
 
   const closeComment = () => {
     draftCommentRef.current = null;
@@ -76,7 +92,7 @@ export function AssistantSelectionToolbar({
   const citeWithComment = (comment: string, send = false) => {
     if (
       !selection ||
-      !onCite(withAssistantCitationComment(selection.citation, comment), { send })
+      !onCite?.(withAssistantCitationComment(selection.citation, comment), { send })
     ) {
       return false;
     }
@@ -100,6 +116,9 @@ export function AssistantSelectionToolbar({
   const onFrameDismiss = useEffectEvent(() => {
     if (selection?.commenting) settleComment("outside-press");
   });
+  const canOpenCommentImmediately = useEffectEvent((messageId: MessageId) => {
+    return Boolean(onCite) && !onAskInSideChat && readFromHere?.canRead(messageId) !== true;
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the cited DOM text for removal while the comment is open
   useEffect(() => {
     if (!selection?.commenting) return;
@@ -113,7 +132,7 @@ export function AssistantSelectionToolbar({
     }
     anchor.frame.contentWindow?.postMessage(htmlRenderHighlightSelectionMessage(), "*");
     const clearFrameHighlight = () => {
-      if (document.activeElement !== anchor.frame) {
+      if (view.document.activeElement !== anchor.frame) {
         anchor.frame.contentWindow?.postMessage(htmlRenderClearSelectionMessage(), "*");
       }
     };
@@ -126,25 +145,40 @@ export function AssistantSelectionToolbar({
       observer.disconnect();
       clearFrameHighlight();
     };
-  }, [selection, viewport]);
+  }, [selection, view, viewport]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and clamps its position inside the window before paint
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and places it beside the selection before paint; its size follows the actions shown
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
     if (!toolbar || !selection || selection.commenting || selection.anchor.kind !== "text") return;
-    const { position } = selection.anchor;
-    const rect = toolbar.getBoundingClientRect();
-    toolbar.style.left = `${Math.max(8, Math.min(position.x, window.innerWidth - rect.width - 8))}px`;
-    toolbar.style.top = `${Math.max(8, Math.min(position.y, window.innerHeight - rect.height - 8))}px`;
-  }, [selection]);
+    const viewport = { width: view.innerWidth, height: view.innerHeight };
+    // Set before measuring: a narrow timeline wraps the actions, which changes the height, and
+    // an earlier position near the right edge would wrap them sooner.
+    toolbar.style.left = "0px";
+    toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.anchor.placement.bounds, viewport })}px`;
+    const position = resolveSelectionToolbarPosition({
+      ...selection.anchor.placement,
+      size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
+      viewport,
+    });
+    toolbar.style.left = `${position.x}px`;
+    toolbar.style.top = `${position.y}px`;
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document selectionchange and keydown to track text selections in the viewport
   useEffect(() => {
     if (!viewport) return;
+    let pointerSelection = false;
+    const onViewportPointerDown = (event: PointerEvent) => {
+      if (event.isPrimary && event.button === 0) pointerSelection = true;
+    };
+    const onDocumentKeyDown = () => {
+      pointerSelection = false;
+    };
     const clear = () => setSelection((current) => (current?.commenting ? current : null));
-    const update = (pointer: SelectionActionPoint | null) => {
+    const update = () => {
       if (draftCommentRef.current?.trim()) return;
-      const nativeSelection = window.getSelection();
+      const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
       if (!captured || !messageId) {
@@ -159,14 +193,14 @@ export function AssistantSelectionToolbar({
       }
       // A selection can cross blocks with different clipping ancestors.
       const common = captured.range.commonAncestorContainer;
-      const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
+      const walker = view.document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
       let node = common.nodeType === Node.TEXT_NODE ? common : walker.nextNode();
       let visible = false;
       for (; node && !visible; node = walker.nextNode()) {
         if (!captured.range.intersectsNode(node)) continue;
         if (node.parentElement && getComputedStyle(node.parentElement).userSelect === "none")
           continue;
-        const fragment = document.createRange();
+        const fragment = view.document.createRange();
         fragment.selectNodeContents(node);
         if (node === captured.range.startContainer) {
           fragment.setStart(node, captured.range.startOffset);
@@ -203,16 +237,6 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
-      const rects = captured.range.getClientRects();
-      const pointerOnText =
-        pointer !== null &&
-        Array.from(rects).some(
-          (line) =>
-            pointer.x >= line.left - 8 &&
-            pointer.x <= line.right + 8 &&
-            pointer.y >= line.top - 8 &&
-            pointer.y <= line.bottom + 8,
-        );
       const sourceAnchor = { source: captured.source, range: captured.range, viewport };
       const citation: AssistantCitation = {
         version: 1,
@@ -221,10 +245,12 @@ export function AssistantSelectionToolbar({
         ...captured.selector,
       };
       const commentRightAway =
-        pointer !== null && citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+        pointerSelection &&
+        citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
+        canOpenCommentImmediately(citation.messageId);
       if (commentRightAway) {
         actions.cancel();
-        window.getSelection()?.removeAllRanges();
+        view.getSelection()?.removeAllRanges();
       }
       draftCommentRef.current = null;
       setSelection({
@@ -233,12 +259,12 @@ export function AssistantSelectionToolbar({
         anchor: {
           kind: "text",
           sourceAnchor,
-          position: resolveSelectionActionPosition({
+          placement: {
             bounds: viewportRect,
-            selectionRect: rects.item(rects.length - 1) ?? rect,
-            pointer: pointerOnText ? pointer : null,
-            viewport: { width: window.innerWidth, height: window.innerHeight },
-          }),
+            selection: rect,
+            // The message's own edge, so every selection in it shows the actions in one column.
+            anchorLeft: captured.source.getBoundingClientRect().left,
+          },
         },
       });
     };
@@ -260,7 +286,7 @@ export function AssistantSelectionToolbar({
       if (
         !frame ||
         !messageId ||
-        document.activeElement !== frame ||
+        view.document.activeElement !== frame ||
         navigator.userActivation?.isActive === false
       ) {
         return;
@@ -309,23 +335,28 @@ export function AssistantSelectionToolbar({
       ) {
         return;
       }
-      if (toolbar.disabled) return;
+      const action = toolbar.querySelector<HTMLButtonElement>("button:enabled");
+      if (!action) return;
       event.preventDefault();
       event.stopPropagation();
-      toolbar.focus({ preventScroll: true });
+      action.focus({ preventScroll: true });
     };
     // Tab belongs to the foreground chat; a background timeline only follows its selection.
-    if (!backgroundThread) document.addEventListener("keydown", focusActions, true);
-    document.addEventListener("selectionchange", actions.selectionChanged);
-    window.addEventListener("message", commentOnFrameSelection);
+    if (!backgroundThread) view.document.addEventListener("keydown", focusActions, true);
+    viewport.addEventListener("pointerdown", onViewportPointerDown);
+    view.document.addEventListener("keydown", onDocumentKeyDown, true);
+    view.document.addEventListener("selectionchange", actions.selectionChanged);
+    view.addEventListener("message", commentOnFrameSelection);
     return () => {
-      document.removeEventListener("keydown", focusActions, true);
-      document.removeEventListener("selectionchange", actions.selectionChanged);
-      window.removeEventListener("message", commentOnFrameSelection);
+      view.document.removeEventListener("keydown", focusActions, true);
+      viewport.removeEventListener("pointerdown", onViewportPointerDown);
+      view.document.removeEventListener("keydown", onDocumentKeyDown, true);
+      view.document.removeEventListener("selectionchange", actions.selectionChanged);
+      view.removeEventListener("message", commentOnFrameSelection);
       actions.dispose();
       actionsRef.current = null;
     };
-  }, [backgroundThread, threadRef, viewport]);
+  }, [backgroundThread, threadRef, view, viewport]);
 
   if (!selection) return null;
   if (selection.commenting || selection.anchor.kind === "frame") {
@@ -394,24 +425,34 @@ export function AssistantSelectionToolbar({
     setSelection(null);
   };
   const cite = () => {
-    if (tooLong) return;
+    if (tooLong || !onCite) return;
     actionsRef.current?.cancel();
-    window.getSelection()?.removeAllRanges();
+    view.getSelection()?.removeAllRanges();
     draftCommentRef.current = null;
     setSelection({ ...selection, commenting: true });
   };
+  const askInSideChat = () => {
+    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
+    view.getSelection()?.removeAllRanges();
+    dismiss();
+  };
+  const { messageId } = selection.citation;
+  const readable = selection.anchor.kind === "text" && readFromHere?.canRead(messageId) === true;
+  const read = () => {
+    if (selection.anchor.kind !== "text") return;
+    const { range } = selection.anchor.sourceAnchor;
+    readFromHere?.read(messageId, range.startContainer, range.startOffset);
+    view.getSelection()?.removeAllRanges();
+    dismiss();
+  };
+  if (!onCite && !onAskInSideChat && !readable) return null;
   return createPortal(
-    <Button
+    <div
       ref={toolbarRef}
-      type="button"
-      size="xs"
-      variant="glass"
-      disabled={tooLong}
-      aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
-      className="fixed z-50 max-w-[calc(100vw-1rem)]"
-      style={{ left: selection.anchor.position.x, top: selection.anchor.position.y }}
+      role="toolbar"
+      aria-label={gt`Selection actions`}
+      className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
       onPointerDown={(event) => event.preventDefault()}
-      onClick={cite}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -420,11 +461,34 @@ export function AssistantSelectionToolbar({
         }
       }}
     >
-      <QuoteIcon aria-hidden="true" className="size-3.5" />
-      {tooLong
-        ? gt`Shorten selection`
-        : gt({ context: "verb, button that quotes the selected text" })`Cite`}
-    </Button>,
-    document.body,
+      {onCite ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={tooLong}
+          aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
+          onClick={cite}
+        >
+          <QuoteIcon aria-hidden="true" />
+          {tooLong
+            ? gt`Shorten selection`
+            : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+        </Button>
+      ) : null}
+      {onAskInSideChat ? (
+        <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
+          <MessagesSquareIcon aria-hidden="true" />
+          {gt`Ask in side chat`}
+        </Button>
+      ) : null}
+      {readable ? (
+        <Button type="button" size="sm" variant="ghost" onClick={read}>
+          <Volume2Icon aria-hidden="true" />
+          {gt`Read from here`}
+        </Button>
+      ) : null}
+    </div>,
+    portalContainer ?? document.body,
   );
 }

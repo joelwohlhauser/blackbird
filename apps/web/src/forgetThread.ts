@@ -12,6 +12,7 @@ import { clearThreadPreviewState } from "./previewStateStore";
 import { useRightPanelStore } from "./rightPanelStore";
 import { useSwarmTabStore } from "./swarmTabStore";
 import { useTerminalUiStateStore } from "./terminalUiStateStore";
+import { removeThreadDetailsExpanded } from "./threadDetailsExpandedStore";
 import { useUiStateStore } from "./uiStateStore";
 
 export function forgetThread(threadRef: ScopedThreadRef): void {
@@ -21,6 +22,7 @@ export function forgetThread(threadRef: ScopedThreadRef): void {
   clearThreadPreviewState(threadRef);
   usePreviewMiniPlayerStore.getState().removeThread(threadRef);
   useRightPanelStore.getState().removeThread(threadRef);
+  removeThreadDetailsExpanded(threadRef);
   useSwarmTabStore.getState().removeThread(threadRef);
   useDiffPanelStore.getState().removeThread(threadRef);
   useClosedViewStore.getState().removeThread(threadRef);

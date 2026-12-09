@@ -24,6 +24,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopRendererHistory from "./DesktopRendererHistory.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 
@@ -155,6 +156,7 @@ function sampleInterval(
 export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   const electronApp = yield* ElectronApp.ElectronApp;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
+  const shell = yield* ElectronShell.ElectronShell;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
   yield* electronApp.whenReady;
@@ -366,6 +368,8 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
         return SubscriptionRef.update(agentsWorkingSources, (sources) =>
           withSource(sources, sourceId, message.working),
         );
+      case "revealItemInFolder":
+        return shell.showItemInFolder(message.path);
       case "serverReady":
         return Effect.void;
     }

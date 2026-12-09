@@ -11,6 +11,7 @@ import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
 
 export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
@@ -104,6 +105,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           <Toggle
             className="shrink-0 [-webkit-app-region:no-drag]"
             pressed={terminalOpen}
+            onPointerEnter={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
+            onFocus={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
             onPressedChange={onToggleTerminal}
             aria-label={gt`Toggle terminal drawer`}
             variant="ghost"

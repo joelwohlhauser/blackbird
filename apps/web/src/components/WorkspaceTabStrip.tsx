@@ -43,6 +43,7 @@ import { linkedThreadTitle } from "~/linkedThreadSurface";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import {
   isNonClosableSurface,
+  isPreviewFileSurface,
   type RightPanelSurface,
   type WorkspaceTabContainer,
 } from "~/rightPanelStore";
@@ -74,6 +75,11 @@ export interface WorkspacePullRequestTabStatus {
   state: PullRequestState;
   isDraft: boolean;
 }
+
+export type WorkspacePullRequestTabStatusIcon = Pick<
+  WorkspacePullRequestTabStatus,
+  "state" | "isDraft"
+>;
 
 export function rightPanelTabWheelDelta(
   event: Pick<WheelEvent, "deltaMode" | "deltaX" | "deltaY">,
@@ -118,6 +124,8 @@ export function surfaceTitle(
       return `#${surface.number}`;
     case "pull-requests":
       return resolve(msg("Linked items"));
+    case "subagents":
+      return resolve(msg("Subagents"));
     case "issue":
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
     case "device":
@@ -178,7 +186,7 @@ export function SurfaceIcon({
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>;
   desktopByTabId?: Readonly<Record<string, DesktopPreviewOverlay>>;
   theme: "light" | "dark";
-  pullRequestStatuses?: Readonly<Record<string, WorkspacePullRequestTabStatus>>;
+  pullRequestStatuses?: Readonly<Record<string, WorkspacePullRequestTabStatusIcon>>;
   subagent?: boolean;
 }) {
   switch (surface.kind) {
@@ -227,6 +235,8 @@ export function SurfaceIcon({
     }
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
+    case "subagents":
+      return <BotIcon className="size-3 shrink-0" />;
     case "issue":
       return <IssueGlyph.issue className="size-3 shrink-0" />;
     case "device":
@@ -254,6 +264,7 @@ export function SurfaceIcon({
 
 type TabContextMenuAction =
   | "open-in-main-view"
+  | "keep-open"
   | "copy-path"
   | "duplicate"
   | "toggle-mute"
@@ -473,11 +484,12 @@ function WorkspaceSurfaceTab(props: {
   previewSessions: Readonly<Record<string, PreviewSessionSnapshot>>;
   desktopByTabId: Readonly<Record<string, DesktopPreviewOverlay>>;
   theme: "light" | "dark";
-  pullRequestStatuses?: Readonly<Record<string, WorkspacePullRequestTabStatus>>;
+  pullRequestStatuses?: Readonly<Record<string, WorkspacePullRequestTabStatusIcon>>;
   onActivate: (surface: RightPanelSurface) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onAuxClick: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
   onContextMenu: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
+  onKeepFile?: (relativePath: string) => void;
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
 }) {
   const gt = useGT();
@@ -595,8 +607,15 @@ function WorkspaceSurfaceTab(props: {
               type="button"
               className="flex min-w-0 flex-1 cursor-pointer items-center self-stretch"
               onClick={() => props.onActivate(props.surface)}
+              onDoubleClick={() => {
+                if (isPreviewFileSurface(props.surface)) {
+                  props.onKeepFile?.(props.surface.relativePath);
+                }
+              }}
             >
-              <span className="truncate">{title}</span>
+              <span className={cn("truncate", isPreviewFileSurface(props.surface) && "italic")}>
+                {title}
+              </span>
             </button>
           }
         />
@@ -616,7 +635,7 @@ export interface WorkspaceTabStripProps {
   desktopByTabId: Readonly<Record<string, DesktopPreviewOverlay>>;
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
   terminalLabelsById: ReadonlyMap<string, string>;
-  pullRequestStatuses?: Readonly<Record<string, WorkspacePullRequestTabStatus>>;
+  pullRequestStatuses?: Readonly<Record<string, WorkspacePullRequestTabStatusIcon>>;
   /** Surface ids fixed beside the chat tab and protected from close/drag. */
   onActivate: (surface: RightPanelSurface) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
@@ -624,6 +643,7 @@ export interface WorkspaceTabStripProps {
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
   onCopyFilePath: (relativePath: string) => void;
+  onKeepFile?: (relativePath: string) => void;
   onDuplicateBrowser?: (surface: RightPanelSurface) => void;
   /** Moves a subagent, side chat or linked thread tab to the main screen. */
   onOpenInMainView?: (
@@ -657,6 +677,9 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
       items.push({ id: "open-in-main-view", label: gt`Open in main view` });
+    }
+    if (isPreviewFileSurface(surface) && props.onKeepFile) {
+      items.push({ id: "keep-open", label: gt`Keep open` });
     }
     if (surface.kind === "file") {
       items.push({ id: "copy-path", label: gt`Copy path` });
@@ -714,6 +737,11 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
       case "open-in-main-view":
         if (surface.kind === "thread" || surface.kind === "linked-thread") {
           props.onOpenInMainView?.(surface);
+        }
+        break;
+      case "keep-open":
+        if (isPreviewFileSurface(surface)) {
+          props.onKeepFile?.(surface.relativePath);
         }
         break;
       case "copy-path":
@@ -821,6 +849,7 @@ export function WorkspaceTabStrip(props: WorkspaceTabStripProps) {
       onCloseSurface={props.onCloseSurface}
       onAuxClick={handleTabAuxClick}
       onContextMenu={(event, contextSurface) => void handleTabContextMenu(event, contextSurface)}
+      {...(props.onKeepFile ? { onKeepFile: props.onKeepFile } : {})}
     />
   );
 

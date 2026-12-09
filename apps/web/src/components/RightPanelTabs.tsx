@@ -1,11 +1,11 @@
 import type { EnvironmentId, PreviewSessionSnapshot } from "@t3tools/contracts";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
-  threadPullRequestKeysEqual,
-  visibleThreadPullRequests,
-} from "@t3tools/client-runtime/thread-pull-requests";
+  preloadPullRequestDetailPanel,
+  preloadThreadPullRequestsPanel,
+} from "./chat/rightPanelSurfacePreload";
 import {
+  Bot,
   FileDiff,
   Files,
   Globe2,
@@ -66,6 +66,8 @@ export interface RightPanelTabsProps {
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
   terminalLabelsById: ReadonlyMap<string, string>;
   onActivate: (surface: RightPanelSurface) => void;
+  onKeepFile?: (relativePath: string) => void;
+  onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseSurfaces?: (surfaces: readonly RightPanelSurface[]) => void;
   /** Moves a subagent, side chat or linked thread tab to the main screen. */
@@ -89,6 +91,9 @@ export interface RightPanelTabsProps {
   onAddPullRequest?: () => void;
   onAddPullRequests?: () => void;
   onAddDevice?: () => void;
+  /** Absent where subagents are not offered (e.g. non-thread pages). */
+  onAddSubagents?: (() => void) | undefined;
+  /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
   linearAvailable: boolean;
@@ -100,13 +105,17 @@ export interface RightPanelTabsProps {
   pullRequestAvailable?: boolean;
   pullRequestsAvailable?: boolean;
   deviceAvailable?: boolean;
+  subagentsAvailable?: boolean;
+  subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
   pullRequestStatuses?: Readonly<Record<string, PullRequestTabStatus>>;
+  pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
   children: ReactNode;
 }
 
 export type PullRequestTabStatus = WorkspacePullRequestTabStatus;
+export type PullRequestTabStatusSeed = Pick<PullRequestTabStatus, "state" | "isDraft">;
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
 const LAUNCHER_SHORTCUT_BLOCKING_LAYERS = [
@@ -133,9 +142,9 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
   device: msg("Available from a chat."),
+  subagents: msg("No subagents in this chat yet."),
   sideChat: msg("Available after the first message."),
 } as const;
-
 type SurfaceShortcutEvent = Pick<
   KeyboardEvent,
   "altKey" | "ctrlKey" | "defaultPrevented" | "isComposing" | "key" | "metaKey"
@@ -153,43 +162,14 @@ export function surfaceShortcutActionForKey<
   );
 }
 
-export function surfaceShortcutTargetsTypingContext(
+/** Skip contenteditable=false islands to find their editable host, matching the composer typing guard. */
+function surfaceShortcutTargetsTypingContext(
   target: { closest(selectors: string): unknown } | null,
 ): boolean {
   return (
     target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') !=
     null
   );
-}
-
-/**
- * Newest linked pull request matching a PR tab, scoped to the tab's
- * environment and host so same-numbered PRs on other forges never collide.
- * A link without a snapshot still wins over nothing: linked state is
- * authoritative even before the first sync.
- */
-export function resolvePullRequestTabLink(
-  threads: readonly Pick<EnvironmentThreadShell, "environmentId" | "pullRequests">[],
-  environmentId: EnvironmentId | null,
-  host: string | null,
-  reference: { repository: string; number: number },
-) {
-  if (environmentId === null || host === null) return undefined;
-  // Keys are cached per object, so one target normalizes once instead of once per link.
-  const target = { host, repository: reference.repository, number: reference.number };
-  let newest: EnvironmentThreadShell["pullRequests"][number] | undefined;
-  for (const thread of threads) {
-    if (thread.environmentId !== environmentId) continue;
-    for (const link of visibleThreadPullRequests(thread.pullRequests)) {
-      if (!threadPullRequestKeysEqual(link, target)) continue;
-      if (
-        newest === undefined ||
-        (link.snapshot?.syncedAt ?? "") > (newest.snapshot?.syncedAt ?? "")
-      )
-        newest = link;
-    }
-  }
-  return newest;
 }
 
 export function NewTabButton(props: { ariaLabel: string; onClick: () => void }) {
@@ -230,6 +210,9 @@ export function NewTabPage(props: {
   onAddPullRequest?: () => void;
   onAddPullRequests?: () => void;
   onAddDevice?: () => void;
+  /** Absent where subagents are not offered. */
+  onAddSubagents?: (() => void) | undefined;
+  /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
   linearAvailable: boolean;
@@ -241,6 +224,7 @@ export function NewTabPage(props: {
   pullRequestAvailable?: boolean;
   pullRequestsAvailable?: boolean;
   deviceAvailable?: boolean;
+  subagentsAvailable?: boolean;
   sideChatAvailable?: boolean;
   sideChatDisabledReason?: string | null;
 }) {
@@ -254,6 +238,7 @@ export function NewTabPage(props: {
     shortcut: string;
     available: boolean;
     disabledReason: string;
+    onPreload?: () => void;
     onClick: () => void;
   }> = [
     {
@@ -310,6 +295,7 @@ export function NewTabPage(props: {
             shortcut: "P",
             available: props.pullRequestAvailable === true,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequest),
+            onPreload: preloadPullRequestDetailPanel,
             onClick: props.onAddPullRequest,
           },
         ]
@@ -323,6 +309,7 @@ export function NewTabPage(props: {
             shortcut: "R",
             available: props.pullRequestsAvailable === true,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
+            onPreload: preloadThreadPullRequestsPanel,
             onClick: props.onAddPullRequests,
           },
         ]
@@ -337,6 +324,19 @@ export function NewTabPage(props: {
             available: props.deviceAvailable === true,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
             onClick: props.onAddDevice,
+          },
+        ]
+      : []),
+    ...(props.onAddSubagents
+      ? [
+          {
+            label: gt`Subagents`,
+            description: gt`Watch and open subagents running for this chat.`,
+            icon: Bot,
+            shortcut: "A",
+            available: props.subagentsAvailable === true,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.subagents),
+            onClick: props.onAddSubagents,
           },
         ]
       : []),
@@ -449,6 +449,8 @@ export function NewTabPage(props: {
                 key={action.label}
                 type="button"
                 onClick={action.onClick}
+                onPointerEnter={action.onPreload}
+                onFocus={action.onPreload}
                 onMouseEnter={() => setHighlight(actionHighlightIndex)}
                 onMouseLeave={() =>
                   setHighlight((current) => (current === actionHighlightIndex ? -1 : current))
@@ -559,8 +561,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             ? { previewRuntimeTabId: props.previewRuntimeTabId }
             : {})}
           terminalLabelsById={props.terminalLabelsById}
-          {...(props.pullRequestStatuses !== undefined
-            ? { pullRequestStatuses: props.pullRequestStatuses }
+          {...(props.pullRequestStatuses !== undefined || props.pullRequestStatusSeeds !== undefined
+            ? { pullRequestStatuses: props.pullRequestStatuses ?? props.pullRequestStatusSeeds }
             : {})}
           onActivate={props.onActivate}
           onCloseSurface={props.onCloseSurface}
@@ -568,6 +570,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           onCloseSurfacesToRight={props.onCloseSurfacesToRight}
           onCloseAllSurfaces={props.onCloseAllSurfaces}
           onCopyFilePath={props.onCopyFilePath}
+          {...(props.onKeepFile ? { onKeepFile: props.onKeepFile } : {})}
           {...(props.onDuplicateBrowser ? { onDuplicateBrowser: props.onDuplicateBrowser } : {})}
         />
         {props.onOpenNewTab ? (
@@ -598,6 +601,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
               ? { onAddPullRequests: props.onAddPullRequests }
               : {})}
             {...(props.onAddDevice !== undefined ? { onAddDevice: props.onAddDevice } : {})}
+            {...(props.onAddSubagents !== undefined
+              ? { onAddSubagents: props.onAddSubagents }
+              : {})}
             {...(props.onAddSideChat !== undefined ? { onAddSideChat: props.onAddSideChat } : {})}
             browserAvailable={props.browserAvailable}
             linearAvailable={props.linearAvailable}
@@ -616,6 +622,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
               : {})}
             {...(props.deviceAvailable !== undefined
               ? { deviceAvailable: props.deviceAvailable }
+              : {})}
+            {...(props.subagentsAvailable !== undefined
+              ? { subagentsAvailable: props.subagentsAvailable }
               : {})}
             {...(props.sideChatAvailable !== undefined
               ? { sideChatAvailable: props.sideChatAvailable }

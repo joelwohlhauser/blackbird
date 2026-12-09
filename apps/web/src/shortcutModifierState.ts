@@ -94,7 +94,7 @@ function createShortcutModifierStore(ignoreEditable: boolean) {
 }
 
 /** Shared by every subscriber; read it from a snapshot to re-render only when a derived value changes. */
-export const shortcutModifierStore = createShortcutModifierStore(false);
+const shortcutModifierStore = createShortcutModifierStore(false);
 const editableIgnoringShortcutModifierStore = createShortcutModifierStore(true);
 
 export function useShortcutModifierState(ignoreEditable = false): ShortcutModifierState {

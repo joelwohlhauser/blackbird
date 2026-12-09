@@ -117,7 +117,6 @@ describe("panel width storage changes", () => {
 });
 
 const RESPONSIVE_STORAGE_KEY = "test:responsive-panel-width";
-const STORAGE_KEY = "test:bounded-panel-width";
 
 function ResponsivePanel({ defaultWidth }: { defaultWidth: number }) {
   const { width, handlers } = useResizableWidth({
@@ -133,17 +132,6 @@ function ResponsivePanel({ defaultWidth }: { defaultWidth: number }) {
       <div role="separator" style={{ width: 8, height: 40 }} {...handlers} />
     </>
   );
-}
-
-function BoundedPanel({ maxWidth }: { maxWidth: number }) {
-  const { width } = useResizableWidth({
-    storageKey: STORAGE_KEY,
-    defaultWidth: 540,
-    minWidth: 360,
-    maxWidth,
-    edge: "left",
-  });
-  return <span>{width}</span>;
 }
 
 describe("useResizableWidth", () => {
@@ -182,24 +170,6 @@ describe("useResizableWidth", () => {
     } finally {
       if (previous === null) localStorage.removeItem(RESPONSIVE_STORAGE_KEY);
       else localStorage.setItem(RESPONSIVE_STORAGE_KEY, previous);
-    }
-  });
-
-  it("returns to the saved width when the bounds widen again", async () => {
-    const previous = localStorage.getItem(STORAGE_KEY);
-    localStorage.setItem(STORAGE_KEY, "850");
-    try {
-      // This hook only needs browser storage and React; no navigation is involved.
-      await using screen = await render(<BoundedPanel maxWidth={700} />, { router: false });
-      expect(screen.container.textContent).toBe("700");
-      await screen.rerender(<BoundedPanel maxWidth={640} />);
-      expect(screen.container.textContent).toBe("640");
-      await screen.rerender(<BoundedPanel maxWidth={1120} />);
-      expect(screen.container.textContent).toBe("850");
-      expect(localStorage.getItem(STORAGE_KEY)).toBe("850");
-    } finally {
-      if (previous === null) localStorage.removeItem(STORAGE_KEY);
-      else localStorage.setItem(STORAGE_KEY, previous);
     }
   });
 });

@@ -1671,7 +1671,7 @@ export function PullRequestsPage() {
             pullRequestAvailable={false}
             pullRequestsAvailable={false}
             deviceAvailable={false}
-            pullRequestStatuses={listedPullRequestTabStatuses}
+            pullRequestStatusSeeds={listedPullRequestTabStatuses}
           >
             <PullRequestDetailPanel
               getShortcutContext={getShortcutContext}

@@ -14,6 +14,7 @@ const dialogFor = (responses: number[], prompts: Electron.MessageBoxOptions[]) =
     pickFolder: () => Effect.die("unexpected folder picker"),
     pickFiles: () => Effect.die("unexpected file picker"),
     showErrorBox: () => Effect.die("unexpected error box"),
+    showMessageBoxSync: () => Effect.die("unexpected sync message box"),
     showMessageBox: (options) =>
       Effect.sync(() => {
         prompts.push(options);

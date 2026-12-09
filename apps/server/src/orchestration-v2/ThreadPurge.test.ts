@@ -117,9 +117,15 @@ const makeLayer = (
         Layer.succeed(GitVcsDriver.GitVcsDriver, {
           execute: (input: GitVcsDriver.ExecuteGitInput) =>
             Effect.sync(() => {
+              const stdin =
+                input.stdin === undefined
+                  ? undefined
+                  : typeof input.stdin === "string"
+                    ? input.stdin
+                    : new TextDecoder().decode(input.stdin);
               recorded.gitCalls.push({
                 args: input.args,
-                ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
+                ...(stdin === undefined ? {} : { stdin }),
               });
               return { exitCode: 0, stdout: "", stderr: "" };
             }),

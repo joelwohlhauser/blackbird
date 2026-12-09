@@ -6,11 +6,14 @@ import {
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { T, Var } from "gt-react";
 import { memo, type ReactNode } from "react";
 import ProjectScriptsControl, {
   type NewProjectScriptInput,
   type ProjectScriptActionResult,
 } from "../ProjectScriptsControl";
+import { Badge } from "../ui/badge";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useT3ProjectFileState } from "~/hooks/useT3ProjectFileScripts";
 import { cn } from "~/lib/utils";
 import { isElectron } from "../../env";
@@ -22,6 +25,7 @@ interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadProjectId: ProjectId;
+  activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   pullRequests: ReadonlyArray<ThreadPullRequestLink>;
   activeProjectCwd: string | null;
@@ -44,6 +48,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadProjectId,
+  activeThreadLinkOrigin,
   isServerThread,
   pullRequests,
   activeProjectCwd,
@@ -91,6 +96,21 @@ export const ChatHeader = memo(function ChatHeader({
             onUpdateScript={onUpdateProjectScript}
             onDeleteScript={onDeleteProjectScript}
           />
+        ) : null}
+        {activeThreadLinkOrigin ? (
+          <SharedTooltipTrigger
+            render={<Badge variant="info" size="sm" />}
+            label={
+              <T>
+                Started by an agent on <Var>{activeThreadLinkOrigin}</Var> through a linked
+                environment.
+              </T>
+            }
+          >
+            <T>
+              From <Var>{activeThreadLinkOrigin}</Var>
+            </T>
+          </SharedTooltipTrigger>
         ) : null}
         {isServerThread ? (
           <GuestShareIndicator
