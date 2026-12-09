@@ -297,12 +297,15 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "resets in Xh");
   assert.include(rootPrompt, "gardener/librarian");
   assert.include(rootPrompt, "3-line map");
-  assert.include(rootPrompt, "Pacing, exploration & assignment detail");
+  assert.include(rootPrompt, "Pacing, push-forward default & assignment detail");
+  assert.include(rootPrompt, "do NOT self-ration below them");
+  assert.include(rootPrompt, "watch/park mode");
   assert.include(rootPrompt, "don't idle on one worker");
   assert.include(rootPrompt, "Match each worker assignment to task familiarity");
   assert.include(rootPrompt, "exploring bolder or alternative paths");
   assert.include(rootPrompt, "Pending user decisions");
   assert.include(rootPrompt, "repeat it at the end of every update");
+  assert.include(rootPrompt, "Do NOT stall or park the whole swarm waiting for user input");
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),
@@ -334,6 +337,11 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(advisorPrompt, "strictly read-only");
   assert.include(advisorPrompt, "shell commands are auto-declined");
   assert.include(advisorPrompt, "default to silence");
+  assert.include(
+    advisorPrompt,
+    "spending enabled quota up to those caps on real attempts is desired",
+  );
+  assert.include(advisorPrompt, "NEVER advise self-rationing below configured caps");
   assert.include(advisorPrompt, 'board(action="post", channel="advisor"');
 
   // Orchestrator includes async #advisor rule (never wait for it) + 1-level threading instructions.

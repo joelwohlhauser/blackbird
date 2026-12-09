@@ -572,6 +572,32 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const isWorkerProviderWakeAllowed = (
+    swarm: SwarmRecord,
+    shell: Pick<OrchestrationV2ThreadShell, "id" | "providerInstanceId" | "modelSelection"> | null,
+  ): boolean => {
+    if (!shell) return false;
+    if (shell.id === swarm.rootThreadId) return true;
+    const providerInstanceId = shell.providerInstanceId ?? shell.modelSelection?.instanceId ?? null;
+    if (!providerInstanceId) return true;
+    if (swarm.pausedProviders[providerInstanceId] !== undefined) return false;
+    return swarm.limits.providerQuotas[providerInstanceId]?.enabled === true;
+  };
+
+  const canAutoWakeSwarmThread = Effect.fn("SwarmRuntimeService.canAutoWakeSwarmThread")(function* (
+    swarm: SwarmRecord,
+    threadId: ThreadId,
+    cachedShell?: OrchestrationV2ThreadShell | null,
+  ) {
+    if (threadId === swarm.rootThreadId) return true;
+    const shell =
+      cachedShell !== undefined
+        ? cachedShell
+        : yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    if (!shell || shell.deletedAt !== null) return false;
+    return isWorkerProviderWakeAllowed(swarm, shell);
+  });
+
   const sendAutoWake = Effect.fn("SwarmRuntimeService.sendAutoWake")(function* (
     fallbackProjectId: SwarmRecord["projectId"],
     threadId: ThreadId,
@@ -806,6 +832,7 @@ const make = Effect.gen(function* () {
       if (swarm.status !== "running") return;
       for (const handoff of handoffs) {
         if (!handoff.grantedTo) continue;
+        if (!(yield* canAutoWakeSwarmThread(swarm, handoff.grantedTo.threadId))) continue;
         yield* sendAutoWake(
           swarm.projectId,
           handoff.grantedTo.threadId,
@@ -829,6 +856,7 @@ const make = Effect.gen(function* () {
         }),
       );
       if (!pendingByChannel) return;
+      if (!(yield* canAutoWakeSwarmThread(swarm, threadId))) return;
       const lines = Array.from(pendingByChannel.values()).map((entry) =>
         entry.parentMessageId
           ? `[Swarm Thread in #${entry.channelName} (parentMessageId="${entry.parentMessageId}")] ${entry.count} new reply(ies) while busy (latest from ${entry.latestAuthor}: "${entry.latestPreview}"). Read with board(action="read", parentMessageId="${entry.parentMessageId}", since="${entry.sinceIso}").`
@@ -1344,6 +1372,18 @@ const make = Effect.gen(function* () {
     }
 
     const enabledQuotas = quotas.filter((q) => q.enabled);
+    const hasComputeHeadroom =
+      compute.memoryPercent <= swarm.limits.compute.maxMemoryPercent &&
+      (compute.linuxCgroupActive ||
+        compute.cpuPercent === null ||
+        compute.cpuPercent <= swarm.limits.compute.maxCpuPercent);
+    const idleWithHeadroom =
+      runningChildren.length === 0 &&
+      inProgressTasks.length === 0 &&
+      hasComputeHeadroom &&
+      enabledQuotas.some(
+        (q) => q.state === "ok" && swarm.pausedProviders[q.providerInstanceId] === undefined,
+      );
     const quotaSummary = enabledQuotas
       .map((q) => {
         const w =
@@ -1387,6 +1427,11 @@ const make = Effect.gen(function* () {
       ...(shouldNotifyAllDone
         ? [
             "All board tasks are resolved and child chats are idle. Review outcomes, post a summary, and call swarm(action='control', controlAction='finish') if done.",
+          ]
+        : []),
+      ...(idleWithHeadroom
+        ? [
+            "Idle with available quota and compute: launch the next highest-leverage work (or call swarm(action='control', controlAction='finish') if the goal is met). Do not park or wait just to preserve quota; idle only if all actionable work is genuinely blocked on an external gate.",
           ]
         : []),
       `Quotas: ${quotaSummary || "none enabled"}`,
@@ -1780,8 +1825,8 @@ const make = Effect.gen(function* () {
         "5. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
         "",
         "Decision rule:",
-        "- Default to SILENCE. Most runs should post NOTHING. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. If the swarm is healthy or making sensible bets, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
-        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, workers repeating already-closed dead ends, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
+        "- Default to SILENCE. Most runs should post NOTHING. Blackbird enforces the user's configured quota caps, so spending enabled quota up to those caps on real progress is desired. Never advise self-rationing below configured caps, holding reserves for a future reset, or entering watch/park mode; if current bets look weak, recommend stronger bets or cheaper enabled providers instead of stopping. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. If the swarm is healthy or making sensible bets, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
+        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, workers repeating already-closed dead ends, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
       ].join("\n"),
     ].join("\n\n");
   });
@@ -2521,6 +2566,19 @@ const make = Effect.gen(function* () {
         message: `Thread "${input.threadId}" does not belong to swarm "${swarm.id}".`,
       });
     }
+    if (resolvedThreadId !== swarm.rootThreadId) {
+      const targetProviderId =
+        targetShell.providerInstanceId ?? targetShell.modelSelection?.instanceId ?? null;
+      if (targetProviderId) {
+        if (swarm.pausedProviders[targetProviderId] !== undefined) {
+          return yield* new SwarmRequestError({
+            code: "budget_exceeded",
+            message: `Provider "${targetProviderId}" is currently paused for this swarm.`,
+          });
+        }
+        yield* quotaMonitor.checkSpawnAdmission(swarm, targetProviderId);
+      }
+    }
     const task = yield* boardStore.claimTask({
       swarmId: swarm.id,
       taskId: input.taskId,
@@ -2681,7 +2739,9 @@ const make = Effect.gen(function* () {
         const isActiveWorker = (id: ThreadId): boolean => {
           if (id === swarm.rootThreadId) return false;
           const s = shellById.get(id);
-          if (s === undefined || s.deletedAt !== null) return false;
+          if (s === undefined || s.deletedAt !== null || !isWorkerProviderWakeAllowed(swarm, s)) {
+            return false;
+          }
           return isThreadActivelyWorking(s) || (assignedKeysByThread.get(id)?.length ?? 0) > 0;
         };
         // On human replies, only auto-wake currently active workers (never finished workers whose
@@ -2698,6 +2758,9 @@ const make = Effect.gen(function* () {
         if (mentionTokens.size > 0) {
           for (const shell of shells) {
             if (shell.deletedAt !== null) continue;
+            if (shell.id !== swarm.rootThreadId && !isWorkerProviderWakeAllowed(swarm, shell)) {
+              continue;
+            }
             if (
               subscriberMatchesMentions(
                 mentionTokens,
@@ -2756,7 +2819,8 @@ const make = Effect.gen(function* () {
             !shell ||
             shell.deletedAt !== null ||
             hasSwarmAdvisorTag(shell.tags) ||
-            hasSwarmDashboardTag(shell.tags)
+            hasSwarmDashboardTag(shell.tags) ||
+            !isWorkerProviderWakeAllowed(swarm, shell)
           ) {
             continue;
           }
@@ -2907,7 +2971,9 @@ const make = Effect.gen(function* () {
 
         for (const sub of matchingSubs) {
           const shell = shellById.get(sub.threadId);
-          if (!shell || shell.deletedAt !== null) continue;
+          if (!shell || shell.deletedAt !== null || !isWorkerProviderWakeAllowed(swarm, shell)) {
+            continue;
+          }
           if (
             sub.mode === "mentions" &&
             !subscriberMatchesMentions(
@@ -3004,7 +3070,10 @@ const make = Effect.gen(function* () {
     });
 
     if (swarm.status === "running" && comment.authorThreadId === null) {
-      const targetThreadId = task.assigneeThreadId ?? swarm.rootThreadId;
+      const canWakeAssignee =
+        task.assigneeThreadId !== null &&
+        (yield* canAutoWakeSwarmThread(swarm, task.assigneeThreadId));
+      const targetThreadId = canWakeAssignee ? task.assigneeThreadId! : swarm.rootThreadId;
       yield* sendAutoWake(
         swarm.projectId,
         targetThreadId,
@@ -3645,9 +3714,10 @@ const make = Effect.gen(function* () {
         if (swarm.status === "running" && taskSubs.length > 0) {
           const oneShotIds: Array<string> = [];
           for (const sub of taskSubs) {
-            if (sub.oneShot) oneShotIds.push(sub.id);
             if (sub.threadId === input.actorThreadId) continue;
             if (sub.threadId === swarm.rootThreadId && rootWoken) continue;
+            if (!(yield* canAutoWakeSwarmThread(swarm, sub.threadId))) continue;
+            if (sub.oneShot) oneShotIds.push(sub.id);
             yield* sendAutoWake(
               swarm.projectId,
               sub.threadId,
@@ -3666,8 +3736,9 @@ const make = Effect.gen(function* () {
         if (taskSubs.length > 0) {
           const oneShotIds: Array<string> = [];
           for (const sub of taskSubs) {
-            if (sub.oneShot) oneShotIds.push(sub.id);
             if (sub.threadId === input.actorThreadId) continue;
+            if (!(yield* canAutoWakeSwarmThread(swarm, sub.threadId))) continue;
+            if (sub.oneShot) oneShotIds.push(sub.id);
             yield* sendAutoWake(
               swarm.projectId,
               sub.threadId,
@@ -4051,6 +4122,7 @@ const make = Effect.gen(function* () {
     let rootWokenByThreadSub = false;
     const oneShotIds: Array<string> = [];
     for (const sub of threadSubs) {
+      if (!(yield* canAutoWakeSwarmThread(swarm, sub.threadId))) continue;
       if (sub.oneShot) oneShotIds.push(sub.id);
       yield* sendAutoWake(
         swarm.projectId,

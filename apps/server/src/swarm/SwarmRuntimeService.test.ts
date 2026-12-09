@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_SWARM_DEFAULTS,
+  IsoDateTime,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
@@ -64,6 +65,7 @@ function makeRuntimeHarness(options?: {
   readonly swarmDefaults?: Partial<SwarmDefaults>;
   readonly cpuUtilization?: number;
   readonly weeklyUsedPercent?: number;
+  readonly extraProviders?: ReadonlyArray<ServerProvider>;
   readonly linuxCgroupActive?: boolean;
   readonly onBeforeLaunch?: (input: {
     readonly title: string;
@@ -176,6 +178,11 @@ function makeRuntimeHarness(options?: {
     },
   };
 
+  const allProviders: ReadonlyArray<ServerProvider> = [
+    rootProvider,
+    ...(options?.extraProviders ?? []),
+  ];
+
   const layer = swarmRuntimeLayer.pipe(
     Layer.provideMerge(quotaMonitorLayer),
     Layer.provideMerge(boardStoreLayer),
@@ -183,9 +190,9 @@ function makeRuntimeHarness(options?: {
     Layer.provide(NodeCrypto.layer),
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({
-        getProviders: Effect.succeed([rootProvider]),
-        refresh: () => Effect.succeed([rootProvider]),
-        refreshInstance: () => Effect.succeed([rootProvider]),
+        getProviders: Effect.succeed(allProviders),
+        refresh: () => Effect.succeed(allProviders),
+        refreshInstance: () => Effect.succeed(allProviders),
         streamChanges: Stream.empty,
       }),
     ),
@@ -3584,6 +3591,323 @@ it.effect(
             (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Worker Settled]"),
           );
           assert.equal(settledAfterBg.length, 1);
+        }),
+      ).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "nudges idle swarm with quota and compute headroom on heartbeat without firing when capped or busy",
+  () =>
+    Effect.gen(function* () {
+      const h = makeRuntimeHarness({ weeklyUsedPercent: 70 });
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const baseLimits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+        const created = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Push Forward Swarm",
+          limits: {
+            ...baseLimits,
+            providerQuotas: {
+              codex: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
+            },
+          },
+        });
+        const swarmId = created.swarm.id;
+
+        yield* runtime.control({ swarmId, action: "check_now" });
+        const sends1 = yield* Ref.get(h.sendsRef);
+        assert.include(sends1.at(-1)?.text ?? "", "Idle with available quota and compute");
+        assert.include(sends1.at(-1)?.text ?? "", "Do not park or wait just to preserve quota");
+
+        yield* runtime.updateLimits({
+          swarmId,
+          limits: {
+            ...baseLimits,
+            providerQuotas: {
+              codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 90 },
+            },
+          },
+        });
+        yield* runtime.control({ swarmId, action: "check_now" });
+        const sends2 = yield* Ref.get(h.sendsRef);
+        assert.notInclude(sends2.at(-1)?.text ?? "", "Idle with available quota and compute");
+
+        yield* runtime.updateLimits({
+          swarmId,
+          limits: {
+            ...baseLimits,
+            providerQuotas: {
+              codex: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
+            },
+          },
+        });
+        yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Active Lane",
+          prompt: "Run experiments",
+        });
+        yield* runtime.control({ swarmId, action: "check_now" });
+        const sends3 = yield* Ref.get(h.sendsRef);
+        assert.notInclude(sends3.at(-1)?.text ?? "", "Idle with available quota and compute");
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "blocks auto-wakeups for workers on disabled or paused providers across subscriptions, thread replies, comments, and assignTask",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const claudeProvider: ServerProvider = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude",
+        status: "ready",
+        enabled: true,
+        installed: true,
+        availability: "available",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-03T12:00:00.000Z",
+        version: "1.0.0",
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt: "2026-01-03T12:00:00.000Z",
+          windows: [
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 20,
+              resetsAt: "2026-01-10T00:00:00.000Z",
+            },
+          ],
+        },
+      };
+      const h = makeRuntimeHarness({
+        domainEventsQueue,
+        extraProviders: [claudeProvider],
+      });
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SwarmRuntimeService;
+          const store = yield* BoardStore;
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+
+          const baseLimits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
+          const created = yield* runtime.createSwarm({
+            rootThreadId: h.rootThreadId,
+            projectId: h.projectId,
+            title: "Provider Gate Swarm",
+            limits: {
+              ...baseLimits,
+              providerQuotas: {
+                codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+                claudeAgent: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+              },
+            },
+          });
+          const swarmId = created.swarm.id;
+
+          const domainChannel = yield* runtime.createChannel({
+            swarmId,
+            name: "research",
+            description: "Domain findings",
+          });
+
+          const disabledWorker = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "Legacy Worker",
+            prompt: "Old run",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-opus-5-5",
+            },
+          });
+          const activeWorker = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "Active Worker",
+            prompt: "Live run",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5",
+            },
+          });
+
+          yield* Ref.update(h.shellsRef, (list) =>
+            list.map((s) =>
+              s.id === disabledWorker.threadId || s.id === activeWorker.threadId
+                ? ({
+                    ...s,
+                    status: "completed",
+                    activeRunId: null,
+                  } as unknown as OrchestrationV2ThreadShell)
+                : s,
+            ),
+          );
+
+          const task1 = yield* runtime.createTask({ swarmId, title: "Watched task" });
+          const task2 = yield* runtime.createTask({
+            swarmId,
+            title: "Assigned to disabled worker",
+          });
+          yield* store.claimTask({
+            swarmId,
+            taskId: task2.id,
+            threadId: disabledWorker.threadId,
+            branchName: null,
+            worktreePath: null,
+          });
+
+          yield* runtime.subscribeBoard({
+            swarmId,
+            threadId: disabledWorker.threadId,
+            kind: "channel",
+            target: domainChannel.name,
+            mode: "all",
+          });
+          yield* runtime.subscribeBoard({
+            swarmId,
+            threadId: activeWorker.threadId,
+            kind: "channel",
+            target: domainChannel.name,
+            mode: "all",
+          });
+          yield* runtime.subscribeBoard({
+            swarmId,
+            threadId: disabledWorker.threadId,
+            kind: "task",
+            target: task1.key,
+            oneShot: true,
+          });
+          yield* runtime.subscribeBoard({
+            swarmId,
+            threadId: disabledWorker.threadId,
+            kind: "thread",
+            target: activeWorker.threadId,
+            oneShot: true,
+          });
+
+          const rootPost = yield* runtime.postMessage({
+            swarmId,
+            channelId: "general",
+            authorThreadId: disabledWorker.threadId,
+            authorLabel: "Legacy Worker",
+            body: "Old analysis post",
+            notify: false,
+          });
+
+          yield* runtime.updateLimits({
+            swarmId,
+            limits: {
+              ...baseLimits,
+              providerQuotas: {
+                codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+                claudeAgent: { enabled: false, softLimitPercent: 80, hardLimitPercent: 90 },
+              },
+            },
+          });
+          yield* Ref.set(h.sendsRef, []);
+
+          yield* runtime.postMessage({
+            swarmId,
+            channelId: domainChannel.name,
+            authorThreadId: h.rootThreadId,
+            authorLabel: "Orchestrator",
+            body: "New result in #research",
+          });
+          const afterChannelPost = yield* Ref.get(h.sendsRef);
+          assert.isTrue(afterChannelPost.some((s) => s.threadId === activeWorker.threadId));
+          assert.isFalse(afterChannelPost.some((s) => s.threadId === disabledWorker.threadId));
+
+          yield* Ref.set(h.sendsRef, []);
+          yield* runtime.postMessage({
+            swarmId,
+            channelId: "general",
+            parentMessageId: rootPost.id,
+            authorThreadId: null,
+            authorLabel: "User",
+            body: "Following up on this old post",
+          });
+          const afterReply = yield* Ref.get(h.sendsRef);
+          assert.isTrue(afterReply.some((s) => s.threadId === h.rootThreadId));
+          assert.isFalse(afterReply.some((s) => s.threadId === disabledWorker.threadId));
+
+          yield* Ref.set(h.sendsRef, []);
+          yield* runtime.updateTask({ swarmId, taskId: task1.id, status: "done" });
+          const afterTaskDone = yield* Ref.get(h.sendsRef);
+          assert.isFalse(afterTaskDone.some((s) => s.threadId === disabledWorker.threadId));
+
+          yield* Ref.set(h.sendsRef, []);
+          yield* runtime.addTaskComment({
+            swarmId,
+            taskId: task2.id,
+            body: "Please check this task",
+          });
+          const afterComment = yield* Ref.get(h.sendsRef);
+          assert.isTrue(afterComment.some((s) => s.threadId === h.rootThreadId));
+          assert.isFalse(afterComment.some((s) => s.threadId === disabledWorker.threadId));
+
+          yield* Ref.set(h.sendsRef, []);
+          yield* Queue.offer(domainEventsQueue, {
+            type: "run.updated",
+            threadId: activeWorker.threadId,
+            payload: {
+              id: RunId.make("run-active-end"),
+              threadId: activeWorker.threadId,
+              status: "completed",
+            },
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(50));
+          const afterThreadEnd = yield* Ref.get(h.sendsRef);
+          assert.isFalse(afterThreadEnd.some((s) => s.threadId === disabledWorker.threadId));
+
+          const task3 = yield* runtime.createTask({ swarmId, title: "Cannot reuse disabled" });
+          const assignExit = yield* Effect.exit(
+            runtime.assignTask({
+              swarmId,
+              taskId: task3.id,
+              threadId: disabledWorker.threadId,
+            }),
+          );
+          assert.isTrue(Exit.isFailure(assignExit));
+
+          yield* runtime.updateLimits({
+            swarmId,
+            limits: {
+              ...baseLimits,
+              providerQuotas: {
+                codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+                claudeAgent: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+              },
+            },
+          });
+          yield* store.updateSwarmState({
+            swarmId,
+            pausedProviders: {
+              claudeAgent: {
+                reason: "hard_limit",
+                resetsAt: IsoDateTime.make("2026-01-10T00:00:00.000Z"),
+                pausedAt: IsoDateTime.make("2026-01-03T12:00:00.000Z"),
+              },
+            },
+          });
+          yield* Ref.set(h.sendsRef, []);
+          yield* runtime.postMessage({
+            swarmId,
+            channelId: domainChannel.name,
+            authorThreadId: h.rootThreadId,
+            authorLabel: "Orchestrator",
+            body: "Update while claudeAgent is hard-capped",
+          });
+          const afterPausedPost = yield* Ref.get(h.sendsRef);
+          assert.isTrue(afterPausedPost.some((s) => s.threadId === activeWorker.threadId));
+          assert.isFalse(afterPausedPost.some((s) => s.threadId === disabledWorker.threadId));
         }),
       ).pipe(Effect.provide(h.layer));
     }),
