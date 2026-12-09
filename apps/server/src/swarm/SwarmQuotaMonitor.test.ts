@@ -1510,3 +1510,134 @@ it.effect(
     }).pipe(Effect.provide(h.layer));
   },
 );
+
+it.effect(
+  "ignores minor resetsAt timestamp jitter and small usage dips while still detecting real weekly resets and limit raises",
+  () => {
+    const rootThreadId = ThreadId.make("root-jitter-1");
+    const projectId = ProjectId.make("proj-jitter-1");
+    const h = makeHarness({
+      providers: [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 80,
+          resetsAt: "2026-01-10T00:00:00.000Z",
+        }),
+      ],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId,
+        projectId,
+        title: "Reset Jitter Swarm",
+        limits: {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          autoResumeOnReset: false,
+          providerQuotas: {
+            claudeAgent: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
+          },
+        },
+        heartbeatIntervalSec: 180,
+      });
+
+      yield* monitor.evaluateNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+      // 1-second timestamp drift + 1% dip (80% -> 79%) must not fire [Swarm Quota Reset].
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 79,
+          resetsAt: "2026-01-10T00:00:01.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+      // Even a larger timestamp drift without a meaningful usage drop must not fire a reset.
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 78,
+          resetsAt: "2026-01-10T03:00:00.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
+
+      // Real weekly reset (+7d and meaningful drop 78% -> 12%) fires [Swarm Quota Reset].
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 12,
+          resetsAt: "2026-01-17T03:00:00.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      const afterReset = yield* Ref.get(h.sendsRef);
+      assert.equal(afterReset.length, 1);
+      assert.include(afterReset[0]?.text ?? "", "[Swarm Quota Reset]");
+
+      // Hard-cap pause with autoResumeOnReset=false must NOT clear when usage data is temporarily missing (null/null).
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 91,
+          resetsAt: "2026-01-17T03:00:00.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      assert.isDefined((yield* store.requireSwarm(swarm.id)).pausedProviders.claudeAgent);
+
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: null,
+          resetsAt: null,
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      assert.isDefined((yield* store.requireSwarm(swarm.id)).pausedProviders.claudeAgent);
+
+      // Raising the limit still clears the pause even if resetsAt jitters by 2s.
+      yield* store.updateSwarmLimits({
+        swarmId: swarm.id,
+        limits: {
+          ...defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          autoResumeOnReset: false,
+          providerQuotas: {
+            claudeAgent: { enabled: true, softLimitPercent: 92, hardLimitPercent: 95 },
+          },
+        },
+      });
+      yield* Ref.set(h.providersRef, [
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 91,
+          resetsAt: "2026-01-17T03:00:02.000Z",
+        }),
+      ]);
+      yield* monitor.evaluateNow();
+      const afterRaise = yield* store.requireSwarm(swarm.id);
+      assert.isUndefined(afterRaise.pausedProviders.claudeAgent);
+      assert.equal(afterRaise.status, "running");
+    }).pipe(Effect.provide(h.layer));
+  },
+);

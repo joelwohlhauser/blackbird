@@ -47,7 +47,43 @@ import { BoardStore } from "./BoardStore.ts";
 const POLL_INTERVAL = Duration.seconds(30);
 const MIN_SAMPLE_INTERVAL_MS = 30_000;
 const BURN_HISTORY_WINDOW_MS = 2 * 60 * 60 * 1000;
+const MIN_WEEKLY_RESET_ADVANCE_MS = 60 * 60 * 1000;
+const MIN_WEEKLY_RESET_DROP_PERCENT = 15;
+const MAX_POST_RESET_USED_PERCENT = 10;
 export const SWARM_CONCLUDE_GRACE_MS = 5 * 60 * 1000;
+
+function hasWeeklyResetTimestampAdvanced(
+  previousResetsAt: string | null,
+  currentResetsAt: string | null,
+): boolean {
+  if (
+    previousResetsAt === null ||
+    currentResetsAt === null ||
+    currentResetsAt === previousResetsAt
+  ) {
+    return false;
+  }
+  const prevMs = Date.parse(previousResetsAt);
+  const currMs = Date.parse(currentResetsAt);
+  if (!Number.isFinite(prevMs) || !Number.isFinite(currMs)) {
+    return false;
+  }
+  return currMs - prevMs >= MIN_WEEKLY_RESET_ADVANCE_MS;
+}
+
+function isMeaningfulQuotaResetDrop(
+  previousUsedPercent: number | null,
+  currentUsedPercent: number | null,
+): boolean {
+  if (currentUsedPercent === null) return true;
+  if (currentUsedPercent <= MAX_POST_RESET_USED_PERCENT) {
+    return previousUsedPercent === null || currentUsedPercent < previousUsedPercent;
+  }
+  return (
+    previousUsedPercent !== null &&
+    previousUsedPercent - currentUsedPercent >= MIN_WEEKLY_RESET_DROP_PERCENT
+  );
+}
 
 export function formatResetCountdown(resetsAt: string | null, nowMs: number): string | null {
   if (!resetsAt) return null;
@@ -785,11 +821,27 @@ const make = Effect.gen(function* () {
           newlyHardLimited.push(quota);
         }
       } else if (existingPause) {
+        const resetAdvanced = hasWeeklyResetTimestampAdvanced(
+          existingPause.resetsAt,
+          quota.weeklyResetsAt,
+        );
+        const sameResetWindow =
+          existingPause.resetsAt === quota.weeklyResetsAt ||
+          (existingPause.resetsAt !== null &&
+            quota.weeklyResetsAt !== null &&
+            Number.isFinite(Date.parse(existingPause.resetsAt)) &&
+            Number.isFinite(Date.parse(quota.weeklyResetsAt)) &&
+            Math.abs(Date.parse(quota.weeklyResetsAt) - Date.parse(existingPause.resetsAt)) <
+              MIN_WEEKLY_RESET_ADVANCE_MS);
         const clearedByLimitRaise =
-          quota.weeklyResetsAt === existingPause.resetsAt &&
-          (quota.weeklyUsedPercent === null || quota.weeklyUsedPercent < quota.hardLimitPercent);
+          sameResetWindow &&
+          quota.weeklyUsedPercent !== null &&
+          quota.weeklyUsedPercent < quota.hardLimitPercent;
         const clearedByReset =
-          quota.weeklyResetsAt !== existingPause.resetsAt &&
+          (resetAdvanced ||
+            (existingPause.resetsAt === null &&
+              quota.weeklyUsedPercent !== null &&
+              quota.weeklyUsedPercent <= 5)) &&
           (quota.weeklyUsedPercent === null || quota.weeklyUsedPercent < quota.hardLimitPercent);
         if (
           !quota.enabled ||
@@ -827,11 +879,8 @@ const make = Effect.gen(function* () {
           nextPaused[quota.providerInstanceId] !== undefined;
         if (quota.enabled && !alreadyHandledByUnpause && prev) {
           const resetTimestampAdvanced =
-            prev.resetsAt !== null &&
-            quota.weeklyResetsAt !== null &&
-            quota.weeklyResetsAt !== prev.resetsAt &&
-            (quota.weeklyUsedPercent === null ||
-              (prev.usedPercent !== null && quota.weeklyUsedPercent < prev.usedPercent));
+            hasWeeklyResetTimestampAdvanced(prev.resetsAt, quota.weeklyResetsAt) &&
+            isMeaningfulQuotaResetDrop(prev.usedPercent, quota.weeklyUsedPercent);
           const usageDroppedToZero =
             prev.usedPercent !== null &&
             prev.usedPercent >= 15 &&

@@ -1239,7 +1239,9 @@ it.effect(
           list.map((s) =>
             s.id === w1.threadId
               ? ({ ...s, activeRunId: RunId.make("run-w1"), status: "running" } as never)
-              : s,
+              : s.id === w2.threadId
+                ? ({ ...s, activeRunId: RunId.make("run-w2"), status: "running" } as never)
+                : s,
           ),
         );
         yield* runtime.postMessage({
@@ -3908,6 +3910,168 @@ it.effect(
           const afterPausedPost = yield* Ref.get(h.sendsRef);
           assert.isTrue(afterPausedPost.some((s) => s.threadId === activeWorker.threadId));
           assert.isFalse(afterPausedPost.some((s) => s.threadId === disabledWorker.threadId));
+        }),
+      ).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "auto-unsubscribes finished workers when their last assigned task becomes done or cancelled",
+  () =>
+    Effect.gen(function* () {
+      const h = makeRuntimeHarness();
+      return yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const store = yield* BoardStore;
+        const created = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Auto-Unsubscribe Swarm",
+          limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+        });
+        const swarmId = created.swarm.id;
+
+        const ch = yield* runtime.createChannel({ swarmId, name: "updates" });
+        const t1 = yield* runtime.createTask({ swarmId, title: "Task 1" });
+        const t2 = yield* runtime.createTask({ swarmId, title: "Task 2" });
+        const worker = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Worker One",
+          taskId: t1.key,
+        });
+        yield* store.claimTask({
+          swarmId,
+          taskId: t2.id,
+          threadId: worker.threadId,
+          branchName: null,
+          worktreePath: null,
+        });
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === worker.threadId
+              ? ({
+                  ...s,
+                  status: "completed",
+                  activeRunId: null,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+        yield* runtime.subscribeBoard({
+          swarmId,
+          threadId: worker.threadId,
+          kind: "channel",
+          target: ch.name,
+          mode: "all",
+        });
+
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: t1.id,
+          status: "done",
+          actorThreadId: worker.threadId,
+        });
+        assert.equal(
+          (yield* store.listSubscriptions(swarmId, { threadId: worker.threadId })).length,
+          1,
+        );
+
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: t2.id,
+          status: "cancelled",
+          actorThreadId: h.rootThreadId,
+        });
+        assert.equal(
+          (yield* store.listSubscriptions(swarmId, { threadId: worker.threadId })).length,
+          0,
+        );
+
+        yield* Ref.set(h.sendsRef, []);
+        yield* runtime.postMessage({
+          swarmId,
+          channelId: ch.name,
+          authorThreadId: h.rootThreadId,
+          authorLabel: "Orchestrator",
+          body: "Broadcast after worker finished",
+        });
+        assert.isFalse((yield* Ref.get(h.sendsRef)).some((s) => s.threadId === worker.threadId));
+
+        const t3 = yield* runtime.createTask({ swarmId, title: "Explicit follow-up" });
+        yield* runtime.assignTask({ swarmId, taskId: t3.id, threadId: worker.threadId });
+        assert.isTrue((yield* Ref.get(h.sendsRef)).some((s) => s.threadId === worker.threadId));
+      }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "sends one-time [Swarm Restarted] reconciliation wake for orphaned in_progress tasks on startup without double-reporting on heartbeat",
+  () =>
+    Effect.gen(function* () {
+      const h = makeRuntimeHarness();
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SwarmRuntimeService;
+          const created = yield* runtime.createSwarm({
+            rootThreadId: h.rootThreadId,
+            projectId: h.projectId,
+            title: "Restart Reconciliation Swarm",
+            limits: defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS),
+          });
+          const swarmId = created.swarm.id;
+
+          const orphanedTask = yield* runtime.createTask({
+            swarmId,
+            title: "Vast.ai GPU Sprint",
+          });
+          const liveTask = yield* runtime.createTask({
+            swarmId,
+            title: "Healthy CPU Check",
+          });
+          const deadWorker = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "GPU Worker",
+            taskId: orphanedTask.key,
+          });
+          const liveWorker = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "Live Worker",
+            taskId: liveTask.key,
+          });
+          yield* Ref.update(h.shellsRef, (list) =>
+            list.map((s) =>
+              s.id === deadWorker.threadId
+                ? ({
+                    ...s,
+                    status: "interrupted",
+                    activeRunId: null,
+                  } as unknown as OrchestrationV2ThreadShell)
+                : s.id === liveWorker.threadId
+                  ? ({
+                      ...s,
+                      status: "running",
+                      activeRunId: RunId.make("run-live"),
+                    } as unknown as OrchestrationV2ThreadShell)
+                  : s,
+            ),
+          );
+          yield* Ref.set(h.sendsRef, []);
+
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+          yield* Effect.yieldNow;
+
+          const restartSends = (yield* Ref.get(h.sendsRef)).filter(
+            (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Restarted]"),
+          );
+          assert.equal(restartSends.length, 1);
+          assert.include(restartSends[0]?.text ?? "", orphanedTask.key);
+          assert.notInclude(restartSends[0]?.text ?? "", liveTask.key);
+
+          yield* runtime.control({ swarmId, action: "check_now" });
+          const strandedChecks = (yield* Ref.get(h.sendsRef)).filter(
+            (s) => s.threadId === h.rootThreadId && s.text.includes("Stranded in_progress task(s)"),
+          );
+          assert.equal(strandedChecks.length, 0);
         }),
       ).pipe(Effect.provide(h.layer));
     }),

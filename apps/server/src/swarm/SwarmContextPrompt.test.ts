@@ -300,18 +300,26 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "Pacing, push-forward default & assignment detail");
   assert.include(rootPrompt, "do NOT self-ration below them");
   assert.include(rootPrompt, "watch/park mode");
+  assert.include(rootPrompt, "Break local ruts early");
   assert.include(rootPrompt, "don't idle on one worker");
   assert.include(rootPrompt, "Match each worker assignment to task familiarity");
   assert.include(rootPrompt, "exploring bolder or alternative paths");
   assert.include(rootPrompt, "Pending user decisions");
   assert.include(rootPrompt, "repeat it at the end of every update");
   assert.include(rootPrompt, "Do NOT stall or park the whole swarm waiting for user input");
+  assert.include(rootPrompt, "[Swarm Restarted]");
+  assert.include(rootPrompt, "Finished workers are automatically unsubscribed");
+  assert.include(rootPrompt, "sequential follow-ups on the same module or generator");
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),
     isRoot: false,
   });
-  assert.include(workerPrompt, "Validate cheaply first");
+  assert.include(workerPrompt, "Validate cheaply first & fail fast on external resources");
+  assert.include(workerPrompt, "log the instance/job ID in a task comment immediately");
+  assert.include(workerPrompt, "Work through a meaningful milestone or your full timebox");
+  assert.include(workerPrompt, "target <=800 chars");
+  assert.include(workerPrompt, "automatically removes your board subscriptions");
   assert.include(workerPrompt, "stop early and record why");
   assert.include(workerPrompt, "[Swarm Wrap-Up]");
   assert.include(workerPrompt, "ruled-out dead ends in workspace `notes/`");

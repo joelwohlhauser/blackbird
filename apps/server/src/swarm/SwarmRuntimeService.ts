@@ -375,6 +375,7 @@ const make = Effect.gen(function* () {
   const channelWakeLocks = yield* KeyedLock.make<ThreadId>();
   const rehydrationGateRef = yield* Ref.make<Deferred.Deferred<void> | null>(null);
   const rehydrationSucceededRef = yield* Ref.make(false);
+  const restartNotifiedSwarmsRef = yield* Ref.make(new Set<SwarmId>());
   const rehydrationLock = yield* KeyedLock.make<string>();
   const dashboardDispatchLocks = yield* KeyedLock.make<SwarmId>();
   const dashboardStartedAtNanosRef = yield* Ref.make(new Map<SwarmId, bigint>());
@@ -3579,6 +3580,69 @@ const make = Effect.gen(function* () {
               }
             }
           }
+
+          if (
+            swarm.status === "running" &&
+            !(yield* Ref.get(restartNotifiedSwarmsRef)).has(swarm.id)
+          ) {
+            const tasksOpt = yield* boardStore.listTasks(swarm.id).pipe(Effect.option);
+            if (tasksOpt._tag === "Some") {
+              yield* Ref.update(restartNotifiedSwarmsRef, (current) =>
+                new Set(current).add(swarm.id),
+              );
+              const shellById = new Map(shells.map((s) => [s.id, s]));
+              const orphanedTasks = tasksOpt.value.filter((task) => {
+                if (task.status !== "in_progress") return false;
+                if (task.assigneeThreadId === swarm.rootThreadId) return false;
+                const assigneeShell = task.assigneeThreadId
+                  ? shellById.get(task.assigneeThreadId)
+                  : undefined;
+                return (
+                  assigneeShell === undefined ||
+                  assigneeShell.deletedAt !== null ||
+                  !isThreadActivelyWorking(assigneeShell)
+                );
+              });
+              if (orphanedTasks.length > 0) {
+                const listed = orphanedTasks
+                  .slice(0, 12)
+                  .map((t) => {
+                    const shell = t.assigneeThreadId
+                      ? shellById.get(t.assigneeThreadId)
+                      : undefined;
+                    const workerKey = shell ? extractSwarmWorkerKeyFromTags(shell.tags) : null;
+                    const ownerLabel =
+                      workerKey ??
+                      shell?.title ??
+                      (t.assigneeThreadId ? String(t.assigneeThreadId) : "unassigned");
+                    return `${t.key} ("${t.title}", ${ownerLabel})`;
+                  })
+                  .join("; ");
+                const extra =
+                  orphanedTasks.length > 12 ? ` (+${orphanedTasks.length - 12} more)` : "";
+                yield* Ref.update(heartbeatWatermarkRef, (current) => {
+                  const prev = current.get(swarm.id);
+                  const nextReported = new Set(prev?.strandedReportedTaskIds ?? []);
+                  for (const task of orphanedTasks) {
+                    nextReported.add(strandedTaskKey(task));
+                  }
+                  const next = new Map(current);
+                  next.set(swarm.id, {
+                    lastCheckedAtIso: prev?.lastCheckedAtIso ?? swarm.createdAt,
+                    settledChildIds: prev?.settledChildIds ?? new Set<string>(),
+                    strandedReportedTaskIds: nextReported,
+                    allDoneNotified: prev?.allDoneNotified ?? false,
+                  });
+                  return next;
+                });
+                yield* sendAutoWake(
+                  swarm.projectId,
+                  swarm.rootThreadId,
+                  `[Swarm Restarted] Blackbird restarted while ${orphanedTasks.length} in_progress task(s) had no live worker running: ${listed}${extra}. Inspect their notes and task comments immediately to re-adopt, re-assign, or tear down any external jobs or GPUs left behind, and update their task status.`,
+                );
+              }
+            }
+          }
         }
       }
       yield* syncTightestComputeLimits();
@@ -3669,18 +3733,62 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const maybeAutoUnsubscribeFinishedWorker = Effect.fn(
+    "SwarmRuntimeService.maybeAutoUnsubscribeFinishedWorker",
+  )(function* (
+    swarm: SwarmRecord,
+    task: BoardTask,
+    previousAssigneeThreadId: ThreadId | null | undefined,
+  ) {
+    const candidateIds = new Set<ThreadId>();
+    if (task.assigneeThreadId && task.assigneeThreadId !== swarm.rootThreadId) {
+      candidateIds.add(task.assigneeThreadId);
+    }
+    if (previousAssigneeThreadId && previousAssigneeThreadId !== swarm.rootThreadId) {
+      candidateIds.add(previousAssigneeThreadId);
+    }
+    if (candidateIds.size === 0) return;
+
+    const tasksOpt = yield* boardStore.listTasks(swarm.id).pipe(Effect.option);
+    if (tasksOpt._tag !== "Some") return;
+
+    for (const workerThreadId of candidateIds) {
+      const hasOtherActiveTask = tasksOpt.value.some(
+        (t) =>
+          t.id !== task.id &&
+          t.assigneeThreadId === workerThreadId &&
+          t.status !== "done" &&
+          t.status !== "cancelled",
+      );
+      if (hasOtherActiveTask) continue;
+      yield* boardStore
+        .unsubscribe({ swarmId: swarm.id, threadId: workerThreadId })
+        .pipe(Effect.ignore);
+      yield* channelWakeLocks.withLock(
+        workerThreadId,
+        Ref.update(pendingChannelWakesRef, (current) => {
+          if (!current.has(workerThreadId)) return current;
+          const next = new Map(current);
+          next.delete(workerThreadId);
+          return next;
+        }),
+      );
+    }
+  });
+
   const handleTaskStateEffects = Effect.fn("SwarmRuntimeService.handleTaskStateEffects")(
     function* (input: {
       readonly swarmId: SwarmId;
       readonly task: BoardTask;
       readonly previousStatus: BoardTask["status"] | null;
+      readonly previousAssigneeThreadId?: ThreadId | null | undefined;
       readonly actorThreadId: ThreadId | null | undefined;
     }) {
       const { task, previousStatus } = input;
       if (task.status === previousStatus) {
         return;
       }
-      if (task.status !== "blocked" && task.status !== "done") {
+      if (task.status !== "blocked" && task.status !== "done" && task.status !== "cancelled") {
         return;
       }
 
@@ -3689,6 +3797,10 @@ const make = Effect.gen(function* () {
         return;
       }
       const swarm = swarmOpt.value;
+      if (task.status === "cancelled") {
+        yield* maybeAutoUnsubscribeFinishedWorker(swarm, task, input.previousAssigneeThreadId);
+        return;
+      }
       const upperKey = task.key.toUpperCase();
       const upperId = task.id.toUpperCase();
       const taskSubs =
@@ -3764,6 +3876,7 @@ const make = Effect.gen(function* () {
       }
 
       yield* maybeAutoCleanupTaskWorktree(swarm, task).pipe(Effect.ignore);
+      yield* maybeAutoUnsubscribeFinishedWorker(swarm, task, input.previousAssigneeThreadId);
     },
   );
 
@@ -4312,6 +4425,8 @@ const make = Effect.gen(function* () {
         swarmId: input.swarmId,
         task: updated,
         previousStatus: prevTaskOpt._tag === "Some" ? prevTaskOpt.value.status : null,
+        previousAssigneeThreadId:
+          prevTaskOpt._tag === "Some" ? prevTaskOpt.value.assigneeThreadId : null,
         actorThreadId: input.actorThreadId,
       });
       return updated;
@@ -4338,6 +4453,7 @@ const make = Effect.gen(function* () {
         swarmId: input.swarmId,
         task: updated,
         previousStatus: existing.status,
+        previousAssigneeThreadId: existing.assigneeThreadId,
         actorThreadId: input.threadId,
       });
       return updated;
