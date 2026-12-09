@@ -1127,24 +1127,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("onboarding setup first run getting started agents import projects")],
   },
   {
-    id: "gemini-api-key",
-    title: msg("Gemini API key"),
-    to: "/settings/general",
-    searchTerms: [msg("google text to speech tts read aloud listen audio")],
-  },
-  {
-    id: "text-to-speech-voice",
-    title: msg("Voice"),
-    to: "/settings/general",
-    searchTerms: [msg("text to speech tts gemini read aloud listen")],
-  },
-  {
-    id: "text-to-speech-speed",
-    title: msg("Reading speed"),
-    to: "/settings/general",
-    searchTerms: [msg("text to speech tts gemini playback rate listen")],
-  },
-  {
     id: "workspaces",
     title: msg("Workspaces"),
     to: "/settings/workspaces",

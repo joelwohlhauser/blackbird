@@ -33,6 +33,17 @@ export const elevenLabsIcon: ProviderIcon = {
   paths: [{ d: "M7 3h3.5v18H7zM13.5 3H17v18h-3.5z" }],
 };
 
+// Google Gemini's four-point star mark, used by its speech API.
+export const geminiIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#0F0F0F", dark: "#F5F5F5" },
+  paths: [
+    {
+      d: "M12 1C12 7.075 16.925 12 23 12C16.925 12 12 16.925 12 23C12 16.925 7.075 12 1 12C7.075 12 12 7.075 12 1Z",
+    },
+  ],
+};
+
 // xAI's mark, used by its speech APIs.
 export const xaiIcon: ProviderIcon = {
   viewBox: "0 0 24 24",

@@ -391,13 +391,6 @@ export const LoadBalancingWeights = Schema.Record(
 
 export const DiffColorScheme = Schema.Literals(["red-green", "blue-orange"]);
 
-export const TEXT_TO_SPEECH_VOICES = ["Achernar", "Alnilam", "Kore"] as const;
-export const DEFAULT_TEXT_TO_SPEECH_VOICE =
-  "Alnilam" satisfies (typeof TEXT_TO_SPEECH_VOICES)[number];
-export const TEXT_TO_SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
-export const TextToSpeechSpeed = Schema.Literals(TEXT_TO_SPEECH_SPEEDS);
-export type TextToSpeechSpeed = typeof TextToSpeechSpeed.Type;
-
 export const ChatWidth = Schema.Literals(["comfortable", "wide", "full"]);
 export type ChatWidth = typeof ChatWidth.Type;
 
@@ -714,11 +707,6 @@ export const ClientSettingsSchema = Schema.Struct({
   snapShotFlash: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   snapShotAnimations: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  geminiApiKey: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  textToSpeechVoice: TrimmedNonEmptyString.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TEXT_TO_SPEECH_VOICE)),
-  ),
-  textToSpeechSpeed: TextToSpeechSpeed.pipe(Schema.withDecodingDefault(Effect.succeed(1 as const))),
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1525,6 +1513,7 @@ export const CloudSpeechCredentials = Schema.Struct({
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
   elevenlabs: CloudSpeechCredential,
+  gemini: CloudSpeechCredential,
 });
 
 export const ServerSettings = Schema.Struct({
@@ -1566,7 +1555,7 @@ export const ServerSettings = Schema.Struct({
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(
-      Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
+      Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "", gemini: "" }),
     ),
   ),
   speechModelId: Schema.String.pipe(
@@ -2315,6 +2304,7 @@ export const ServerSettingsPatch = Schema.Struct({
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
+      gemini: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
@@ -2653,9 +2643,6 @@ export const ClientSettingsPatch = Schema.Struct({
   snapShotFlash: Schema.optionalKey(Schema.Boolean),
   snapShotAnimations: Schema.optionalKey(Schema.Boolean),
   wordWrap: Schema.optionalKey(Schema.Boolean),
-  geminiApiKey: Schema.optionalKey(Schema.String),
-  textToSpeechVoice: Schema.optionalKey(TrimmedNonEmptyString),
-  textToSpeechSpeed: Schema.optionalKey(TextToSpeechSpeed),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

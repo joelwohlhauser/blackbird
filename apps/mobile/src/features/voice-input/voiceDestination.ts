@@ -4,7 +4,7 @@ import { m } from "../../i18n/messages";
 import {
   AuthOrchestrationOperateScope,
   type CloudSpeechModelId,
-  type CloudSpeechProvider,
+  type CloudSpeechTranscriptionProvider,
   type EnvironmentId,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type VoiceTranscriptionDestination,
@@ -50,7 +50,7 @@ type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }
 /** OpenRouter has no default model, so a cloud choice without one is no choice at all. */
 function cloudVoiceDestination(
   environmentId: EnvironmentId,
-  provider: CloudSpeechProvider,
+  provider: CloudSpeechTranscriptionProvider,
   model?: CloudSpeechModelId,
 ): CloudDestination | null {
   if (provider === "openrouter")
@@ -60,7 +60,7 @@ function cloudVoiceDestination(
 
 export function chooseVoiceDestination(
   environmentId: EnvironmentId | null,
-  provider?: CloudSpeechProvider,
+  provider?: CloudSpeechTranscriptionProvider,
   model?: CloudSpeechModelId,
 ) {
   choiceRevision++;
@@ -79,7 +79,7 @@ export function chooseVoiceDestination(
 
 export function pendingCloudVoiceChoice(
   id: EnvironmentId,
-  provider: CloudSpeechProvider,
+  provider: CloudSpeechTranscriptionProvider,
   model?: CloudSpeechModelId,
 ) {
   const revision = ++choiceRevision;

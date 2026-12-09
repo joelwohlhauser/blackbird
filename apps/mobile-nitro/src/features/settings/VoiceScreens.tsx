@@ -18,7 +18,7 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
   CloudSpeechModelId,
-  CloudSpeechProvider,
+  CloudSpeechTranscriptionProvider,
   isSecretReference,
   type CloudSpeechModel,
   type EnvironmentId,
@@ -332,7 +332,7 @@ function EnvironmentMethodSection(props: {
   readonly cloudCapable: boolean;
   readonly activeKind: "environment" | "cloud" | null;
   readonly activeCloud: {
-    readonly provider: CloudSpeechProvider;
+    readonly provider: CloudSpeechTranscriptionProvider;
     readonly model?: CloudSpeechModelId;
   } | null;
   readonly onSelectLocal: () => void;
@@ -675,7 +675,7 @@ export function CloudVoiceScreen() {
   const canUseReferences = useEnvironmentScope(environmentId, AuthProvidersManageScope);
 
   const [editing, setEditing] = useState<{
-    readonly provider: CloudSpeechProvider;
+    readonly provider: CloudSpeechTranscriptionProvider;
     readonly enable: boolean;
   } | null>(null);
   const catalogAtom = cloudVoiceModelsAtom(
@@ -717,7 +717,7 @@ export function CloudVoiceScreen() {
     }
   };
 
-  const beginEdit = (provider: CloudSpeechProvider, enable: boolean) => {
+  const beginEdit = (provider: CloudSpeechTranscriptionProvider, enable: boolean) => {
     const stored = serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
@@ -730,7 +730,7 @@ export function CloudVoiceScreen() {
   };
 
   const changeKey = async (
-    provider: CloudSpeechProvider,
+    provider: CloudSpeechTranscriptionProvider,
     value: SettingsSecretValue | null,
     chosen?: CloudSpeechModelId,
   ) => {
@@ -786,7 +786,7 @@ export function CloudVoiceScreen() {
         <GroupedSection
           footer={m(msg`Audio is sent through ${{ environment: envLabel }} using its API key.`)}
         >
-          {CloudSpeechProvider.literals.map((provider) => {
+          {CloudSpeechTranscriptionProvider.literals.map((provider) => {
             const label = CLOUD_SPEECH_LABELS[provider];
             const routed = provider === "openrouter";
             const key = saved[provider];

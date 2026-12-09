@@ -19,6 +19,7 @@ import {
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
   CloudSpeechProvider,
+  CloudSpeechTranscriptionProvider,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
   type EnvironmentId,
@@ -1325,7 +1326,7 @@ export function VoiceSettingsPanel() {
     )
     .map((environment) => ({
       environment,
-      choices: CloudSpeechProvider.literals.map((provider) => ({
+      choices: CloudSpeechTranscriptionProvider.literals.map((provider) => ({
         environment,
         provider,
         value: JSON.stringify(["cloud", environment.environmentId, provider]),

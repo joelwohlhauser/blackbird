@@ -19,6 +19,7 @@ import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type CloudSpeechModelId,
   type CloudSpeechProvider,
+  type CloudSpeechTranscriptionProvider,
   type EnvironmentId,
   type SettingsSecretValue,
   type VoiceTranscriptionDestination,
@@ -69,7 +70,7 @@ export type CloudVoiceDestination = Extract<VoiceTranscriptionDestination, { kin
 
 function cloudVoiceDestination(
   environmentId: EnvironmentId,
-  provider: CloudSpeechProvider,
+  provider: CloudSpeechTranscriptionProvider,
   model?: CloudSpeechModelId,
 ): CloudVoiceDestination | null {
   if (provider === "openrouter") {
@@ -80,7 +81,7 @@ function cloudVoiceDestination(
 
 export async function chooseVoiceDestination(
   environmentId: EnvironmentId | null,
-  provider?: CloudSpeechProvider,
+  provider?: CloudSpeechTranscriptionProvider,
   model?: CloudSpeechModelId,
 ): Promise<void> {
   choiceRevision++;
@@ -99,7 +100,7 @@ export async function chooseVoiceDestination(
 
 export function pendingCloudVoiceChoice(
   id: EnvironmentId,
-  provider: CloudSpeechProvider,
+  provider: CloudSpeechTranscriptionProvider,
   model?: CloudSpeechModelId,
 ): () => Promise<void> {
   const revision = ++choiceRevision;

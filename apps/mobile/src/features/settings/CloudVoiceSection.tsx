@@ -14,7 +14,7 @@ import {
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
-  CloudSpeechProvider,
+  CloudSpeechTranscriptionProvider,
   CloudSpeechApiKey,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   type CloudSpeechModelId,
@@ -140,7 +140,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
   const canManage = useEnvironmentScope(id, AuthSettingsWriteScope);
   const canUseReferences = useEnvironmentScope(id, AuthProvidersManageScope);
   const [editing, setEditing] = useState<{
-    provider: CloudSpeechProvider;
+    provider: CloudSpeechTranscriptionProvider;
     enable: boolean;
   } | null>(null);
   const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
@@ -175,7 +175,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
       );
     }
   };
-  const edit = (provider: CloudSpeechProvider, enable: boolean) => {
+  const edit = (provider: CloudSpeechTranscriptionProvider, enable: boolean) => {
     const stored = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
@@ -190,7 +190,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
     setEditing(null);
   };
   const changeKey = async (
-    provider: CloudSpeechProvider,
+    provider: CloudSpeechTranscriptionProvider,
     value: SettingsSecretValue | null,
     chosen?: CloudSpeechModelId,
   ) => {
@@ -240,7 +240,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
           <ListSection
             footer={gt`Audio is sent through ${{ environment: environment.label }} using its API key.`}
           >
-            {CloudSpeechProvider.literals.map((provider, index) => {
+            {CloudSpeechTranscriptionProvider.literals.map((provider, index) => {
               const label = CLOUD_SPEECH_LABELS[provider];
               const routed = provider === "openrouter";
               const key = saved[provider];

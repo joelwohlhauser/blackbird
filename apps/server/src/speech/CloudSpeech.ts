@@ -130,6 +130,34 @@ const decodeElevenLabsVoices = Schema.decodeUnknownEffect(
   ),
 );
 
+const decodeGeminiSpeechChunk = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      candidates: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            content: Schema.optionalKey(
+              Schema.Struct({
+                parts: Schema.optionalKey(
+                  Schema.Array(
+                    Schema.Struct({
+                      inlineData: Schema.optionalKey(
+                        Schema.Struct({
+                          data: Schema.optionalKey(Schema.String),
+                        }),
+                      ),
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+);
+
 const endpoints = {
   openai: { url: "https://api.openai.com/v1/audio/transcriptions", model: "gpt-transcribe" },
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
@@ -140,11 +168,35 @@ const ELEVENLABS_API = "https://api.elevenlabs.io";
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
 const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
-// ElevenLabs authenticates with its own header rather than a bearer token.
+const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
+const GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-tts-preview";
+const GEMINI_DEFAULT_VOICE = "Alnilam";
+const GEMINI_TTS_MODELS = [
+  {
+    id: GEMINI_DEFAULT_MODEL,
+    name: "Gemini 3.1 Flash TTS",
+    voices: [
+      "Alnilam",
+      "Achernar",
+      "Kore",
+      "Aoede",
+      "Charon",
+      "Fenrir",
+      "Leda",
+      "Orus",
+      "Puck",
+      "Zephyr",
+    ],
+  },
+] as const;
+const GEMINI_SPEECH_RATE = 24_000;
+// ElevenLabs and Gemini authenticate with their own headers rather than a bearer token.
 const authorize = (provider: CloudSpeechProvider, key: string) =>
   provider === "elevenlabs"
     ? HttpClientRequest.setHeader("xi-api-key", key)
-    : HttpClientRequest.bearerToken(Redacted.make(key));
+    : provider === "gemini"
+      ? HttpClientRequest.setHeader("x-goog-api-key", key)
+      : HttpClientRequest.bearerToken(Redacted.make(key));
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
 const isApiKey = Schema.is(CloudSpeechApiKey);
@@ -181,6 +233,10 @@ type SynthesisBackend = {
     response: HttpClientResponse.HttpClientResponse,
     input: SpeechSynthesisRequest,
   ) => { readonly rate: number; readonly channels: number } | undefined;
+  /** Extracts raw PCM bytes from responses wrapped in a framing protocol such as SSE. */
+  pcmStream?: (
+    response: HttpClientResponse.HttpClientResponse,
+  ) => Stream.Stream<Uint8Array, unknown>;
   errorReason: (status: number) => SpeechSynthesisError["reason"];
   /** Responses that interleave audio with timings for each character of the request text. */
   alignedAudio?: (
@@ -344,11 +400,12 @@ export const layer = Layer.effect(
       return key;
     });
     const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter, elevenlabs }) => ({
+      Effect.map(({ openai, xai, openrouter, elevenlabs, gemini }) => ({
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         elevenlabs: Boolean(elevenlabs),
+        gemini: Boolean(gemini),
       })),
     );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
@@ -597,11 +654,73 @@ export const layer = Layer.effect(
             })),
           ),
       },
+      gemini: {
+        catalog: {
+          defaultModel: GEMINI_DEFAULT_MODEL,
+          apiKeyProvider: "gemini",
+          supportsModelSelection: true,
+          supportsVoiceSelection: true,
+          speedAppliedByProvider: false,
+        },
+        models: Effect.succeed({
+          models: GEMINI_TTS_MODELS.map((model) => ({
+            id: model.id,
+            name: model.name,
+            voices: [...model.voices],
+          })),
+        }),
+        request: Effect.fn("CloudSpeech.geminiSpeechRequest")(function* (
+          input: SpeechSynthesisRequest,
+        ) {
+          const model = input.model || GEMINI_DEFAULT_MODEL;
+          if (!GEMINI_TTS_MODELS.some((entry) => entry.id === model)) {
+            return yield* new SpeechSynthesisError({
+              provider: "gemini",
+              reason: "model-unavailable",
+            });
+          }
+          return HttpClientRequest.post(
+            `${GEMINI_API}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+          ).pipe(
+            HttpClientRequest.bodyJsonUnsafe({
+              contents: [{ role: "user", parts: [{ text: input.text }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: input.voice || GEMINI_DEFAULT_VOICE },
+                  },
+                },
+              },
+            }),
+          );
+        }),
+        pcmFormat: () => ({ rate: GEMINI_SPEECH_RATE, channels: 1 }),
+        pcmStream: (response) =>
+          response.stream.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.filter((line) => line.startsWith("data:")),
+            Stream.map((line) => line.slice(5).trim()),
+            Stream.filter((payload) => payload !== ""),
+            Stream.mapEffect((payload) => decodeGeminiSpeechChunk(payload)),
+            Stream.flatMap((event) => {
+              const parts = event.candidates?.[0]?.content?.parts ?? [];
+              const chunks: Uint8Array[] = [];
+              for (const part of parts) {
+                const data = part.inlineData?.data;
+                if (data) chunks.push(Uint8Array.from(Buffer.from(data, "base64")));
+              }
+              return Stream.fromIterable(chunks);
+            }),
+          ),
+        errorReason: synthesisErrorReason,
+      },
     } satisfies Record<CloudSpeechSynthesisProvider, SynthesisBackend>;
     const synthesisModels = Effect.fn("CloudSpeech.synthesisCatalog")(function* (
       provider: CloudSpeechSynthesisProvider,
     ) {
-      const backend = synthesisBackends[provider];
+      const backend: SynthesisBackend = synthesisBackends[provider];
       return yield* backend.models.pipe(
         Effect.map(({ models }) => ({
           ...backend.catalog,
@@ -667,7 +786,7 @@ export const layer = Layer.effect(
             streamingMp3Encoder(format.rate, format.channels),
           );
           let seconds = 0;
-          return limited(response.stream).pipe(
+          return limited(backend.pcmStream ? backend.pcmStream(response) : response.stream).pipe(
             Stream.flatMap((chunk) => {
               const { pcm, mp3 } = encoder.push(chunk);
               const parts: SpeechSynthesisPart[] = [];
@@ -806,6 +925,9 @@ export const layer = Layer.effect(
         options: SpeechTranscriptionOptions,
         model?: string,
       ) {
+        if (provider === "gemini") {
+          return yield* new CloudSpeechError({ provider, reason: "unavailable" });
+        }
         const source = (yield* credentials)[provider];
         if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
         if (provider === "openrouter" && (!model || !isModelId(model)))

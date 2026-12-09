@@ -116,7 +116,6 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
-import { TextToSpeechSettings } from "./TextToSpeechSettings";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
@@ -1175,8 +1174,6 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
-
-      <TextToSpeechSettings />
     </SettingsPageContainer>
   );
 }

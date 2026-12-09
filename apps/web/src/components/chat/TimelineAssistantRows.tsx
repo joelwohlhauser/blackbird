@@ -22,7 +22,6 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
-import { MessageListenButton } from "./MessageListenButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
@@ -349,13 +348,7 @@ function AssistantCopyButton({
     return null;
   }
 
-  const text = assistantCopyState.text ?? "";
-  return (
-    <div className="flex items-center gap-0.5">
-      <MessageCopyButton text={text} variant="ghost" />
-      <MessageListenButton messageId={message.id} text={text} />
-    </div>
-  );
+  return <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />;
 }
 
 export function ProposedPlanTimelineRow({

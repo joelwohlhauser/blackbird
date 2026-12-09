@@ -287,6 +287,86 @@ it.effect("lists ElevenLabs voices by name and sends its key only in its own hea
   }),
 );
 
+it.effect("synthesizes Gemini TTS SSE PCM into MP3 using the environment's key", () =>
+  Effect.gen(function* () {
+    const pcm = new Int16Array(2400);
+    pcm.fill(1000);
+    const sse = `data: ${JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [{ inlineData: { data: Buffer.from(pcm.buffer).toString("base64") } }],
+          },
+        },
+      ],
+    })}\n\n`;
+    const upstream = vi.fn<typeof fetch>(
+      async () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* CloudSpeech.CloudSpeech;
+      const synthesize = (request: Parameters<typeof service.stream>[1]) =>
+        service.stream("gemini", request).pipe(Stream.runCollect);
+      const request = {
+        text: "Read this reply.",
+        model: "",
+        voice: "",
+        speed: 1.25,
+        language: "en",
+      };
+      expect(yield* Effect.flip(synthesize(request))).toMatchObject({ reason: "missing-key" });
+      expect(upstream).not.toHaveBeenCalled();
+
+      yield* service.setKey("gemini", Redacted.make("gemini-key"));
+      expect(yield* service.configured).toMatchObject({ gemini: true });
+      expect(yield* service.synthesisModels("gemini")).toMatchObject({
+        apiKeyProvider: "gemini",
+        defaultModel: "gemini-3.1-flash-tts-preview",
+        speedAppliedByProvider: false,
+        models: [
+          {
+            id: "gemini-3.1-flash-tts-preview",
+            name: "Gemini 3.1 Flash TTS",
+          },
+        ],
+      });
+
+      const parts = yield* synthesize(request);
+      expect(parts.some((part) => part instanceof Uint8Array && part.byteLength > 0)).toBe(true);
+      expect(parts.some((part) => "pcm" in part && part.rate === 24_000)).toBe(true);
+
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(String(url)).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:streamGenerateContent?alt=sse",
+      );
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("gemini-key");
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      expect(JSON.parse(String(init?.body))).toEqual({
+        contents: [{ role: "user", parts: [{ text: "Read this reply." }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: "Alnilam" } },
+          },
+        },
+      });
+      expect(yield* Effect.flip(synthesize({ ...request, model: "unknown-model" }))).toMatchObject({
+        reason: "model-unavailable",
+      });
+    }).pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(NodeServices.layer),
+          Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        ),
+      ),
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+    );
+  }),
+);
+
 it.effect("places ElevenLabs word timings of later pieces after the earlier pieces' audio", () =>
   Effect.gen(function* () {
     // Two MPEG-1 Layer III frames at 64 kbps and 44.1 kHz.

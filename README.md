@@ -214,7 +214,7 @@ Deletion of a delegated child on a linked environment waits through temporary ou
 
 ### Read aloud
 
-Assistant messages can be read aloud with Google Gemini text-to-speech (`gemini-3.1-flash-tts-preview`). Add a Gemini API key under **Settings → General → Text to speech**, where you also pick a voice (Alnilam by default, Achernar, or Kore) and the default reading speed. A speaker button then appears next to each message's copy button; clicking it generates the audio and then plays it, clicking again stops it, and a speed button beside it cycles the speed while listening. Code blocks and Markdown syntax are skipped. The key is stored on the device only, and the browser calls Gemini directly.
+Assistant messages can be read aloud with Google Gemini (`gemini-3.1-flash-tts-preview`) directly through **Settings → Voice → Read aloud**, alongside upstream's system, local, Grok TTS, OpenRouter, and ElevenLabs speech providers. Save a Gemini API key (or secret reference) on the selected environment, pick a Gemini voice (`Alnilam` by default) and speed, and use the play button beside Copy or the bottom playback bar to stream audio across desktop, web, and mobile.
 
 ### Agent browser
 
