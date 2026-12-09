@@ -1867,7 +1867,7 @@ it.effect(
 );
 
 it.effect(
-  "maintains hidden reusable dashboard reporter excluded from chats and updates HTML on completion and done auto-trigger",
+  "maintains hidden reusable dashboard reporter excluded from chats and only updates on manual refresh",
   () =>
     Effect.gen(function* () {
       const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
@@ -1882,32 +1882,58 @@ it.effect(
         });
         const swarmId = snap.swarm.id;
 
-        const firstSnap = yield* runtime.refreshDashboard(swarmId, { force: true });
-        assert.isTrue(firstSnap.dashboardUpdating);
-        const launched1 = yield* Ref.get(h.launchedInputsRef);
-        const dashThread = launched1.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG));
-        assert.isDefined(dashThread);
-        // Hidden dashboard thread is excluded from normal chats.
-        assert.isFalse(
-          firstSnap.chats.some(
-            (c) => c.title === "Swarm Dashboard Reporter" || c.threadId === dashThread!.threadId,
-          ),
-        );
-
-        yield* Ref.update(h.threadMessagesByThreadRef, (m) => {
-          const next = new Map(m);
-          next.set(dashThread!.threadId, [
-            {
-              role: "assistant",
-              text: "```html\n<!doctype html><html><body><h1>Live Progress</h1></body></html>\n```",
-            },
-          ]);
-          return next;
-        });
-
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+
+            const task = yield* runtime.createTask({
+              swarmId,
+              title: "Complete work",
+            });
+            yield* runtime.updateTask({
+              swarmId,
+              taskId: task.id,
+              status: "done",
+            });
+            yield* runtime.postMessage({
+              swarmId,
+              channelId: "general",
+              authorThreadId: h.rootThreadId,
+              authorLabel: "Orchestrator",
+              body: "Milestone reached",
+            });
+            yield* TestClock.adjust(Duration.minutes(6));
+            yield* Effect.yieldNow;
+
+            const launchedBeforeManual = yield* Ref.get(h.launchedInputsRef);
+            assert.isUndefined(
+              launchedBeforeManual.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG)),
+            );
+
+            const firstSnap = yield* runtime.refreshDashboard(swarmId);
+            assert.isTrue(firstSnap.dashboardUpdating);
+            const launched1 = yield* Ref.get(h.launchedInputsRef);
+            const dashThread = launched1.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG));
+            assert.isDefined(dashThread);
+            // Hidden dashboard thread is excluded from normal chats.
+            assert.isFalse(
+              firstSnap.chats.some(
+                (c) =>
+                  c.title === "Swarm Dashboard Reporter" || c.threadId === dashThread!.threadId,
+              ),
+            );
+
+            yield* Ref.update(h.threadMessagesByThreadRef, (m) => {
+              const next = new Map(m);
+              next.set(dashThread!.threadId, [
+                {
+                  role: "assistant",
+                  text: "```html\n<!doctype html><html><body><h1>Live Progress</h1></body></html>\n```",
+                },
+              ]);
+              return next;
+            });
+
             const updatedFiber = yield* runtime.subscribeByRootThread(h.rootThreadId).pipe(
               Stream.filter(
                 (s): s is NonNullable<typeof s> =>
@@ -1937,12 +1963,8 @@ it.effect(
               assert.isAtLeast(updatedOpt.value.swarm.dashboardLastDurationMs ?? -1, 0);
             }
 
-            // Concurrent forced + auto refresh claims atomically so only one dashboard turn is triggered.
             yield* Effect.all(
-              [
-                runtime.refreshDashboard(swarmId, { force: true }),
-                runtime.refreshDashboard(swarmId, { force: true }),
-              ],
+              [runtime.refreshDashboard(swarmId), runtime.refreshDashboard(swarmId)],
               { concurrency: "unbounded" },
             );
             const sends = yield* Ref.get(h.sendsRef);
@@ -1955,6 +1977,34 @@ it.effect(
               launchedAfterReuse.filter((l) => l.tags.includes(SWARM_DASHBOARD_TAG)).length,
               1,
             );
+
+            const secondCompleteFiber = yield* runtime.subscribeByRootThread(h.rootThreadId).pipe(
+              Stream.filter(
+                (s): s is NonNullable<typeof s> =>
+                  s !== null && s.swarm.dashboardUpdateCount === 2 && s.dashboardUpdating === false,
+              ),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-dash-complete-2" as never,
+              threadId: dashThread!.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:06:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-dash-2"),
+                threadId: dashThread!.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* Fiber.join(secondCompleteFiber);
+            yield* runtime.control({ swarmId, action: "finish", summary: "All done" });
+            yield* TestClock.adjust(Duration.minutes(6));
+            yield* Effect.yieldNow;
+            const dashSendsAfterFinish = (yield* Ref.get(h.sendsRef)).filter(
+              (s) => s.threadId === dashThread!.threadId && s.freshContext === true,
+            );
+            assert.equal(dashSendsAfterFinish.length, 1);
           }),
         );
       }).pipe(Effect.provide(h.layer));
@@ -1980,7 +2030,6 @@ it.effect(
         Effect.gen(function* () {
           const runtime = yield* SwarmRuntimeService;
           yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
-          // Advance TestClock above 0 so dashboardLastTriggerMsRef records a real timestamp and debounce is active.
           yield* TestClock.adjust(Duration.minutes(10));
 
           const limits = defaultSwarmLimitsFromDefaults(DEFAULT_SWARM_DEFAULTS);
@@ -1992,9 +2041,7 @@ it.effect(
           });
           const swarmId = created.swarm.id;
 
-          const refreshFiber = yield* Effect.forkChild(
-            runtime.refreshDashboard(swarmId, { force: true }),
-          );
+          const refreshFiber = yield* Effect.forkChild(runtime.refreshDashboard(swarmId));
           yield* Deferred.await(launchEntered);
 
           const stopFiber = yield* Effect.forkChild(runtime.control({ swarmId, action: "stop" }));
@@ -2014,9 +2061,7 @@ it.effect(
           const interrupted = yield* Ref.get(h.interruptedThreadIdsRef);
           assert.include(interrupted, dashThread!.threadId);
 
-          // An automatic refresh during the post-Stop debounce window must not queue a pending retry
-          // that fires later once the swarm resumes and the lease-renewal loop ticks past debounce.
-          yield* runtime.refreshDashboard(swarmId, { force: false });
+          yield* runtime.refreshDashboard(swarmId);
           yield* runtime.control({ swarmId, action: "resume", skipSelfWake: true });
           yield* TestClock.adjust(Duration.minutes(6));
           yield* Effect.yieldNow;

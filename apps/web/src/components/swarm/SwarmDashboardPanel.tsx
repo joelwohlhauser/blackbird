@@ -192,7 +192,7 @@ export function SwarmDashboardPanel({
               {busy ? gt`Generating initial dashboard…` : gt`No dashboard generated yet.`}
             </div>
             <p className="text-2xs text-muted-foreground">
-              {gt`A hidden reporter agent synthesizes a quick high-level overview whenever tasks finish or you click Generate.`}
+              {gt`A hidden reporter agent synthesizes a quick high-level overview when you click Generate.`}
             </p>
           </div>
           <Button

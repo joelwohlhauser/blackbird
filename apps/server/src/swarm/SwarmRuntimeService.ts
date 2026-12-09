@@ -104,7 +104,6 @@ const HEARTBEAT_CHECK_INTERVAL = Duration.seconds(15);
 const LEASE_RENEWAL_INTERVAL = Duration.seconds(60);
 const TELEMETRY_STREAM_INTERVAL = Duration.seconds(10);
 const AUTO_WAKE_MESSAGE_MAX_CHARS = 1_800;
-const DASHBOARD_DEBOUNCE_MS = 5 * 60 * 1000;
 const DASHBOARD_MAX_HTML_CHARS = 256 * 1024;
 const MIN_HEARTBEAT_SEC = 30;
 const MAX_HEARTBEAT_SEC = 3600;
@@ -217,7 +216,6 @@ export class SwarmRuntimeService extends Context.Service<
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly refreshDashboard: (
       swarmId: SwarmId,
-      options?: { readonly force?: boolean | undefined },
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly runAdvisor: (
       swarmId: SwarmId,
@@ -379,11 +377,8 @@ const make = Effect.gen(function* () {
   const rehydrationSucceededRef = yield* Ref.make(false);
   const rehydrationLock = yield* KeyedLock.make<string>();
   const dashboardDispatchLocks = yield* KeyedLock.make<SwarmId>();
-  const dashboardLastTriggerMsRef = yield* Ref.make(new Map<SwarmId, number>());
   const dashboardStartedAtNanosRef = yield* Ref.make(new Map<SwarmId, bigint>());
   const dashboardInFlightRef = yield* Ref.make(new Set<SwarmId>());
-  const dashboardPendingRef = yield* Ref.make(new Set<SwarmId>());
-  const autoDashboardActiveRef = yield* Ref.make(false);
   const dashboardUiPubSub = yield* PubSub.unbounded<SwarmId>();
   const advisorDispatchLocks = yield* KeyedLock.make<SwarmId>();
   const advisorStartedAtNanosRef = yield* Ref.make(new Map<SwarmId, bigint>());
@@ -1518,7 +1513,6 @@ const make = Effect.gen(function* () {
 
   const refreshDashboard = Effect.fn("SwarmRuntimeService.refreshDashboard")(function* (
     swarmId: SwarmId,
-    options?: { readonly force?: boolean | undefined },
   ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
     const swarm = yield* boardStore.requireSwarm(swarmId);
 
@@ -1527,23 +1521,13 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const latestOpt = yield* boardStore.getSwarm(swarm.id);
         if (latestOpt._tag !== "Some" || latestOpt.value.status === "stopped") {
-          yield* Ref.update(dashboardPendingRef, (s) => {
-            if (!s.has(swarm.id)) return s;
-            const next = new Set(s);
-            next.delete(swarm.id);
-            return next;
-          });
           yield* clearDashboardInFlight(swarm.id);
           return;
         }
         const activeSwarm = latestOpt.value;
-        const nowMs = yield* Clock.currentTimeMillis;
-        const lastTrigger = (yield* Ref.get(dashboardLastTriggerMsRef)).get(activeSwarm.id) ?? 0;
-        const debounced =
-          options?.force !== true && lastTrigger > 0 && nowMs - lastTrigger < DASHBOARD_DEBOUNCE_MS;
 
         const claimed = yield* Ref.modify(dashboardInFlightRef, (current) => {
-          if (current.has(activeSwarm.id) || debounced) {
+          if (current.has(activeSwarm.id)) {
             return [false, current] as const;
           }
           const next = new Set(current);
@@ -1551,9 +1535,6 @@ const make = Effect.gen(function* () {
           return [true, next] as const;
         });
         if (!claimed) {
-          if (options?.force !== true) {
-            yield* Ref.update(dashboardPendingRef, (s) => new Set(s).add(activeSwarm.id));
-          }
           return;
         }
 
@@ -1562,17 +1543,6 @@ const make = Effect.gen(function* () {
           yield* Ref.update(dashboardStartedAtNanosRef, (m) => {
             const next = new Map(m);
             next.set(activeSwarm.id, startedAtNanos);
-            return next;
-          });
-          yield* Ref.update(dashboardLastTriggerMsRef, (m) => {
-            const next = new Map(m);
-            next.set(activeSwarm.id, nowMs);
-            return next;
-          });
-          yield* Ref.update(dashboardPendingRef, (s) => {
-            if (!s.has(activeSwarm.id)) return s;
-            const next = new Set(s);
-            next.delete(activeSwarm.id);
             return next;
           });
           yield* PubSub.publish(dashboardUiPubSub, activeSwarm.id);
@@ -1660,13 +1630,6 @@ const make = Effect.gen(function* () {
 
     return yield* getSnapshot(swarm.id);
   });
-
-  const maybeTriggerAutoDashboard = Effect.fn("SwarmRuntimeService.maybeTriggerAutoDashboard")(
-    function* (swarmId: SwarmId) {
-      if (!(yield* Ref.get(autoDashboardActiveRef))) return;
-      yield* refreshDashboard(swarmId, { force: false }).pipe(Effect.ignore, Effect.forkDetach);
-    },
-  );
 
   const resolveAdvisorModelSelection = Effect.fn(
     "SwarmRuntimeService.resolveAdvisorModelSelection",
@@ -2232,12 +2195,6 @@ const make = Effect.gen(function* () {
           advisorDispatchLocks.withLock(
             swarm.id,
             Effect.gen(function* () {
-              yield* Ref.update(dashboardPendingRef, (s) => {
-                if (!s.has(swarm.id)) return s;
-                const next = new Set(s);
-                next.delete(swarm.id);
-                return next;
-              });
               yield* clearDashboardInFlight(swarm.id);
               yield* clearAdvisorInFlight(swarm.id);
               const existingRuns = yield* boardStore
@@ -2308,7 +2265,6 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.ignore);
         }
-        yield* maybeTriggerAutoDashboard(swarm.id);
         break;
       }
       case "check_now": {
@@ -3029,10 +2985,6 @@ const make = Effect.gen(function* () {
       }
     }
 
-    if (!isSystemPost && channel.name === "general") {
-      yield* maybeTriggerAutoDashboard(swarm.id);
-    }
-
     return message;
   });
 
@@ -3285,11 +3237,6 @@ const make = Effect.gen(function* () {
         }
       }
     }
-
-    const pendingDashboards = Array.from(yield* Ref.get(dashboardPendingRef));
-    for (const swarmId of pendingDashboards) {
-      yield* refreshDashboard(swarmId, { force: false }).pipe(Effect.ignore, Effect.forkDetach);
-    }
   });
 
   const reserveRestoredAdvisorSwarm = (swarmId: SwarmId, threadId?: ThreadId) =>
@@ -3373,7 +3320,7 @@ const make = Effect.gen(function* () {
       );
     if (failedOrCancelledItem) {
       if (failedOrCancelledItem.type === "error") {
-        failureDetail = failedOrCancelledItem.message.trim() || null;
+        failureDetail = failedOrCancelledItem.failure.message.trim() || null;
       } else if (failedOrCancelledItem.type === "approval_request") {
         failureDetail = "permission denied or cancelled";
       } else {
@@ -3746,7 +3693,6 @@ const make = Effect.gen(function* () {
       }
 
       yield* maybeAutoCleanupTaskWorktree(swarm, task).pipe(Effect.ignore);
-      yield* maybeTriggerAutoDashboard(swarm.id);
     },
   );
 
@@ -4333,9 +4279,6 @@ const make = Effect.gen(function* () {
     removeWorktrees,
     heartbeatTickNow: runHeartbeatTick,
     start: Effect.fn("SwarmRuntimeService.start")(function* () {
-      yield* Effect.acquireRelease(Ref.set(autoDashboardActiveRef, true), () =>
-        Ref.set(autoDashboardActiveRef, false),
-      );
       const domainEvents = yield* Effect.try({
         try: () => {
           const candidate = threads.streamDomainEvents;
