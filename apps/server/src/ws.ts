@@ -194,7 +194,6 @@ import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
-import * as McpGateway from "./mcpGateway/McpGateway.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -1651,7 +1650,6 @@ export const layerWsRpc = (
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
       const secretCheck = yield* SecretCheck.SecretCheck;
-      const mcpGateway = yield* McpGateway.McpGateway;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
       const sourceControlRepositories =
@@ -2014,7 +2012,6 @@ export const layerWsRpc = (
           threadSnapshotPagination: true,
           threadFind: true,
           threadFindProgressive: true,
-          mcpGateway: (yield* HostProcess.Platform) === "darwin",
           secretProviderSettings: true,
           secretReferences: true,
           secretRequestReferences: true,
@@ -3004,11 +3001,6 @@ export const layerWsRpc = (
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
-        [WS_METHODS.mcpGatewayList]: (_input) => mcpGateway.list,
-        [WS_METHODS.mcpGatewaySave]: (input) => mcpGateway.save(input),
-        [WS_METHODS.mcpGatewayRemove]: (input) => mcpGateway.remove(input.id),
-        [WS_METHODS.mcpGatewaySignIn]: (input) => mcpGateway.signIn(input.id),
-        [WS_METHODS.mcpGatewayServiceSignOut]: (input) => mcpGateway.signOut(input.id),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,

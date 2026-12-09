@@ -96,13 +96,6 @@ import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
-import * as McpGateway from "../mcpGateway/McpGateway.ts";
-import * as GatewayHandlers from "./toolkits/gateway/handlers.ts";
-import {
-  GatewayCallTool,
-  GatewayCallToolkit,
-  GatewayLookupToolkit,
-} from "./toolkits/gateway/tools.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
@@ -1016,34 +1009,6 @@ const imageToolResult = (encodedResult: unknown) => {
   });
 };
 
-const decodeGatewayCallResult = Schema.decodeUnknownSync(
-  Schema.toCodecJson(McpSchema.CallToolResult),
-);
-
-const registerGatewayCall = Effect.fn("McpHttpServer.registerGatewayCall")(function* () {
-  const gateway = yield* McpGateway.McpGateway;
-  const threads = yield* ThreadManagementService.ThreadManagementService;
-  const built = yield* decodeAsAdvertised(GatewayCallToolkit);
-  yield* registerImageTool(
-    GatewayCallTool,
-    (payload) =>
-      built
-        .handle("gateway_call", payload)
-        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
-    (effect) =>
-      effect.pipe(
-        Effect.provideService(McpGateway.McpGateway, gateway),
-        Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
-      ),
-    "call",
-    (error) =>
-      isOrchestratorMcpFailure(error) || AiError.isAiError(error)
-        ? error.message
-        : "The connected service call failed.",
-    decodeGatewayCallResult,
-  );
-});
-
 const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreenshot")(function* () {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -1665,11 +1630,6 @@ export const layerToolSearch = Layer.mergeAll(
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 
-const layerGatewayToolkit = Layer.mergeAll(
-  toolkitRegistration(GatewayLookupToolkit, GatewayHandlers.layerLookup),
-  imageToolRegistration(registerGatewayCall(), GatewayHandlers.layerCall),
-);
-
 /**
  * A webhook subscription belongs to the outside client's session. Its id is the same for the
  * session's whole life, and a client signs in again rather than refreshing a token, so a new
@@ -1734,7 +1694,6 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 export const layer = layerMcpTransport(
   Layer.mergeAll(
     layerTools,
-    layerGatewayToolkit,
     toolkitRegistration(PeerThreadDeletion.PeerThreadDeletionToolkit, PeerThreadDeletion.layer),
     layerToolSearch,
     layerMilestoneEvents,

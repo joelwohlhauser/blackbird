@@ -42,7 +42,6 @@ export type SettingsPath =
   | "/settings/connections"
   | "/settings/access"
   | "/settings/secrets"
-  | "/settings/connected-services"
   | "/settings/maintenance"
   | "/settings/labs"
   | "/settings/about"
@@ -127,7 +126,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": msg("Environments"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets"),
-  "/settings/connected-services": msg("Connected services"),
   "/settings/maintenance": msg("Maintenance"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
@@ -189,12 +187,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
   {
     heading: msg("Connections"),
-    paths: [
-      "/settings/connections",
-      "/settings/access",
-      "/settings/connected-services",
-      "/settings/secrets",
-    ],
+    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
   },
   {
     heading: msg("More"),
@@ -1715,13 +1708,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "connected-services",
-    title: msg("Connected services"),
-    to: "/settings/connected-services",
-    searchTerms: [msg("mcp gateway oauth sign in linear sentry tools")],
-    environmentOnly: true,
-  },
-  {
     id: "secret-providers",
     title: msg("Secret providers"),
     to: "/settings/secrets",
@@ -1795,7 +1781,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/connections": "connections",
   "/settings/access": "connections",
   "/settings/secrets": null,
-  "/settings/connected-services": "environment",
   "/settings/scheduled-tasks": null,
   "/settings/swarms": "environment",
   "/settings/tools": null,
