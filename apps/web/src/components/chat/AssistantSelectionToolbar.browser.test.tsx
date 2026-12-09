@@ -1,4 +1,9 @@
-import { EnvironmentId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type MessageId,
+  ThreadId,
+  type AssistantCitation,
+} from "@t3tools/contracts";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -18,7 +23,20 @@ const threadRef = {
 
 type OnCite = (citation: AssistantCitation, options?: { readonly send?: boolean }) => boolean;
 
-function Timeline({ onCite, showSource = true }: { onCite: OnCite; showSource?: boolean }) {
+function Timeline({
+  onCite,
+  onAskInSideChat,
+  readFromHere,
+  showSource = true,
+}: {
+  onCite: OnCite;
+  onAskInSideChat?: (citation: AssistantCitation) => boolean;
+  readFromHere?: {
+    readonly canRead: (messageId: MessageId) => boolean;
+    readonly read: (messageId: MessageId, node: Node, offset: number) => void;
+  };
+  showSource?: boolean;
+}) {
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
   return (
     <div ref={setViewport}>
@@ -26,7 +44,13 @@ function Timeline({ onCite, showSource = true }: { onCite: OnCite; showSource?: 
       {showSource ? (
         <p data-assistant-citation-source="message">Run the migration before deploying.</p>
       ) : null}
-      <AssistantSelectionToolbar viewport={viewport} threadRef={threadRef} onCite={onCite} />
+      <AssistantSelectionToolbar
+        viewport={viewport}
+        threadRef={threadRef}
+        onCite={onCite}
+        {...(onAskInSideChat ? { onAskInSideChat } : {})}
+        {...(readFromHere ? { readFromHere } : {})}
+      />
     </div>
   );
 }
@@ -58,7 +82,13 @@ const commentField = () => page.getByLabelText("Comment on selected text");
 
 it("cites a mouse selection only once its comment is saved with text", async () => {
   const onCite = vi.fn<OnCite>(() => true);
-  await using _screen = await render(<Timeline onCite={onCite} />);
+  await using _screen = await render(
+    <Timeline
+      onCite={onCite}
+      onAskInSideChat={() => true}
+      readFromHere={{ canRead: () => true, read: () => {} }}
+    />,
+  );
   await vi.waitFor(() => expect(source()).not.toBeNull());
 
   mouseSelect(4, 17);

@@ -116,9 +116,8 @@ export function AssistantSelectionToolbar({
   const onFrameDismiss = useEffectEvent(() => {
     if (selection?.commenting) settleComment("outside-press");
   });
-  const canOpenCommentImmediately = useEffectEvent((messageId: MessageId) => {
-    return Boolean(onCite) && !onAskInSideChat && readFromHere?.canRead(messageId) !== true;
-  });
+  // Pointer selections open the cite comment popup immediately instead of pausing on the action toolbar.
+  const canOpenCommentImmediately = useEffectEvent(() => Boolean(onCite));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the cited DOM text for removal while the comment is open
   useEffect(() => {
     if (!selection?.commenting) return;
@@ -247,7 +246,7 @@ export function AssistantSelectionToolbar({
       const commentRightAway =
         pointerSelection &&
         citation.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH &&
-        canOpenCommentImmediately(citation.messageId);
+        canOpenCommentImmediately();
       if (commentRightAway) {
         actions.cancel();
         view.getSelection()?.removeAllRanges();
