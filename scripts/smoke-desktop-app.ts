@@ -75,12 +75,12 @@ try {
       ...(values.app ? [NodePath.resolve(values.app)] : []),
       // Linux CI runners do not allow the Chromium sandbox's user namespaces.
       "--no-sandbox",
+      // Avoid macOS login keychain prompts from Electron safeStorage during unattended smoke runs.
+      "--use-mock-keychain",
       "--remote-debugging-port=0",
     ],
     {
       stdio: ["ignore", "inherit", "pipe"],
-      // HOME stays real: on macOS a fake HOME has no login keychain, and safeStorage blocks the
-      // main process on a keychain dialog. macOS keeps its Electron profile in the runner's HOME.
       env: {
         ...childEnv,
         T3CODE_APP_DATA_DIR: NodePath.join(home, "app-data"),
