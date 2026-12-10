@@ -29,6 +29,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type ProviderInteractionMode,
+  type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
   SWARM_ADVISOR_TAG,
@@ -383,6 +384,7 @@ interface PendingChannelWake {
   readonly sinceIso: string;
   readonly latestAuthor: string;
   readonly latestPreview: string;
+  readonly fromPeerAgent: boolean;
 }
 
 const make = Effect.gen(function* () {
@@ -514,6 +516,13 @@ const make = Effect.gen(function* () {
   const staleReadyTaskKey = (task: Pick<BoardTask, "id" | "updatedAt">): string =>
     `${task.id}:${task.updatedAt}`;
 
+  const isWorkerActive = (
+    shell: OrchestrationV2ThreadShell,
+    tasks: ReadonlyArray<Pick<BoardTask, "assigneeThreadId" | "status">>,
+  ): boolean =>
+    isThreadActivelyWorking(shell) ||
+    tasks.some((task) => task.assigneeThreadId === shell.id && task.status === "in_progress");
+
   const isWorkerFinished = (
     shell: OrchestrationV2ThreadShell,
     tasks: ReadonlyArray<Pick<BoardTask, "assigneeThreadId" | "status">>,
@@ -562,10 +571,11 @@ const make = Effect.gen(function* () {
     if (!isWorkerProviderWakeAllowed(swarm, targetShell)) {
       return { allowed: false, reason: "provider_unavailable" };
     }
-    if (
-      isWorkerFinished(targetShell, tasks) &&
-      (options?.fromPeerAgent === true || options?.explicitMention !== true)
-    ) {
+    if (options?.fromPeerAgent === true) {
+      if (!isWorkerActive(targetShell, tasks)) {
+        return { allowed: false, reason: "finished" };
+      }
+    } else if (options?.explicitMention !== true && isWorkerFinished(targetShell, tasks)) {
       return { allowed: false, reason: "finished" };
     }
     return { allowed: true };
@@ -982,7 +992,7 @@ const make = Effect.gen(function* () {
   );
 
   const flushPendingChannelWakes = Effect.fn("SwarmRuntimeService.flushPendingChannelWakes")(
-    function* (swarm: SwarmRecord, threadId: ThreadId) {
+    function* (swarm: SwarmRecord, threadId: ThreadId, completedRunId: RunId) {
       if (swarm.status !== "running") return;
       const pendingByChannel = yield* channelWakeLocks.withLock(
         threadId,
@@ -995,8 +1005,26 @@ const make = Effect.gen(function* () {
         }),
       );
       if (!pendingByChannel) return;
-      if (!(yield* canAutoWakeSwarmThread(swarm, threadId))) return;
-      const lines = Array.from(pendingByChannel.values()).map((entry) =>
+      let entries = Array.from(pendingByChannel.values());
+      if (threadId !== swarm.rootThreadId) {
+        const [shell, tasks] = yield* Effect.all([
+          threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null)),
+          boardStore
+            .listTasks(swarm.id)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BoardTask>)),
+        ]);
+        const settledShell: OrchestrationV2ThreadShell | null =
+          shell && shell.activeRunId === completedRunId
+            ? { ...shell, activeRunId: null, status: "idle" }
+            : shell;
+        entries = entries.filter(
+          (entry) =>
+            evaluateSwarmWakeTarget(swarm, settledShell, tasks, {
+              fromPeerAgent: entry.fromPeerAgent,
+            }).allowed,
+        );
+      }
+      const lines = entries.map((entry) =>
         entry.parentMessageId
           ? `[Swarm Thread in #${entry.channelName} (parentMessageId="${entry.parentMessageId}")] ${entry.count} new reply(ies) while busy (latest from ${entry.latestAuthor}: "${entry.latestPreview}"). Read with board(action="read", parentMessageId="${entry.parentMessageId}", since="${entry.sinceIso}").`
           : `[Swarm #${entry.channelName}] ${entry.count} new message(s) while busy (latest from ${entry.latestAuthor}: "${entry.latestPreview}"). Read with board(action="read", channel="${entry.channelName}", since="${entry.sinceIso}").`,
@@ -3168,9 +3196,6 @@ const make = Effect.gen(function* () {
         matchedTokens.add("everyone");
       }
 
-      const isWorkerActive = (shell: OrchestrationV2ThreadShell): boolean =>
-        isThreadActivelyWorking(shell) || (activeKeysByThread.get(shell.id)?.length ?? 0) > 0;
-
       if (mentionTokens.size > 0) {
         for (const shell of shells) {
           if (shell.deletedAt != null) continue;
@@ -3180,7 +3205,7 @@ const make = Effect.gen(function* () {
           const matchedToken = matchShellMentionToken(mentionTokens, shell, assignedKeys, isRoot);
           if (matchedToken !== null) {
             matchedTokens.add(matchedToken);
-          } else if (!hasAllowedBroadcast || (!isRoot && !isWorkerActive(shell))) {
+          } else if (!hasAllowedBroadcast || (!isRoot && !isWorkerActive(shell, tasks))) {
             continue;
           }
           if (shell.id === input.authorThreadId) continue;
@@ -3272,6 +3297,7 @@ const make = Effect.gen(function* () {
                   count: existing.count + 1,
                   latestAuthor: message.authorLabel,
                   latestPreview,
+                  fromPeerAgent: existing.fromPeerAgent && isNonRootAgentPost,
                 });
               } else {
                 byChannel.set(pendingKey, {
@@ -3282,6 +3308,7 @@ const make = Effect.gen(function* () {
                   sinceIso: previousMillisecondIso(message.createdAt),
                   latestAuthor: message.authorLabel,
                   latestPreview,
+                  fromPeerAgent: isNonRootAgentPost,
                 });
               }
               next.set(recipientId, byChannel);
@@ -3308,7 +3335,7 @@ const make = Effect.gen(function* () {
           if (id === swarm.rootThreadId) return false;
           const s = shellById.get(id);
           if (!s || s.deletedAt != null || !isWorkerProviderWakeAllowed(swarm, s)) return false;
-          return isWorkerActive(s);
+          return isWorkerActive(s, tasks);
         };
 
         const recipientIds = new Set<ThreadId>(
@@ -3564,7 +3591,7 @@ const make = Effect.gen(function* () {
             if (!decision.allowed || !shell) continue;
             if (
               sub.mode === "mentions" &&
-              !(hasAllowedBroadcast && (isSubRoot || isWorkerActive(shell))) &&
+              !(hasAllowedBroadcast && (isSubRoot || isWorkerActive(shell, tasks))) &&
               matchShellMentionToken(
                 mentionTokens,
                 shell,
@@ -4865,7 +4892,7 @@ const make = Effect.gen(function* () {
 
     if (swarm.status !== "running") return;
 
-    yield* flushPendingChannelWakes(swarm, threadId);
+    yield* flushPendingChannelWakes(swarm, threadId, event.payload.id);
 
     const threadSubs = (yield* boardStore
       .listSubscriptions(swarm.id, { kind: "thread" })
@@ -5138,6 +5165,7 @@ const make = Effect.gen(function* () {
         previousAssigneeThreadId: existing.assigneeThreadId,
         actorThreadId: input.threadId,
       });
+      yield* maybeAutoUnsubscribeFinishedWorker(swarm, updated, existing.assigneeThreadId);
       return updated;
     }),
     addTaskComment,

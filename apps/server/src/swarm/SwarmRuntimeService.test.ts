@@ -1277,6 +1277,12 @@ it.effect(
         assert.include(afterMentionW2[1]?.text ?? "", "check API types");
         yield* TestClock.adjust(Duration.seconds(1));
 
+        const t3 = yield* runtime.createTask({ swarmId, title: "Follow-up Auth" });
+        yield* runtime.claimTask({
+          swarmId,
+          taskId: t3.key,
+          threadId: w1.threadId,
+        });
         yield* runtime.subscribeBoard({
           swarmId,
           threadId: w1.threadId,
@@ -3139,22 +3145,28 @@ it.effect(
         });
         const swarmId = created.swarm.id;
 
+        const taskA = yield* runtime.createTask({ swarmId, title: "Task A" });
+        const taskB = yield* runtime.createTask({ swarmId, title: "Task B" });
+        const taskC = yield* runtime.createTask({ swarmId, title: "Task C" });
         const workerA = yield* runtime.spawnSwarmChat({
           swarmId,
           title: "Worker-A",
+          taskId: taskA.key,
           prompt: "Work A",
         });
         const workerB = yield* runtime.spawnSwarmChat({
           swarmId,
           title: "Worker-B",
+          taskId: taskB.key,
           prompt: "Work B",
         });
         const workerC = yield* runtime.spawnSwarmChat({
           swarmId,
           title: "Worker-C",
+          taskId: taskC.key,
           prompt: "Work C",
         });
-        // Mark workers idle so wakes deliver immediately instead of coalescing.
+        // Mark workers idle between turns (still holding in_progress tasks) so wakes deliver immediately.
         yield* Ref.update(h.shellsRef, (list) =>
           list.map((s) =>
             s.id === workerA.threadId || s.id === workerB.threadId || s.id === workerC.threadId
@@ -3230,7 +3242,27 @@ it.effect(
         const sendsReply3 = (yield* Ref.get(h.sendsRef)).slice(beforeReply3);
         assert.isTrue(sendsReply3.some((s) => s.threadId === workerA.threadId));
 
-        // Human reply in a finished-worker-only thread (no active run or open/in_progress/blocked task)
+        // Finish all three tasks so the workers have no active work remaining.
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: taskA.key,
+          status: "done",
+          actorThreadId: workerA.threadId,
+        });
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: taskB.key,
+          status: "done",
+          actorThreadId: workerB.threadId,
+        });
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: taskC.key,
+          status: "done",
+          actorThreadId: workerC.threadId,
+        });
+
+        // Human reply in a finished-worker-only thread (no active run or in_progress task)
         // wakes the Orchestrator instead of waking finished workers.
         const beforeFinishedHumanReply = (yield* Ref.get(h.sendsRef)).length;
         yield* runtime.postMessage({
@@ -4866,6 +4898,220 @@ it.effect(
         assert.include(replacementPrompt, "W-1: API Worker");
         assert.notInclude(replacementPrompt, wOrphan1.workerKey);
         assert.notInclude(replacementPrompt, wOrphan2.workerKey);
+
+        // A worker that wrapped up via blocked + release_task (or an idle prompt-only worker with no task)
+        // cannot be zombie-woken by peer @mentions, queued thread wakes on turn end, or peer thread_send,
+        // while Orchestrator explicit @mentions still reach it.
+        const tReleased = yield* runtime.createTask({ swarmId, title: "Timeboxed task" });
+        const wReleased = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Timeboxed Worker",
+          taskId: tReleased.key,
+        });
+        const wReleasedRunId = RunId.make("run-wReleased");
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === wReleased.threadId
+              ? ({
+                  ...s,
+                  status: "running",
+                  activeRunId: wReleasedRunId,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+        const wrapUpPost = yield* runtime.postMessageWithDelivery({
+          swarmId,
+          channelId: "general",
+          authorThreadId: wReleased.threadId,
+          authorLabel: "Timeboxed Worker",
+          body: "Wrapping up at soft timeout and releasing task.",
+        });
+        yield* runtime.subscribeBoard({
+          swarmId,
+          threadId: wReleased.threadId,
+          kind: "channel",
+          target: "general",
+          mode: "all",
+        });
+        yield* runtime.releaseTask({
+          swarmId,
+          taskId: tReleased.key,
+          threadId: wReleased.threadId,
+          nextStatus: "blocked",
+        });
+        const boardStore = yield* BoardStore;
+        const subsAfterRelease = yield* boardStore.listSubscriptions(swarmId, {
+          threadId: wReleased.threadId,
+        });
+        assert.equal(subsAfterRelease.length, 0);
+
+        // A peer replies in the wrap-up thread while wReleased is still finishing its turn,
+        // queueing a passive wake; once wReleased's turn ends, flushPendingChannelWakes must drop it.
+        yield* Ref.set(h.sendsRef, []);
+        yield* runtime.postMessageWithDelivery({
+          swarmId,
+          channelId: "general",
+          parentMessageId: wrapUpPost.message.id,
+          authorThreadId: w1.threadId,
+          authorLabel: "API Worker",
+          body: "Thanks for the handoff notes!",
+        });
+        assert.isFalse((yield* Ref.get(h.sendsRef)).some((s) => s.threadId === wReleased.threadId));
+
+        yield* runtime.subscribeBoard({
+          swarmId,
+          threadId: h.rootThreadId,
+          kind: "thread",
+          target: wReleased.threadId,
+          oneShot: true,
+        });
+        yield* Ref.set(h.sendsRef, []);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-wReleased-end" as never,
+              threadId: wReleased.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:08:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: wReleasedRunId,
+                threadId: wReleased.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* h.waitForSends(1);
+          }),
+        );
+        const sendsAfterReleaseEnd = yield* Ref.get(h.sendsRef);
+        assert.isFalse(sendsAfterReleaseEnd.some((s) => s.threadId === wReleased.threadId));
+        assert.isTrue(
+          sendsAfterReleaseEnd.some(
+            (s) => s.threadId === h.rootThreadId && s.text.includes(wReleased.threadId),
+          ),
+        );
+
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === wReleased.threadId
+              ? ({
+                  ...s,
+                  status: "idle",
+                  activeRunId: null,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+
+        yield* Ref.set(h.sendsRef, []);
+        const peerPingReleased = yield* runtime.postMessageWithDelivery({
+          swarmId,
+          channelId: "general",
+          authorThreadId: w1.threadId,
+          authorLabel: "API Worker",
+          body: `Heads up @${wReleased.workerKey} and @${wIdlePrompt.workerKey}, new results ready.`,
+        });
+        const sendsAfterReleasedPing = yield* Ref.get(h.sendsRef);
+        assert.isFalse(sendsAfterReleasedPing.some((s) => s.threadId === wReleased.threadId));
+        assert.isFalse(sendsAfterReleasedPing.some((s) => s.threadId === wIdlePrompt.threadId));
+        assert.isTrue(sendsAfterReleasedPing.some((s) => s.threadId === h.rootThreadId));
+        assert.include(
+          peerPingReleased.deliveryNote ?? "",
+          `@${wReleased.workerKey} (finished; check notes/ or thread_read)`,
+        );
+        assert.include(
+          peerPingReleased.deliveryNote ?? "",
+          `@${wIdlePrompt.workerKey} (finished; check notes/ or thread_read)`,
+        );
+
+        const peerDmReleased = yield* runtime
+          .assertThreadSendAllowed({
+            senderThreadId: w1.threadId,
+            targetThreadId: wReleased.threadId,
+          })
+          .pipe(Effect.flip);
+        assert.equal(peerDmReleased.code, "conflict");
+
+        yield* Ref.set(h.sendsRef, []);
+        const rootPingReleased = yield* runtime.postMessageWithDelivery({
+          swarmId,
+          channelId: "general",
+          authorThreadId: h.rootThreadId,
+          authorLabel: "Orchestrator",
+          body: `@${wReleased.workerKey} quick follow-up check.`,
+        });
+        assert.isUndefined(rootPingReleased.deliveryNote);
+        assert.isTrue((yield* Ref.get(h.sendsRef)).some((s) => s.threadId === wReleased.threadId));
+
+        // Non-peer (Orchestrator/user) passive replies queued while a prompt-only worker is busy
+        // still flush when its turn ends.
+        const wPromptRunId = RunId.make("run-wIdlePrompt-busy");
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === wIdlePrompt.threadId
+              ? ({
+                  ...s,
+                  status: "running",
+                  activeRunId: wPromptRunId,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+        const promptQuestion = yield* runtime.postMessageWithDelivery({
+          swarmId,
+          channelId: "general",
+          authorThreadId: wIdlePrompt.threadId,
+          authorLabel: "Idle Prompt Worker",
+          body: "Should I check staging too?",
+        });
+        yield* Ref.set(h.sendsRef, []);
+        yield* runtime.postMessageWithDelivery({
+          swarmId,
+          channelId: "general",
+          parentMessageId: promptQuestion.message.id,
+          authorThreadId: h.rootThreadId,
+          authorLabel: "Orchestrator",
+          body: "Yes, check staging as well.",
+        });
+        assert.isFalse(
+          (yield* Ref.get(h.sendsRef)).some((s) => s.threadId === wIdlePrompt.threadId),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-wPrompt-end" as never,
+              threadId: wIdlePrompt.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:08:30.000Z"),
+              type: "run.updated",
+              payload: {
+                id: wPromptRunId,
+                threadId: wIdlePrompt.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* h.waitForSends(1);
+          }),
+        );
+        const sendsAfterPromptEnd = yield* Ref.get(h.sendsRef);
+        assert.isTrue(
+          sendsAfterPromptEnd.some(
+            (s) =>
+              s.threadId === wIdlePrompt.threadId && s.text.includes("1 new reply(ies) while busy"),
+          ),
+        );
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === wIdlePrompt.threadId
+              ? ({
+                  ...s,
+                  status: "idle",
+                  activeRunId: null,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
 
         // While draining, Orchestrator and active peers can still coordinate via thread_send,
         // whereas stopped swarms block peer-to-peer sends (while still allowing root/outside callers).
