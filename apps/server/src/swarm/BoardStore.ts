@@ -2374,9 +2374,11 @@ const make = Effect.gen(function* () {
 
             const nextStatus = input.status ?? existing.status;
             const nextAssignee =
-              input.assigneeThreadId === undefined
-                ? existing.assigneeThreadId
-                : input.assigneeThreadId;
+              input.assigneeThreadId !== undefined
+                ? input.assigneeThreadId
+                : nextStatus === "open"
+                  ? null
+                  : existing.assigneeThreadId;
             const shouldClearLease =
               nextStatus === "done" ||
               nextStatus === "cancelled" ||

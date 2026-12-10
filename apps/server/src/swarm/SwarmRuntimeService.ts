@@ -525,7 +525,7 @@ const make = Effect.gen(function* () {
       if (task.assigneeThreadId !== shell.id) continue;
       if (task.status === "done" || task.status === "cancelled") {
         hasTerminalTask = true;
-      } else {
+      } else if (task.status === "in_progress" || task.status === "blocked") {
         hasActiveTask = true;
       }
     }
@@ -2706,11 +2706,7 @@ const make = Effect.gen(function* () {
     ]);
     const activeTaskKeysByPeer = new Map<ThreadId, Array<string>>();
     for (const peerTask of peerTasks) {
-      if (
-        !peerTask.assigneeThreadId ||
-        peerTask.status === "done" ||
-        peerTask.status === "cancelled"
-      ) {
+      if (!peerTask.assigneeThreadId || peerTask.status !== "in_progress") {
         continue;
       }
       const list = activeTaskKeysByPeer.get(peerTask.assigneeThreadId);
@@ -2719,7 +2715,7 @@ const make = Effect.gen(function* () {
     }
     const activePeerLines = peerShells
       .filter((s) => {
-        if (s.id === swarm.rootThreadId || s.deletedAt !== null) return false;
+        if (s.id === swarm.rootThreadId || s.deletedAt != null) return false;
         if (hasSwarmAdvisorTag(s.tags) || hasSwarmDashboardTag(s.tags)) return false;
         return isThreadActivelyWorking(s) || (activeTaskKeysByPeer.get(s.id)?.length ?? 0) > 0;
       })
@@ -3141,7 +3137,7 @@ const make = Effect.gen(function* () {
         const allList = allAssignedKeysByThread.get(task.assigneeThreadId);
         if (allList) allList.push(task.key);
         else allAssignedKeysByThread.set(task.assigneeThreadId, [task.key]);
-        if (task.status !== "done" && task.status !== "cancelled") {
+        if (task.status === "in_progress") {
           const activeList = activeKeysByThread.get(task.assigneeThreadId);
           if (activeList) activeList.push(task.key);
           else activeKeysByThread.set(task.assigneeThreadId, [task.key]);
@@ -5113,8 +5109,16 @@ const make = Effect.gen(function* () {
       return yield* boardStore.claimTask(input);
     }),
     releaseTask: Effect.fn("SwarmRuntimeService.releaseTask")(function* (input) {
-      const existing = yield* boardStore.getTask(input.swarmId, input.taskId);
-      if (existing.assigneeThreadId !== null && existing.assigneeThreadId !== input.threadId) {
+      const [swarm, existing] = yield* Effect.all([
+        boardStore.requireSwarm(input.swarmId),
+        boardStore.getTask(input.swarmId, input.taskId),
+      ]);
+      const isOrchestrator = input.threadId === swarm.rootThreadId;
+      if (
+        !isOrchestrator &&
+        existing.assigneeThreadId !== null &&
+        existing.assigneeThreadId !== input.threadId
+      ) {
         return yield* new SwarmRequestError({
           code: "claim_lost",
           message: `Task "${existing.key}" is not claimed by thread "${input.threadId}".`,

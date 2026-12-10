@@ -4805,6 +4805,68 @@ it.effect(
         assert.include(resetSend?.text ?? "", "W-1: API Worker");
         assert.notInclude(resetSend?.text ?? "", "W-2: Frontend Worker");
 
+        // Orchestrator can release another worker's orphaned task, other workers still get claim_lost,
+        // and reopened tasks clear their dead assignee so Active peers at spawn stays clean.
+        const tOrphan1 = yield* runtime.createTask({ swarmId, title: "Orphaned task 1" });
+        const tOrphan2 = yield* runtime.createTask({ swarmId, title: "Orphaned task 2" });
+        const wOrphan1 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Dead Worker 1",
+          taskId: tOrphan1.key,
+        });
+        const wOrphan2 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Dead Worker 2",
+          taskId: tOrphan2.key,
+        });
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === wOrphan1.threadId || s.id === wOrphan2.threadId
+              ? ({
+                  ...s,
+                  status: "idle",
+                  activeRunId: null,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+
+        const peerReleaseDenied = yield* runtime
+          .releaseTask({
+            swarmId,
+            taskId: tOrphan1.key,
+            threadId: w1.threadId,
+          })
+          .pipe(Effect.flip);
+        assert.equal(peerReleaseDenied.code, "claim_lost");
+
+        const rootReleased = yield* runtime.releaseTask({
+          swarmId,
+          taskId: tOrphan1.key,
+          threadId: h.rootThreadId,
+        });
+        assert.equal(rootReleased.status, "open");
+        assert.isNull(rootReleased.assigneeThreadId);
+
+        const reopened2 = yield* runtime.updateTask({
+          swarmId,
+          taskId: tOrphan2.key,
+          status: "open",
+          actorThreadId: h.rootThreadId,
+        });
+        assert.equal(reopened2.status, "open");
+        assert.isNull(reopened2.assigneeThreadId);
+
+        yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Replacement Worker",
+          taskId: tOrphan1.key,
+        });
+        const replacementPrompt = (yield* Ref.get(h.launchedInitialMessagesRef)).at(-1) ?? "";
+        assert.include(replacementPrompt, "W-1: API Worker");
+        assert.notInclude(replacementPrompt, wOrphan1.workerKey);
+        assert.notInclude(replacementPrompt, wOrphan2.workerKey);
+
         // While draining, Orchestrator and active peers can still coordinate via thread_send,
         // whereas stopped swarms block peer-to-peer sends (while still allowing root/outside callers).
         const drainingSnap = yield* runtime.control({ swarmId, action: "drain" });

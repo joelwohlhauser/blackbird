@@ -1229,5 +1229,34 @@ it.effect(
         unblockedByCancel.map((t) => t.key),
         [tDep.key],
       );
+
+      // Reopening a claimed task to "open" clears assigneeThreadId and lease; marking "done" keeps assignee.
+      const workerId = ThreadId.make("worker-reopen-test");
+      const claimedUrgent = yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: tUrgent.id,
+        threadId: workerId,
+      });
+      assert.equal(claimedUrgent.assigneeThreadId, workerId);
+      const reopenedUrgent = yield* store.updateTask({
+        swarmId: swarm.id,
+        taskId: tUrgent.id,
+        status: "open",
+      });
+      assert.isNull(reopenedUrgent.assigneeThreadId);
+      assert.isNull(reopenedUrgent.leaseExpiresAt);
+
+      yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: tMed.id,
+        threadId: workerId,
+      });
+      const completedMed = yield* store.updateTask({
+        swarmId: swarm.id,
+        taskId: tMed.id,
+        status: "done",
+      });
+      assert.equal(completedMed.assigneeThreadId, workerId);
+      assert.isNull(completedMed.leaseExpiresAt);
     }).pipe(Effect.provide(makeTestLayer())),
 );
