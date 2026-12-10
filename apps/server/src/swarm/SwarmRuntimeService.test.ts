@@ -826,6 +826,9 @@ it.effect(
       const afterAgentGeneralPost = yield* Ref.get(h.sendsRef);
       assert.equal(afterAgentGeneralPost.length, 2);
       assert.include(afterAgentGeneralPost[1]?.text ?? "", 'from agent "Worker" in #general');
+      assert.include(afterAgentGeneralPost[1]?.text ?? "", "Capacity:");
+      assert.include(afterAgentGeneralPost[1]?.text ?? "", "CPU ");
+      assert.include(afterAgentGeneralPost[1]?.text ?? "", "Quotas:");
 
       // spawnSwarmChat includes task description + claimed hint when assigned, and omits channel fallback when unassigned.
       const assignedTask = yield* runtime.createTask({
@@ -3622,7 +3625,10 @@ it.effect(
         yield* runtime.control({ swarmId, action: "check_now" });
         const sends1 = yield* Ref.get(h.sendsRef);
         assert.include(sends1.at(-1)?.text ?? "", "Idle with available quota and compute");
-        assert.include(sends1.at(-1)?.text ?? "", "Do not park or wait just to preserve quota");
+        assert.include(
+          sends1.at(-1)?.text ?? "",
+          "Do not park, wait, or propose pausing while the goal is unmet",
+        );
 
         yield* runtime.updateLimits({
           swarmId,

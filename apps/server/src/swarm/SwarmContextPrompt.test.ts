@@ -296,16 +296,20 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "resets in Xh");
   assert.include(rootPrompt, "gardener/librarian");
   assert.include(rootPrompt, "3-line map");
-  assert.include(rootPrompt, "Pacing, push-forward default & assignment detail");
+  assert.include(rootPrompt, "Pacing, urgency, push-forward default & assignment detail");
   assert.include(rootPrompt, "do NOT self-ration below them");
   assert.include(rootPrompt, "watch/park mode");
-  assert.include(rootPrompt, "Break local ruts early");
-  assert.include(rootPrompt, "don't idle on one worker");
+  assert.include(rootPrompt, "NEVER pause, hold off, or propose pausing/finishing");
+  assert.include(rootPrompt, "Scale concurrency aggressively to match headroom");
+  assert.include(rootPrompt, "Break local ruts and echo chambers early");
+  assert.include(rootPrompt, "clean-room workers across different model families");
+  assert.include(rootPrompt, "don't idle on 1-2 workers");
   assert.include(rootPrompt, "Match each worker assignment to task familiarity");
   assert.include(rootPrompt, "exploring bolder or alternative paths");
   assert.include(rootPrompt, "Pending user decisions");
+  assert.include(rootPrompt, "NEVER invent 'should we pause or finish?' polls");
   assert.include(rootPrompt, "repeat it at the end of every update");
-  assert.include(rootPrompt, "Do NOT stall or park the whole swarm waiting for user input");
+  assert.include(rootPrompt, "do NOT stall or park the whole swarm waiting for user input");
   assert.include(rootPrompt, "[Swarm Restarted]");
   assert.include(rootPrompt, "Finished workers are automatically unsubscribed");
   assert.include(rootPrompt, "sequential follow-ups on the same module or generator");
@@ -344,6 +348,8 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(advisorPrompt, "strictly read-only");
   assert.include(advisorPrompt, "shell commands are auto-declined");
   assert.include(advisorPrompt, "default to silence");
+  assert.include(advisorPrompt, "chronic under-utilization");
+  assert.include(advisorPrompt, "echo-chamber defeatism");
   assert.include(
     advisorPrompt,
     "spending enabled quota up to those caps on real attempts is desired",
