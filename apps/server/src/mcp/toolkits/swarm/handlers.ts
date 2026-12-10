@@ -438,8 +438,8 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                         .resolveMessageChannelId(swarmId, input.parentMessageId)
                         .pipe(Effect.mapError(mapSwarmError))
                     : yield* required(input.channel, "channel"));
-              const message = yield* runtime
-                .postMessage({
+              const { message, deliveryNote } = yield* runtime
+                .postMessageWithDelivery({
                   swarmId,
                   channelId,
                   ...(resolvedAdvisorChannelId !== null ? { exactChannelId: true } : {}),
@@ -451,7 +451,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                   authorLabel: identity.label,
                 })
                 .pipe(Effect.mapError(mapSwarmError));
-              return { message };
+              return deliveryNote ? { message, deliveryNote } : { message };
             }
             case "create_task": {
               const title = yield* required(input.title, "title");

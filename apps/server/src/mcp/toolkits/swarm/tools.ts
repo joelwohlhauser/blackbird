@@ -34,7 +34,7 @@ export const BOARD_READ_ACTIONS = ["read"] as const;
 
 const SwarmTool = Tool.make("t3_swarm", {
   description:
-    "Manage swarms. list: swarms. status: quotas, compute, brief, active + latest settled chats (pass `includeSettledChats=true` for all). Orchestrator (and depth-1 coordinators for worker spawn_chat): spawn_chat (`title`, optional `prompt` or `taskId`, optional `role`: worker|coordinator, `modelSelection`, `useWorktree`, `branch`, `baseBranch`). Orchestrator only: update_brief (`brief`), set_heartbeat (`intervalSec` 30-3600), control (`controlAction`: drain|pause|resume|stop|finish|reset_session, optional `summary`), update_limits (`limits`).",
+    "Manage swarms. list: swarms. status: quotas, compute, brief, active + latest settled chats (pass `includeSettledChats=true` for all). Orchestrator only: spawn_chat (`title`, optional `prompt` or `taskId`, `modelSelection`, `useWorktree`, `worktreePath`, `checkoutExisting`, `branch`, `baseBranch`), update_brief (`brief`), set_heartbeat (`intervalSec` 30-3600), control (`controlAction`: drain|pause|resume|stop|finish|reset_session, optional `summary`), update_limits (`limits`).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...SWARM_READ_ACTIONS,
@@ -106,7 +106,7 @@ const SwarmTool = Tool.make("t3_swarm", {
 
 const BoardTool = Tool.make("t3_board", {
   description:
-    "Swarm board (channels, 1-level channel threads, tasks, subscriptions, resource locks; defaults `swarmId` from thread). Worker identifiers accept full threadId, short worker ID (`W-1`), or unique title. read: compact/paginated channels, top-level messages with reply counts (`channel`, `since`, `full`), a single message thread (`parentMessageId`), tasks (`status`, `limit`, `includeDescriptions`; `open` sorts urgent->low), single task + comments (`taskId`), locks, subscriptions. create_channel, post (`channel` + `body`, plus optional `parentMessageId` to reply in a 1-level thread; `channel` can be omitted when `parentMessageId` is given), create_task (`title`, optional `priority`: medium default, high=top next, low=idea/polish, urgent=blocker/breakthrough; optional `blockedBy`, optional `softTimeoutMinutes`), update_task, claim_task, release_task, assign_task (`taskId` + `assigneeThreadId` + optional `note`), comment_task, subscribe (`kind`: channel|task|thread, `target`, optional `mode`: all|mentions, `oneShot`), unsubscribe, acquire_lock / release_lock (`resource`, optional `reason`).",
+    "Swarm board (channels, 1-level channel threads, tasks, resource locks; defaults `swarmId` from thread). Worker identifiers accept full threadId, short worker ID (`W-1`), or unique title. read: compact/paginated channels, top-level messages with reply counts (`channel`, `since`, `full`), a single message thread (`parentMessageId`), tasks (`status`, `limit`, `includeDescriptions`; `open` sorts urgent->low), single task + comments (`taskId`), locks. create_channel, post (`channel` + `body`, plus optional `parentMessageId` to reply in a 1-level thread; `channel` can be omitted when `parentMessageId` is given; `@W-N` or `@TASK-N` mentions steer active peers directly and return `deliveryNote` if a target was skipped), create_task (`title`, optional `priority`: medium default, high=top next, low=idea/polish, urgent=blocker/breakthrough; optional `blockedBy`, optional `softTimeoutMinutes`), update_task, release_task, comment_task, acquire_lock / release_lock (`resource`, optional `reason`).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...BOARD_READ_ACTIONS,
@@ -160,6 +160,7 @@ const BoardTool = Tool.make("t3_board", {
     subscriptions: Schema.optional(Schema.Array(BoardSubscription)),
     channel: Schema.optional(BoardChannel),
     message: Schema.optional(BoardMessage),
+    deliveryNote: Schema.optional(Schema.String),
     task: Schema.optional(BoardTask),
     comment: Schema.optional(BoardTaskComment),
     subscription: Schema.optional(BoardSubscription),

@@ -121,10 +121,13 @@ it("builds focused worker context with brief, thread_read, worktree rule, and au
   assert.include(prompt, 'swarm(action="status")');
   assert.include(prompt, "Never sleep, poll, or loop");
   assert.include(prompt, "Never end a turn with a question");
-  assert.include(prompt, "start read-only/investigation work on the main checkout");
+  assert.include(prompt, "Start read-only/investigation work on the main checkout");
   assert.include(prompt, "worktree_handoff");
   assert.include(prompt, "acquire_lock");
-  assert.include(prompt, "subscribe");
+  assert.include(prompt, "@W-N");
+  assert.include(prompt, "notes/<TASK-KEY>.md");
+  assert.include(prompt, "never paste raw credentials, tokens, or secrets");
+  assert.notInclude(prompt, "subscribe");
 });
 
 it("omits empty brief while keeping worker context static across task assignments", () => {
@@ -138,22 +141,27 @@ it("omits empty brief while keeping worker context static across task assignment
   assert.notInclude(prompt, "Assigned task:");
 });
 
-it("keeps orchestrator board-driven while documenting brief updates, blockedBy, assign_task, reset_session, and worktree discipline", () => {
+it("keeps orchestrator board-driven as a 30,000-foot strategist with 1:1 workers, worktree attachment, and peer oversight", () => {
   const data = makeSwarmData();
   const prompt = buildSwarmAgentContext(data, {
     threadId: data.swarm.rootThreadId,
     isRoot: true,
   });
 
+  assert.include(prompt, "Swarm Strategist / Orchestrator");
   assert.include(prompt, "Brief: Ship OAuth cookie hardening safely.");
   assert.include(prompt, "update_brief");
   assert.include(prompt, "never put routine status updates");
   assert.include(prompt, "thread_send");
-  assert.include(prompt, "assign_task");
+  assert.notInclude(prompt, "assign_task");
+  assert.include(prompt, "worktreePath");
+  assert.include(prompt, "checkoutExisting");
   assert.include(prompt, "blockedBy");
   assert.include(prompt, "reset_session");
   assert.include(prompt, "do not read full worker chat transcripts");
   assert.include(prompt, "start investigation/read-only chats on main");
+  assert.include(prompt, "merge/integration task");
+  assert.include(prompt, "step in immediately if two workers duplicate work");
   assert.notInclude(prompt, "Board Tasks:");
 });
 
@@ -245,9 +253,8 @@ it("keeps root and worker prompt prefix identical when tasks, locks, and direct-
     isRoot: false,
     isCoordinator: true,
   });
-  assert.include(coordPrompt, "Swarm Sub-Coordinator (depth 1)");
-  assert.include(coordPrompt, 'spawn_chat", role="worker"');
-  assert.include(coordPrompt, "cannot spawn nested coordinators");
+  assert.include(coordPrompt, "legacy coordinator thread");
+  assert.notInclude(coordPrompt, 'spawn_chat", role="worker"');
 });
 
 it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, notes discipline, and dashboard reporter context", () => {
@@ -300,7 +307,7 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.notInclude(rootPrompt, "gemini-2.5-pro");
   assert.include(rootPrompt, "Operator policy note: Use Opus before Sunday reset.");
   assert.include(rootPrompt, "living prioritized backlog");
-  assert.include(rootPrompt, "do not mark routine tasks `urgent`");
+  assert.include(rootPrompt, "`urgent` strictly for active blockers");
   assert.include(rootPrompt, "W-1");
   assert.include(rootPrompt, "softTimeoutMinutes");
   assert.include(rootPrompt, "resets in Xh");
@@ -321,8 +328,8 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "repeat it at the end of every update");
   assert.include(rootPrompt, "do NOT stall or park the whole swarm waiting for user input");
   assert.include(rootPrompt, "[Swarm Restarted]");
-  assert.include(rootPrompt, "Finished workers are automatically unsubscribed");
-  assert.include(rootPrompt, "sequential follow-ups on the same module or generator");
+  assert.include(rootPrompt, "Worker-to-worker `@W-N` / `@TASK-N` posts steer active peers");
+  assert.include(rootPrompt, "Spawn one fresh 1:1 worker per task");
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),
@@ -332,8 +339,9 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(workerPrompt, "log the instance/job ID in a task comment immediately");
   assert.include(workerPrompt, "Work through a meaningful milestone or your full timebox");
   assert.include(workerPrompt, "log them as `open` backlog tasks");
+  assert.include(workerPrompt, "Mark PASS only when the canonical verification command");
   assert.include(workerPrompt, "target <=800 chars");
-  assert.include(workerPrompt, "automatically removes your board subscriptions");
+  assert.include(workerPrompt, "Agents cannot wake finished (`done`) workers");
   assert.include(workerPrompt, "stop early and record why");
   assert.include(workerPrompt, "[Swarm Wrap-Up]");
   assert.include(workerPrompt, "ruled-out dead ends in workspace `notes/`");
@@ -385,9 +393,9 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.notInclude(disabledAdvisorRootPrompt, "Swarm Advisor");
 
   // Worker includes early high-signal mid-run alert rules + strict anti-noise guardrail.
-  assert.include(workerPrompt, "Early high-signal mid-run alerts");
+  assert.include(workerPrompt, "Peer collaboration & mid-run alerts");
   assert.include(workerPrompt, "major breakthrough");
   assert.include(workerPrompt, "reusable tool");
-  assert.include(workerPrompt, "Never post routine status updates");
+  assert.include(workerPrompt, "never post routine status chatter");
   assert.include(workerPrompt, "parentMessageId");
 });

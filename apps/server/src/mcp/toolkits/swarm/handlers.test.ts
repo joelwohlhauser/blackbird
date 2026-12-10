@@ -232,19 +232,22 @@ it.effect(
                   createdAt: "2026-01-03T12:00:00.000Z" as never,
                 };
               }),
-            postMessage: (input) =>
+            postMessageWithDelivery: (input) =>
               Effect.sync(() => {
                 postCalls.push(input);
                 return {
-                  id: "msg-1",
-                  swarmId: input.swarmId,
-                  channelId: input.channelId,
-                  parentMessageId: null,
-                  authorThreadId: input.authorThreadId ?? null,
-                  authorLabel: input.authorLabel ?? "Orchestrator",
-                  body: input.body,
-                  notify: true,
-                  createdAt: "2026-01-03T12:00:00.000Z" as never,
+                  message: {
+                    id: "msg-1",
+                    swarmId: input.swarmId,
+                    channelId: input.channelId,
+                    parentMessageId: null,
+                    authorThreadId: input.authorThreadId ?? null,
+                    authorLabel: input.authorLabel ?? "Orchestrator",
+                    body: input.body,
+                    notify: true,
+                    createdAt: "2026-01-03T12:00:00.000Z" as never,
+                  },
+                  deliveryNote: "Not woken: @W-3 (finished; check notes/ or thread_read).",
                 };
               }),
           }),
@@ -1044,19 +1047,21 @@ it.effect(
               readCalls.push(input);
               return { channels: [], messages: [] };
             }),
-          postMessage: (input) =>
+          postMessageWithDelivery: (input) =>
             Effect.sync(() => {
               postCalls.push(input);
               return {
-                id: "msg-adv-1",
-                swarmId: input.swarmId,
-                channelId: input.channelId,
-                parentMessageId: input.parentMessageId ?? null,
-                authorThreadId: input.authorThreadId ?? null,
-                authorLabel: input.authorLabel ?? "Advisor",
-                body: input.body,
-                notify: true,
-                createdAt: "2026-01-03T12:00:00.000Z" as never,
+                message: {
+                  id: "msg-adv-1",
+                  swarmId: input.swarmId,
+                  channelId: input.channelId,
+                  parentMessageId: input.parentMessageId ?? null,
+                  authorThreadId: input.authorThreadId ?? null,
+                  authorLabel: input.authorLabel ?? "Advisor",
+                  body: input.body,
+                  notify: true,
+                  createdAt: "2026-01-03T12:00:00.000Z" as never,
+                },
               };
             }),
           getSnapshot: () =>

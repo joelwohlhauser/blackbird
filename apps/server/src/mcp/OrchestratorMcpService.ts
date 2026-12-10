@@ -4067,6 +4067,14 @@ const make = Effect.gen(function* () {
       const targetThreadId = target.thread.id;
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
+      if (Option.isSome(swarmRuntimeOpt)) {
+        yield* swarmRuntimeOpt.value
+          .assertThreadSendAllowed({
+            senderThreadId: parent?.thread.id ?? null,
+            targetThreadId,
+          })
+          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
