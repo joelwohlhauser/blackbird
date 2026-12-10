@@ -80,8 +80,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -120,6 +122,9 @@ const MIN_ADVISOR_INTERVAL_SEC = 900;
 const MAX_ADVISOR_INTERVAL_SEC = 86_400;
 const MAX_AGENT_THREAD_WAKES_PER_RECIPIENT = 3;
 const MAX_SPAWN_ACTIVE_PEERS = 10;
+const MAX_ADVISOR_WORKSPACE_ENTRIES = 16;
+const MAX_ADVISOR_STAT_ENTRIES = 200;
+const MAX_GIT_ANCESTOR_DEPTH = 8;
 
 export interface SpawnSwarmChatInput {
   readonly swarmId: SwarmId;
@@ -389,6 +394,8 @@ interface PendingChannelWake {
 
 const make = Effect.gen(function* () {
   const boardStore = yield* BoardStore;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const quotaMonitor = yield* SwarmQuotaMonitor;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
@@ -1873,6 +1880,85 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const detectGitRoot = Effect.fnUntraced(function* (startDir: string) {
+    let current = path.resolve(startDir);
+    for (let depth = 0; depth < MAX_GIT_ANCESTOR_DEPTH; depth += 1) {
+      const exists = yield* fileSystem
+        .exists(path.join(current, ".git"))
+        .pipe(Effect.orElseSucceed(() => false));
+      if (exists) return true;
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+    return false;
+  });
+
+  const buildWorkspaceLayoutSummary = Effect.fn("SwarmRuntimeService.buildWorkspaceLayoutSummary")(
+    function* (workspaceRoot: string | null, worktreeCount: number) {
+      if (!workspaceRoot) return null;
+      const resolvedRoot = path.resolve(workspaceRoot);
+      const rawEntries = yield* fileSystem
+        .readDirectory(resolvedRoot)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (rawEntries === null) return null;
+
+      let hasDirectGit = false;
+      const visibleNames: Array<string> = [];
+      for (const name of rawEntries) {
+        if (name === ".git") {
+          hasDirectGit = true;
+          continue;
+        }
+        if (name === ".DS_Store") continue;
+        visibleNames.push(name);
+      }
+
+      visibleNames.sort((a, b) => a.localeCompare(b));
+      const statCandidates = visibleNames.slice(0, MAX_ADVISOR_STAT_ENTRIES);
+      const skippedStatCount = visibleNames.length - statCandidates.length;
+
+      const classified = yield* Effect.forEach(
+        statCandidates,
+        (name) =>
+          fileSystem.stat(path.join(resolvedRoot, name)).pipe(
+            Effect.map((info) => ({ name, isDirectory: info.type === "Directory" })),
+            Effect.orElseSucceed(() => ({ name, isDirectory: false })),
+          ),
+        { concurrency: 16 },
+      );
+
+      const dirs: Array<string> = [];
+      const files: Array<string> = [];
+      for (const entry of classified) {
+        if (entry.isDirectory) dirs.push(entry.name);
+        else files.push(entry.name);
+      }
+
+      const parent = path.dirname(resolvedRoot);
+      const hasGit = hasDirectGit || (parent !== resolvedRoot && (yield* detectGitRoot(parent)));
+      const sampledDirs = dirs.slice(0, MAX_ADVISOR_WORKSPACE_ENTRIES);
+      const dirSummaries = yield* Effect.forEach(
+        sampledDirs,
+        (name) =>
+          fileSystem.readDirectory(path.join(resolvedRoot, name)).pipe(
+            Effect.map((children) => `${name}/ (${children.length})`),
+            Effect.orElseSucceed(() => `${name}/`),
+          ),
+        { concurrency: 16 },
+      );
+      const remainingSlots = Math.max(0, MAX_ADVISOR_WORKSPACE_ENTRIES - dirSummaries.length);
+      const shownFiles = files.slice(0, remainingSlots);
+      const omittedCount =
+        dirs.length - sampledDirs.length + (files.length - shownFiles.length) + skippedStatCount;
+      const entries = [...dirSummaries, ...shownFiles];
+      if (omittedCount > 0) {
+        entries.push(`+${omittedCount} more`);
+      }
+      return `Workspace layout: git=${hasGit ? "yes" : "no"}, swarm worktrees=${worktreeCount}, top-level: ${entries.join(", ") || "(empty)"}`;
+    },
+  );
+
   const buildAdvisorPrompt = Effect.fn("SwarmRuntimeService.buildAdvisorPrompt")(function* (
     swarm: SwarmRecord,
     workspaceRoot: string | null,
@@ -1975,11 +2061,25 @@ const make = Effect.gen(function* () {
     }
     const advisorHistoryBlocks = advisorHistoryParts.join("\n");
 
+    const normalizedRoot = workspaceRoot ? path.resolve(workspaceRoot) : null;
+    const worktreePaths = new Set<string>();
+    for (const chat of chats) {
+      if (!chat.worktreePath) continue;
+      const resolvedPath = path.resolve(chat.worktreePath);
+      if (normalizedRoot && resolvedPath === normalizedRoot) continue;
+      worktreePaths.add(resolvedPath);
+    }
+    const workspaceLayoutLine = yield* buildWorkspaceLayoutSummary(
+      workspaceRoot,
+      worktreePaths.size,
+    );
+
     return [
       `Perform a periodic 30,000-foot read-only retrospective audit of swarm "${swarm.title}" (status: ${swarm.status}).`,
       workspaceRoot
         ? `Workspace root: ${workspaceRoot}. Read workspace files/notes and board/swarm state using built-in file read/list/search and board/swarm tools ONLY. NEVER run shell or external CLI commands (they are blocked/auto-declined), edit files, or modify tasks/chats. Keep the audit focused and fast (~2-3 minutes; rely on this snapshot plus at most a few targeted notes/files). If any tool is denied or unavailable, wrap up immediately with what you have.`
         : "You are strictly read-only. Never run shell commands, edit files, or modify tasks/chats. Keep the audit focused and fast.",
+      ...(workspaceLayoutLine ? [workspaceLayoutLine] : []),
       `Brief:\n${swarm.brief.trim() || "(none)"}`,
       `Task summary: ${openTasks.length} open, ${inProgressTasks.length} in_progress, ${blockedTasks.length} blocked, ${doneTasks.length} done.\n${taskDetailLines || "(no tasks)"}`,
       `Swarm chats (${chats.length} total):\n${chatLines || "(none)"}`,
@@ -1991,12 +2091,13 @@ const make = Effect.gen(function* () {
         "1. Goal alignment & trajectory: is the swarm moving meaningfully toward the brief, or drifting into low-value busywork?",
         "2. Dead-end loops, echo chambers & defeatism: are workers repeating failed hypotheses, inheriting stale dead-end assumptions, or proposing to pause/finish while the goal is still unmet instead of running clean-room multi-model explorations?",
         "3. Bottlenecks, parallelism & under-utilization: are tasks too coarse, stalled, stranded, or chronically under-parallelized (e.g. only 1-2 active workers while CPU, RAM, and enabled quotas have large headroom)?",
-        "4. Missing leverage: is there a shared tool, verification harness, stronger framing, or higher-leverage direction the Orchestrator has missed?",
-        "5. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
+        "4. Workspace & workflow organization: are workers duplicating code/scripts in per-task folders instead of maintaining a canonical shared codebase/lib/tools, does the current version-control/isolation mode (git/worktrees vs shared root + locks) still fit or should the swarm transition in either direction, and are short timeboxes, cold handoffs, slow packaging, or too many workers on one coupled pipeline creating structural drag?",
+        "5. Missing leverage: is there a shared tool, verification harness, stronger framing, or higher-leverage direction the Orchestrator has missed?",
+        "6. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
         "",
         "Decision rule:",
         "- Default to SILENCE. Most runs should post NOTHING. Blackbird enforces the user's configured quota caps, so spending enabled quota up to those caps on real progress is desired. Never advise self-rationing below configured caps, holding reserves for a future reset, or entering watch/park mode; if current bets look weak, recommend stronger bets, clean-room explorations, or cheaper enabled providers instead of stopping. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. If the swarm is healthy or making sensible bets, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
-        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, chronic under-utilization while compute/quotas have large headroom, echo-chamber defeatism or proposing to pause while far from the goal, workers repeating already-closed dead ends, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
+        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, chronic under-utilization while compute/quotas have large headroom, echo-chamber defeatism or proposing to pause while far from the goal, workers repeating already-closed dead ends, structural workspace/workflow drag such as duplicated per-task code forks, a mismatched git/worktree mode, or coupling contention, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
       ].join("\n"),
     ].join("\n\n");
   });

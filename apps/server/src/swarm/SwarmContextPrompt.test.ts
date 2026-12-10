@@ -121,7 +121,7 @@ it("builds focused worker context with brief, thread_read, worktree rule, and au
   assert.include(prompt, 'swarm(action="status")');
   assert.include(prompt, "Never sleep, poll, or loop");
   assert.include(prompt, "Never end a turn with a question");
-  assert.include(prompt, "Start read-only/investigation work on the main checkout");
+  assert.include(prompt, "Follow the workspace and isolation rules in the brief");
   assert.include(prompt, "worktree_handoff");
   assert.include(prompt, "acquire_lock");
   assert.include(prompt, "@W-N");
@@ -159,7 +159,7 @@ it("keeps orchestrator board-driven as a 30,000-foot strategist with 1:1 workers
   assert.include(prompt, "blockedBy");
   assert.include(prompt, "reset_session");
   assert.include(prompt, "do not read full worker chat transcripts");
-  assert.include(prompt, "start investigation/read-only chats on main");
+  assert.include(prompt, "useWorktree: false");
   assert.include(prompt, "merge/integration task");
   assert.include(prompt, "step in immediately if two workers duplicate work");
   assert.notInclude(prompt, "Board Tasks:");
@@ -312,6 +312,9 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "softTimeoutMinutes");
   assert.include(rootPrompt, "resets in Xh");
   assert.include(rootPrompt, "gardener/librarian");
+  assert.include(rootPrompt, "workspace operating model");
+  assert.include(rootPrompt, "transition in either direction");
+  assert.include(rootPrompt, "biggest operational bottlenecks");
   assert.include(rootPrompt, "3-line map");
   assert.include(rootPrompt, "Pacing, urgency, push-forward default & assignment detail");
   assert.include(rootPrompt, "do NOT self-ration below them");
@@ -347,6 +350,11 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(workerPrompt, "ruled-out dead ends in workspace `notes/`");
   assert.include(workerPrompt, "unverified hypotheses from verified claims");
   assert.include(workerPrompt, "NEVER call interactive user-question tools");
+  assert.include(workerPrompt, "Follow the workspace and isolation rules in the brief");
+  assert.include(
+    workerPrompt,
+    "do NOT post separate waking `#general` alerts for routine layout friction",
+  );
 
   const dashboardPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-dash-1"),
@@ -369,6 +377,8 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(advisorPrompt, "default to silence");
   assert.include(advisorPrompt, "chronic under-utilization");
   assert.include(advisorPrompt, "echo-chamber defeatism");
+  assert.include(advisorPrompt, "organizational and workspace friction");
+  assert.include(advisorPrompt, "moving away from them");
   assert.include(
     advisorPrompt,
     "spending enabled quota up to those caps on real attempts is desired",

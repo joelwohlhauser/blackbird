@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -36,7 +37,9 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -62,6 +65,7 @@ const isSwarmRequestError = Schema.is(SwarmRequestError);
 
 function makeRuntimeHarness(options?: {
   readonly domainEventsQueue?: Queue.Queue<OrchestrationV2DomainEvent>;
+  readonly workspaceRoot?: string;
   readonly swarmDefaults?: Partial<SwarmDefaults>;
   readonly cpuUtilization?: number;
   readonly weeklyUsedPercent?: number;
@@ -73,6 +77,7 @@ function makeRuntimeHarness(options?: {
   }) => Effect.Effect<void>;
   readonly failRunRecordsRef?: Ref.Ref<boolean>;
 }) {
+  const defaultWorkspaceRoot = options?.workspaceRoot ?? "/repos/example-app";
   const rootThreadId = ThreadId.make("thread-orchestrator-1");
   const projectId = ProjectId.make("project-swarm-1");
   const childThreadId = ThreadId.make("thread-child-1");
@@ -85,6 +90,9 @@ function makeRuntimeHarness(options?: {
     }>
   >([]);
   const sendWaitersRef = Ref.makeUnsafe<
+    Array<{ readonly targetCount: number; readonly ready: Deferred.Deferred<void> }>
+  >([]);
+  const advisorLaunchWaitersRef = Ref.makeUnsafe<
     Array<{ readonly targetCount: number; readonly ready: Deferred.Deferred<void> }>
   >([]);
   const dispatchedCommandsRef = Ref.makeUnsafe<Array<Record<string, unknown>>>([]);
@@ -235,7 +243,7 @@ function makeRuntimeHarness(options?: {
           Effect.succeedSome({
             id: projectId,
             title: "example-app",
-            workspaceRoot: "/repos/example-app",
+            workspaceRoot: defaultWorkspaceRoot,
           } as never),
       }),
     ),
@@ -288,7 +296,7 @@ function makeRuntimeHarness(options?: {
                   ? idx === 1
                     ? "/repos/.worktrees/dirty-1"
                     : `/repos/.worktrees/wt-${idx}`
-                  : "/repos/example-app";
+                  : defaultWorkspaceRoot;
             const shell = {
               id: spawnedId,
               projectId: input.projectId,
@@ -318,7 +326,7 @@ function makeRuntimeHarness(options?: {
               updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
             } as unknown as OrchestrationV2ThreadShell;
             yield* Ref.update(shellsRef, (list) => [...list, shell]);
-            yield* Ref.update(launchedInputsRef, (arr) => [
+            const nextLaunches = yield* Ref.updateAndGet(launchedInputsRef, (arr) => [
               ...arr,
               {
                 threadId: spawnedId,
@@ -330,6 +338,15 @@ function makeRuntimeHarness(options?: {
                 initialMessageText: input.initialMessage?.text ?? "",
               },
             ]);
+            const advisorLaunchCount = nextLaunches.filter((l) =>
+              l.tags.includes(SWARM_ADVISOR_TAG),
+            ).length;
+            const advisorWaiters = yield* Ref.get(advisorLaunchWaitersRef);
+            for (const waiter of advisorWaiters) {
+              if (advisorLaunchCount >= waiter.targetCount) {
+                yield* Deferred.succeed(waiter.ready, undefined);
+              }
+            }
             return {
               threadId: spawnedId,
               resumed: false,
@@ -356,7 +373,7 @@ function makeRuntimeHarness(options?: {
                   runtimeMode: "auto",
                   interactionMode: "default",
                   branch: "main",
-                  worktreePath: "/repos/example-app",
+                  worktreePath: defaultWorkspaceRoot,
                   status: "idle",
                   activeRunId: null,
                   tags: [SWARM_ROOT_TAG],
@@ -482,7 +499,7 @@ function makeRuntimeHarness(options?: {
                     runtimeMode: "auto",
                     interactionMode: "default",
                     branch: "main",
-                    worktreePath: "/repos/example-app",
+                    worktreePath: defaultWorkspaceRoot,
                     status: "idle",
                     activeRunId: null,
                     tags: applyTag([]),
@@ -558,7 +575,21 @@ function makeRuntimeHarness(options?: {
           ),
       }),
     ),
+    Layer.provide(NodeServices.layer),
   );
+
+  const waitForAdvisorLaunches = (targetCount: number) =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      yield* Ref.update(advisorLaunchWaitersRef, (arr) => [...arr, { targetCount, ready }]);
+      const current = (yield* Ref.get(launchedInputsRef)).filter((l) =>
+        l.tags.includes(SWARM_ADVISOR_TAG),
+      );
+      if (current.length >= targetCount) {
+        yield* Deferred.succeed(ready, undefined);
+      }
+      yield* Deferred.await(ready);
+    });
 
   const waitForTagEvents = (targetCount: number) =>
     Effect.gen(function* () {
@@ -617,6 +648,7 @@ function makeRuntimeHarness(options?: {
     childThreadId,
     sendsRef,
     waitForSends,
+    waitForAdvisorLaunches,
     dispatchedCommandsRef,
     waitForDispatch,
     tagsDispatchedRef,
@@ -2791,343 +2823,373 @@ it.effect(
 it.effect(
   "runs fresh-context Swarm Advisor on Orchestrator model/reasoning, logs posted vs silent runs, and never wakes Advisor on Orchestrator replies",
   () =>
-    Effect.gen(function* () {
-      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-      const h = makeRuntimeHarness({ domainEventsQueue });
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempWorkspace = yield* fs.makeTempDirectoryScoped({ prefix: "bb-advisor-layout-" });
+        yield* fs.makeDirectory(path.join(tempWorkspace, "notes"), { recursive: true });
+        yield* fs.writeFileString(path.join(tempWorkspace, "notes", "a.md"), "note a");
+        yield* fs.writeFileString(path.join(tempWorkspace, "notes", "b.md"), "note b");
+        yield* fs.makeDirectory(path.join(tempWorkspace, "tasks", "swm1"), { recursive: true });
+        yield* fs.writeFileString(path.join(tempWorkspace, "README.md"), "# workspace\n");
+        const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const h = makeRuntimeHarness({ domainEventsQueue, workspaceRoot: tempWorkspace });
 
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SwarmRuntimeService;
-          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
-          yield* TestClock.adjust(Duration.minutes(10));
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* SwarmRuntimeService;
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* TestClock.adjust(Duration.minutes(10));
 
-          const created = yield* runtime.createSwarm({
-            rootThreadId: h.rootThreadId,
-            projectId: h.projectId,
-            title: "Advisor Lifecycle Swarm",
-            limits: defaultSwarmLimits(),
-          });
-          // Give the root orchestrator a model with reasoning options + fastMode to verify inheritance & fastMode stripping.
-          yield* Ref.update(h.shellsRef, (list) =>
-            list.map((shell) =>
-              shell.id === h.rootThreadId
-                ? ({
-                    ...shell,
-                    modelSelection: {
-                      instanceId: ProviderInstanceId.make("codex"),
-                      model: "gpt-5",
-                      options: [
-                        { id: "reasoningEffort", value: "high" },
-                        { id: "fastMode", value: true },
-                      ],
-                    },
-                  } as unknown as OrchestrationV2ThreadShell)
-                : shell,
-            ),
-          );
-          const swarmId = created.swarm.id;
-          assert.deepEqual(
-            created.channels.map((c) => c.name),
-            ["general", "advisor"],
-          );
+            const created = yield* runtime.createSwarm({
+              rootThreadId: h.rootThreadId,
+              projectId: h.projectId,
+              title: "Advisor Lifecycle Swarm",
+              limits: defaultSwarmLimits(),
+            });
+            // Give the root orchestrator a model with reasoning options + fastMode to verify inheritance & fastMode stripping.
+            yield* Ref.update(h.shellsRef, (list) =>
+              list.map((shell) =>
+                shell.id === h.rootThreadId
+                  ? ({
+                      ...shell,
+                      modelSelection: {
+                        instanceId: ProviderInstanceId.make("codex"),
+                        model: "gpt-5",
+                        options: [
+                          { id: "reasoningEffort", value: "high" },
+                          { id: "fastMode", value: true },
+                        ],
+                      },
+                    } as unknown as OrchestrationV2ThreadShell)
+                  : shell,
+              ),
+            );
+            const swarmId = created.swarm.id;
+            assert.deepEqual(
+              created.channels.map((c) => c.name),
+              ["general", "advisor"],
+            );
 
-          // 1. Trigger Advisor run #1 manually.
-          const afterRun1 = yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
-          assert.equal(afterRun1.advisorRunning, true);
-          assert.equal(afterRun1.advisorRuns?.length, 1);
-          // Hidden Advisor thread must never appear in snapshot.chats.
-          assert.equal(
-            afterRun1.chats.some((c) => c.title.includes("Swarm Advisor")),
-            false,
-          );
+            // 1. Trigger Advisor run #1 manually.
+            const afterRun1 = yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
+            assert.equal(afterRun1.advisorRunning, true);
+            assert.equal(afterRun1.advisorRuns?.length, 1);
+            // Hidden Advisor thread must never appear in snapshot.chats.
+            assert.equal(
+              afterRun1.chats.some((c) => c.title.includes("Swarm Advisor")),
+              false,
+            );
 
-          const launched1 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
-            l.tags.includes(SWARM_ADVISOR_TAG),
-          );
-          assert.equal(launched1.length, 1);
-          const adv1 = launched1[0]!;
-          assert.equal(adv1.interactionMode, "plan");
-          assert.equal(adv1.runtimeMode, "approval-required");
-          assert.deepEqual(adv1.modelSelection, {
-            instanceId: ProviderInstanceId.make("codex"),
-            model: "gpt-5",
-            options: [{ id: "reasoningEffort", value: "high" }],
-          });
+            const launched1 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
+              l.tags.includes(SWARM_ADVISOR_TAG),
+            );
+            assert.equal(launched1.length, 1);
+            const adv1 = launched1[0]!;
+            assert.equal(adv1.interactionMode, "plan");
+            assert.equal(adv1.runtimeMode, "approval-required");
+            assert.deepEqual(adv1.modelSelection, {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            });
+            assert.include(
+              adv1.initialMessageText,
+              "Workspace layout: git=no, swarm worktrees=0, top-level: notes/ (2), tasks/ (1), README.md",
+            );
+            assert.include(adv1.initialMessageText, "Workspace & workflow organization:");
 
-          // Any pending mutating/command approval request on an Advisor thread is auto-declined,
-          // only passing feedback when the provider capability supports it, while file-read is accepted.
-          const advCommandReqId = RuntimeRequestId.make("req-adv-command-1");
-          const advApprovalReqId = RuntimeRequestId.make("req-adv-approval-1");
-          const advFileReadReqId = RuntimeRequestId.make("req-adv-read-1");
-          const advElicitationReqId = RuntimeRequestId.make("req-adv-elicitation");
-          yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
-            const next = new Map(map);
-            next.set(adv1.threadId, [
-              {
+            // Any pending mutating/command approval request on an Advisor thread is auto-declined,
+            // only passing feedback when the provider capability supports it, while file-read is accepted.
+            const advCommandReqId = RuntimeRequestId.make("req-adv-command-1");
+            const advApprovalReqId = RuntimeRequestId.make("req-adv-approval-1");
+            const advFileReadReqId = RuntimeRequestId.make("req-adv-read-1");
+            const advElicitationReqId = RuntimeRequestId.make("req-adv-elicitation");
+            yield* Ref.update(h.threadRuntimeRequestsByThreadRef, (map) => {
+              const next = new Map(map);
+              next.set(adv1.threadId, [
+                {
+                  id: advCommandReqId,
+                  kind: "command",
+                  status: "pending",
+                  responseCapability: { type: "live" },
+                },
+                {
+                  id: advApprovalReqId,
+                  kind: "file-change",
+                  status: "pending",
+                  responseCapability: { type: "live", supportsFeedback: true },
+                },
+                {
+                  id: advFileReadReqId,
+                  kind: "file-read",
+                  status: "pending",
+                  responseCapability: { type: "live" },
+                },
+                {
+                  id: advElicitationReqId,
+                  kind: "mcp-elicitation",
+                  status: "pending",
+                  responseCapability: { type: "live" },
+                },
+              ]);
+              return next;
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              type: "runtime-request.updated",
+              threadId: adv1.threadId,
+              payload: {
                 id: advCommandReqId,
                 kind: "command",
                 status: "pending",
-                responseCapability: { type: "live" },
               },
-              {
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Queue.offer(domainEventsQueue, {
+              type: "runtime-request.updated",
+              threadId: adv1.threadId,
+              payload: {
                 id: advApprovalReqId,
                 kind: "file-change",
                 status: "pending",
-                responseCapability: { type: "live", supportsFeedback: true },
               },
-              {
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Queue.offer(domainEventsQueue, {
+              type: "runtime-request.updated",
+              threadId: adv1.threadId,
+              payload: {
                 id: advFileReadReqId,
                 kind: "file-read",
                 status: "pending",
-                responseCapability: { type: "live" },
               },
-              {
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Queue.offer(domainEventsQueue, {
+              type: "runtime-request.updated",
+              threadId: adv1.threadId,
+              payload: {
                 id: advElicitationReqId,
                 kind: "mcp-elicitation",
                 status: "pending",
-                responseCapability: { type: "live" },
               },
-            ]);
-            return next;
-          });
-          yield* Queue.offer(domainEventsQueue, {
-            type: "runtime-request.updated",
-            threadId: adv1.threadId,
-            payload: {
-              id: advCommandReqId,
-              kind: "command",
-              status: "pending",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Queue.offer(domainEventsQueue, {
-            type: "runtime-request.updated",
-            threadId: adv1.threadId,
-            payload: {
-              id: advApprovalReqId,
-              kind: "file-change",
-              status: "pending",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Queue.offer(domainEventsQueue, {
-            type: "runtime-request.updated",
-            threadId: adv1.threadId,
-            payload: {
-              id: advFileReadReqId,
-              kind: "file-read",
-              status: "pending",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Queue.offer(domainEventsQueue, {
-            type: "runtime-request.updated",
-            threadId: adv1.threadId,
-            payload: {
-              id: advElicitationReqId,
-              kind: "mcp-elicitation",
-              status: "pending",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust(Duration.millis(50));
-          const allDispatched = yield* Ref.get(h.dispatchedCommandsRef);
-          const declineCommandCmd = allDispatched.find(
-            (cmd) =>
-              cmd.type === "runtime-request.respond" &&
-              cmd.requestId === advCommandReqId &&
-              cmd.decision === "decline",
-          );
-          const declineCmd = allDispatched.find(
-            (cmd) =>
-              cmd.type === "runtime-request.respond" &&
-              cmd.requestId === advApprovalReqId &&
-              cmd.decision === "decline",
-          );
-          const acceptReadCmd = allDispatched.find(
-            (cmd) =>
-              cmd.type === "runtime-request.respond" &&
-              cmd.requestId === advFileReadReqId &&
-              cmd.decision === "accept",
-          );
-          const declineElicitationCmd = allDispatched.find(
-            (cmd) =>
-              cmd.type === "runtime-request.respond" &&
-              cmd.requestId === advElicitationReqId &&
-              cmd.decision === "decline",
-          );
-          assert.isDefined(declineCommandCmd);
-          assert.isUndefined(
-            declineCommandCmd?.type === "runtime-request.respond"
-              ? declineCommandCmd.feedback
-              : undefined,
-          );
-          assert.isDefined(declineCmd);
-          assert.include(
-            declineCmd?.type === "runtime-request.respond" ? (declineCmd.feedback ?? "") : "",
-            "strictly read-only",
-          );
-          assert.isDefined(acceptReadCmd);
-          assert.isDefined(declineElicitationCmd);
-          assert.isUndefined(
-            declineElicitationCmd?.type === "runtime-request.respond"
-              ? declineElicitationCmd.feedback
-              : undefined,
-          );
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Effect.yieldNow;
+            yield* TestClock.adjust(Duration.millis(50));
+            const allDispatched = yield* Ref.get(h.dispatchedCommandsRef);
+            const declineCommandCmd = allDispatched.find(
+              (cmd) =>
+                cmd.type === "runtime-request.respond" &&
+                cmd.requestId === advCommandReqId &&
+                cmd.decision === "decline",
+            );
+            const declineCmd = allDispatched.find(
+              (cmd) =>
+                cmd.type === "runtime-request.respond" &&
+                cmd.requestId === advApprovalReqId &&
+                cmd.decision === "decline",
+            );
+            const acceptReadCmd = allDispatched.find(
+              (cmd) =>
+                cmd.type === "runtime-request.respond" &&
+                cmd.requestId === advFileReadReqId &&
+                cmd.decision === "accept",
+            );
+            const declineElicitationCmd = allDispatched.find(
+              (cmd) =>
+                cmd.type === "runtime-request.respond" &&
+                cmd.requestId === advElicitationReqId &&
+                cmd.decision === "decline",
+            );
+            assert.isDefined(declineCommandCmd);
+            assert.isUndefined(
+              declineCommandCmd?.type === "runtime-request.respond"
+                ? declineCommandCmd.feedback
+                : undefined,
+            );
+            assert.isDefined(declineCmd);
+            assert.include(
+              declineCmd?.type === "runtime-request.respond" ? (declineCmd.feedback ?? "") : "",
+              "strictly read-only",
+            );
+            assert.isDefined(acceptReadCmd);
+            assert.isDefined(declineElicitationCmd);
+            assert.isUndefined(
+              declineElicitationCmd?.type === "runtime-request.respond"
+                ? declineElicitationCmd.feedback
+                : undefined,
+            );
 
-          // Advisor posts to #advisor -> Orchestrator is woken with thread-reply instruction.
-          const adviceMsg = yield* runtime.postMessage({
-            swarmId,
-            channelId: "advisor",
-            authorThreadId: adv1.threadId,
-            authorLabel: "Advisor",
-            body: "Two workers are duplicating the same benchmark harness.",
-          });
-          const sendsAfterAdvice = yield* Ref.get(h.sendsRef);
-          const orchWake = sendsAfterAdvice.find(
-            (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Advisor]"),
-          );
-          assert.isDefined(orchWake);
-          assert.include(orchWake!.text, `parentMessageId="${adviceMsg.id}"`);
+            // Advisor posts to #advisor -> Orchestrator is woken with thread-reply instruction.
+            const adviceMsg = yield* runtime.postMessage({
+              swarmId,
+              channelId: "advisor",
+              authorThreadId: adv1.threadId,
+              authorLabel: "Advisor",
+              body: "Two workers are duplicating the same benchmark harness.",
+            });
+            const sendsAfterAdvice = yield* Ref.get(h.sendsRef);
+            const orchWake = sendsAfterAdvice.find(
+              (s) => s.threadId === h.rootThreadId && s.text.includes("[Swarm Advisor]"),
+            );
+            assert.isDefined(orchWake);
+            assert.include(orchWake!.text, `parentMessageId="${adviceMsg.id}"`);
 
-          // Orchestrator replies inside that #advisor message thread -> Advisor must NEVER be woken.
-          const sendsCountBeforeReply = sendsAfterAdvice.length;
-          yield* runtime.postMessage({
-            swarmId,
-            channelId: "advisor",
-            parentMessageId: adviceMsg.id,
-            authorThreadId: h.rootThreadId,
-            authorLabel: "Orchestrator",
-            body: "Good catch, consolidating onto W-1's harness.",
-          });
-          const sendsAfterOrchReply = yield* Ref.get(h.sendsRef);
-          assert.equal(
-            sendsAfterOrchReply
-              .slice(sendsCountBeforeReply)
-              .filter((s) => s.threadId === adv1.threadId).length,
-            0,
-          );
+            // Orchestrator replies inside that #advisor message thread -> Advisor must NEVER be woken.
+            const sendsCountBeforeReply = sendsAfterAdvice.length;
+            yield* runtime.postMessage({
+              swarmId,
+              channelId: "advisor",
+              parentMessageId: adviceMsg.id,
+              authorThreadId: h.rootThreadId,
+              authorLabel: "Orchestrator",
+              body: "Good catch, consolidating onto W-1's harness.",
+            });
+            const sendsAfterOrchReply = yield* Ref.get(h.sendsRef);
+            assert.equal(
+              sendsAfterOrchReply
+                .slice(sendsCountBeforeReply)
+                .filter((s) => s.threadId === adv1.threadId).length,
+              0,
+            );
 
-          // Complete Advisor run #1 -> recorded as completed + posted.
-          yield* Queue.offer(domainEventsQueue, {
-            type: "run.updated",
-            threadId: adv1.threadId,
-            payload: {
-              id: RunId.make("run-adv-1"),
+            // Complete Advisor run #1 -> recorded as completed + posted.
+            yield* Queue.offer(domainEventsQueue, {
+              type: "run.updated",
               threadId: adv1.threadId,
-              status: "completed",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust(Duration.millis(50));
-
-          const snapAfter1 = yield* runtime.getSnapshot(swarmId);
-          assert.equal(snapAfter1.advisorRunning, false);
-          assert.equal(snapAfter1.advisorRuns?.[0]?.status, "completed");
-          assert.equal(snapAfter1.advisorRuns?.[0]?.outcome, "posted");
-          assert.equal(snapAfter1.advisorRuns?.[0]?.postedMessageId, adviceMsg.id);
-
-          // 2. Trigger Advisor run #2 -> brand-new fresh thread whose prompt carries prior #advisor history + Orchestrator reply.
-          yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
-          const launched2 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
-            l.tags.includes(SWARM_ADVISOR_TAG),
-          );
-          assert.equal(launched2.length, 2);
-          const adv2 = launched2[1]!;
-          assert.notEqual(adv2.threadId, adv1.threadId);
-          assert.include(adv2.initialMessageText, "Two workers are duplicating");
-          assert.include(adv2.initialMessageText, "Good catch, consolidating onto W-1's harness.");
-
-          // A late terminal event from older adv1 must NOT clear adv2's active advisorRunning flag.
-          yield* Queue.offer(domainEventsQueue, {
-            type: "run.updated",
-            threadId: adv1.threadId,
-            payload: {
-              id: RunId.make("run-adv-1-late"),
-              threadId: adv1.threadId,
-              status: "interrupted",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust(Duration.millis(50));
-          const snapWhileAdv2Active = yield* runtime.getSnapshot(swarmId);
-          assert.equal(snapWhileAdv2Active.advisorRunning, true);
-
-          // Complete run #2 without posting but with a clean 1-sentence verdict -> recorded as silent.
-          yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
-            const next = new Map(map);
-            next.set(adv2.threadId, [
-              {
-                role: "assistant",
-                text: "Swarm is healthy and converging cleanly; no advice needed.",
+              payload: {
+                id: RunId.make("run-adv-1"),
+                threadId: adv1.threadId,
+                status: "completed",
               },
-            ]);
-            return next;
-          });
-          yield* Queue.offer(domainEventsQueue, {
-            type: "run.updated",
-            threadId: adv2.threadId,
-            payload: {
-              id: RunId.make("run-adv-2"),
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Effect.yieldNow;
+            yield* TestClock.adjust(Duration.millis(50));
+
+            const snapAfter1 = yield* runtime.getSnapshot(swarmId);
+            assert.equal(snapAfter1.advisorRunning, false);
+            assert.equal(snapAfter1.advisorRuns?.[0]?.status, "completed");
+            assert.equal(snapAfter1.advisorRuns?.[0]?.outcome, "posted");
+            assert.equal(snapAfter1.advisorRuns?.[0]?.postedMessageId, adviceMsg.id);
+
+            // 2. Initialize git + spawn a worktree worker, then trigger Advisor run #2 ->
+            // brand-new fresh thread carries updated workspace layout + prior #advisor history.
+            yield* fs.makeDirectory(path.join(tempWorkspace, ".git"), { recursive: true });
+            yield* runtime.spawnSwarmChat({
+              swarmId,
+              title: "Worktree Worker",
+              prompt: "Verify git layout detection",
+              useWorktree: true,
+            });
+            yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
+            const launched2 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
+              l.tags.includes(SWARM_ADVISOR_TAG),
+            );
+            assert.equal(launched2.length, 2);
+            const adv2 = launched2[1]!;
+            assert.notEqual(adv2.threadId, adv1.threadId);
+            assert.include(
+              adv2.initialMessageText,
+              "Workspace layout: git=yes, swarm worktrees=1, top-level: notes/ (2), tasks/ (1), README.md",
+            );
+            assert.include(adv2.initialMessageText, "Two workers are duplicating");
+            assert.include(
+              adv2.initialMessageText,
+              "Good catch, consolidating onto W-1's harness.",
+            );
+
+            // A late terminal event from older adv1 must NOT clear adv2's active advisorRunning flag.
+            yield* Queue.offer(domainEventsQueue, {
+              type: "run.updated",
+              threadId: adv1.threadId,
+              payload: {
+                id: RunId.make("run-adv-1-late"),
+                threadId: adv1.threadId,
+                status: "interrupted",
+              },
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Effect.yieldNow;
+            yield* TestClock.adjust(Duration.millis(50));
+            const snapWhileAdv2Active = yield* runtime.getSnapshot(swarmId);
+            assert.equal(snapWhileAdv2Active.advisorRunning, true);
+
+            // Complete run #2 without posting but with a clean 1-sentence verdict -> recorded as silent.
+            yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
+              const next = new Map(map);
+              next.set(adv2.threadId, [
+                {
+                  role: "assistant",
+                  text: "Swarm is healthy and converging cleanly; no advice needed.",
+                },
+              ]);
+              return next;
+            });
+            yield* Queue.offer(domainEventsQueue, {
+              type: "run.updated",
               threadId: adv2.threadId,
-              status: "completed",
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust(Duration.millis(50));
+              payload: {
+                id: RunId.make("run-adv-2"),
+                threadId: adv2.threadId,
+                status: "completed",
+              },
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Effect.yieldNow;
+            yield* TestClock.adjust(Duration.millis(50));
 
-          const snapAfter2 = yield* runtime.getSnapshot(swarmId);
-          assert.equal(snapAfter2.advisorRuns?.length, 2);
-          assert.equal(snapAfter2.advisorRuns?.[0]?.threadId, adv2.threadId);
-          assert.equal(snapAfter2.advisorRuns?.[0]?.status, "completed");
-          assert.equal(snapAfter2.advisorRuns?.[0]?.outcome, "silent");
-          assert.include(snapAfter2.advisorRuns?.[0]?.summary ?? "", "Swarm is healthy");
+            const snapAfter2 = yield* runtime.getSnapshot(swarmId);
+            assert.equal(snapAfter2.advisorRuns?.length, 2);
+            assert.equal(snapAfter2.advisorRuns?.[0]?.threadId, adv2.threadId);
+            assert.equal(snapAfter2.advisorRuns?.[0]?.status, "completed");
+            assert.equal(snapAfter2.advisorRuns?.[0]?.outcome, "silent");
+            assert.include(snapAfter2.advisorRuns?.[0]?.summary ?? "", "Swarm is healthy");
 
-          // 3. Configure cadence to 15m (900s) and advance clock -> scheduled Advisor run fires automatically.
-          const afterCadence = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 900 });
-          assert.equal(afterCadence.swarm.advisorIntervalSec, 900);
-          yield* TestClock.adjust(Duration.minutes(16));
-          yield* Effect.yieldNow;
+            // 3. Configure cadence to 15m (900s) and advance clock -> scheduled Advisor run fires automatically.
+            const afterCadence = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 900 });
+            assert.equal(afterCadence.swarm.advisorIntervalSec, 900);
+            yield* TestClock.adjust(Duration.minutes(16));
+            yield* h.waitForAdvisorLaunches(3);
 
-          const launched3 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
-            l.tags.includes(SWARM_ADVISOR_TAG),
-          );
-          assert.equal(launched3.length, 3);
-          const adv3 = launched3[2]!;
+            const launched3 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
+              l.tags.includes(SWARM_ADVISOR_TAG),
+            );
+            assert.equal(launched3.length, 3);
+            const adv3 = launched3[2]!;
 
-          // 4. Pausing the swarm interrupts a running Advisor thread too.
-          yield* runtime.control({ swarmId, action: "pause" });
-          assert.include(yield* Ref.get(h.interruptedThreadIdsRef), adv3.threadId);
+            // 4. Pausing the swarm interrupts a running Advisor thread too.
+            yield* runtime.control({ swarmId, action: "pause" });
+            assert.include(yield* Ref.get(h.interruptedThreadIdsRef), adv3.threadId);
 
-          // 5. Disabling the Advisor (intervalSec = 0) clears nextAdvisorAt, interrupts any active Advisor,
-          // prevents scheduled and manual runs, and stays off across resume until re-enabled.
-          yield* runtime.control({ swarmId, action: "resume" });
-          const afterDisable = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 0 });
-          assert.equal(afterDisable.swarm.advisorIntervalSec, 0);
-          assert.isNull(afterDisable.swarm.nextAdvisorAt);
-          assert.equal(afterDisable.advisorRunning, false);
+            // 5. Disabling the Advisor (intervalSec = 0) clears nextAdvisorAt, interrupts any active Advisor,
+            // prevents scheduled and manual runs, and stays off across resume until re-enabled.
+            yield* runtime.control({ swarmId, action: "resume" });
+            const afterDisable = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 0 });
+            assert.equal(afterDisable.swarm.advisorIntervalSec, 0);
+            assert.isNull(afterDisable.swarm.nextAdvisorAt);
+            assert.equal(afterDisable.advisorRunning, false);
 
-          const manualWhileDisabled = yield* Effect.flip(
-            runtime.runAdvisor(swarmId, { trigger: "manual" }),
-          );
-          assert.equal(manualWhileDisabled.code, "invalid_input");
+            const manualWhileDisabled = yield* Effect.flip(
+              runtime.runAdvisor(swarmId, { trigger: "manual" }),
+            );
+            assert.equal(manualWhileDisabled.code, "invalid_input");
 
-          yield* TestClock.adjust(Duration.hours(3));
-          yield* Effect.yieldNow;
-          const launchedWhileDisabled = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
-            l.tags.includes(SWARM_ADVISOR_TAG),
-          );
-          assert.equal(launchedWhileDisabled.length, 3);
+            yield* TestClock.adjust(Duration.hours(3));
+            yield* Effect.yieldNow;
+            const launchedWhileDisabled = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
+              l.tags.includes(SWARM_ADVISOR_TAG),
+            );
+            assert.equal(launchedWhileDisabled.length, 3);
 
-          yield* runtime.control({ swarmId, action: "pause" });
-          const afterResumeStillDisabled = yield* runtime.control({ swarmId, action: "resume" });
-          assert.equal(afterResumeStillDisabled.swarm.advisorIntervalSec, 0);
-          assert.isNull(afterResumeStillDisabled.swarm.nextAdvisorAt);
+            yield* runtime.control({ swarmId, action: "pause" });
+            const afterResumeStillDisabled = yield* runtime.control({ swarmId, action: "resume" });
+            assert.equal(afterResumeStillDisabled.swarm.advisorIntervalSec, 0);
+            assert.isNull(afterResumeStillDisabled.swarm.nextAdvisorAt);
 
-          // Re-enabling restores scheduling cleanly.
-          const afterReenable = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 900 });
-          assert.equal(afterReenable.swarm.advisorIntervalSec, 900);
-          assert.isNotNull(afterReenable.swarm.nextAdvisorAt);
-        }),
-      ).pipe(Effect.provide(h.layer));
-    }),
+            // Re-enabling restores scheduling cleanly.
+            const afterReenable = yield* runtime.setAdvisorInterval({ swarmId, intervalSec: 900 });
+            assert.equal(afterReenable.swarm.advisorIntervalSec, 900);
+            assert.isNotNull(afterReenable.swarm.nextAdvisorAt);
+          }),
+        ).pipe(Effect.provide(h.layer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect(
