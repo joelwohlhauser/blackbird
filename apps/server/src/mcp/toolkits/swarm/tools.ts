@@ -56,6 +56,8 @@ const SwarmTool = Tool.make("t3_swarm", {
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     useWorktree: Schema.optional(Schema.Boolean),
+    worktreePath: Schema.optional(TrimmedNonEmptyString),
+    checkoutExisting: Schema.optional(Schema.Boolean),
     branch: Schema.optional(TrimmedNonEmptyString),
     baseBranch: Schema.optional(TrimmedNonEmptyString),
     intervalSec: Schema.optional(Schema.Number),

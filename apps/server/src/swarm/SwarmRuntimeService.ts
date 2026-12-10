@@ -96,7 +96,12 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { type BoardLockHandoff, BoardStore, hasUnresolvedDependencies } from "./BoardStore.ts";
+import {
+  type BoardLockHandoff,
+  BoardStore,
+  hasUnresolvedDependencies,
+  listUnresolvedDependencies,
+} from "./BoardStore.ts";
 import {
   SWARM_CONCLUDE_GRACE_MS,
   SwarmQuotaMonitor,
@@ -124,6 +129,8 @@ export interface SpawnSwarmChatInput {
   readonly role?: "worker" | "coordinator" | undefined;
   readonly callerDepth?: number | undefined;
   readonly useWorktree?: boolean | undefined;
+  readonly worktreePath?: string | undefined;
+  readonly checkoutExisting?: boolean | undefined;
   readonly branch?: string | undefined;
   readonly baseBranch?: string | undefined;
 }
@@ -1305,15 +1312,14 @@ const make = Effect.gen(function* () {
       quotaMonitor.getComputeState(swarm),
     ]);
 
-    const doneKeys = new Set(
-      promptData.tasks.filter((t) => t.status === "done").map((t) => t.key.toUpperCase()),
-    );
+    const doneCount = promptData.tasks.filter((t) => t.status === "done").length;
     const openTasks = promptData.tasks.filter((t) => t.status === "open");
     const blockedTasks = promptData.tasks.filter((t) => t.status === "blocked");
-    const readyOpenTasks = openTasks.filter((t) => !hasUnresolvedDependencies(t, doneKeys));
-    const waitingOpenTasks = openTasks.filter((t) => hasUnresolvedDependencies(t, doneKeys));
+    const readyOpenTasks = openTasks.filter((t) => !hasUnresolvedDependencies(t, promptData.tasks));
+    const waitingOpenTasks = openTasks.filter((t) =>
+      hasUnresolvedDependencies(t, promptData.tasks),
+    );
     const inProgressTasks = promptData.tasks.filter((t) => t.status === "in_progress");
-    const doneCount = doneKeys.size;
 
     const childChats = chats.filter((c) => !c.isOrchestrator);
     const runningChildren = childChats.filter(
@@ -2407,6 +2413,20 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const assertTaskDependenciesResolved = Effect.fn(
+    "SwarmRuntimeService.assertTaskDependenciesResolved",
+  )(function* (swarmId: SwarmId, task: BoardTask) {
+    if (!task.blockedBy || task.blockedBy.length === 0) return;
+    const allTasks = yield* boardStore.listTasks(swarmId);
+    const unmet = listUnresolvedDependencies(task, allTasks);
+    if (unmet.length > 0) {
+      return yield* new SwarmRequestError({
+        code: "conflict",
+        message: `Task "${task.key}" is blocked by unresolved dependencies: ${unmet.join(", ")}.`,
+      });
+    }
+  });
+
   const spawnSwarmChat = Effect.fn("SwarmRuntimeService.spawnSwarmChat")(function* (
     input: SpawnSwarmChatInput,
   ) {
@@ -2469,23 +2489,101 @@ const make = Effect.gen(function* () {
         message: "Provide `prompt` when spawning a chat without `taskId`.",
       });
     }
+    if (task) {
+      if (task.status === "done" || task.status === "cancelled") {
+        return yield* new SwarmRequestError({
+          code: "claim_lost",
+          message: `Task "${task.key}" is already ${task.status}.`,
+        });
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+      if (
+        task.assigneeThreadId !== null &&
+        task.leaseExpiresAt !== null &&
+        task.leaseExpiresAt > nowIso
+      ) {
+        return yield* new SwarmRequestError({
+          code: "claim_lost",
+          message: `Task "${task.key}" is currently claimed by thread "${task.assigneeThreadId}".`,
+        });
+      }
+      yield* assertTaskDependenciesResolved(swarm.id, task);
+    }
+
+    const requestedWorktreePath = input.worktreePath?.trim() || undefined;
+    let workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy;
+    if (requestedWorktreePath) {
+      const [shells, allTasks, roots] = yield* Effect.all([
+        listSwarmShells(swarm),
+        boardStore.listTasks(swarm.id),
+        resolveProjectRootsById([swarm.projectId]),
+      ]);
+      const projectRoot = roots.get(swarm.projectId) ?? null;
+      if (projectRoot !== null && requestedWorktreePath === projectRoot) {
+        workspaceStrategy = {
+          type: "root",
+          ...(rootShell?.branch ? { branch: rootShell.branch } : {}),
+        };
+      } else {
+        const matchingShell = shells.find((s) => s.worktreePath === requestedWorktreePath);
+        const matchingTask = allTasks.find((t) => t.worktreePath === requestedWorktreePath);
+        if (!matchingShell && !matchingTask) {
+          return yield* new SwarmRequestError({
+            code: "invalid_input",
+            message: `Worktree "${requestedWorktreePath}" does not belong to this swarm.`,
+          });
+        }
+        const localStatus = yield* Effect.suspend(() =>
+          gitManager.localStatus({ cwd: requestedWorktreePath }),
+        ).pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (!localStatus) {
+          return yield* new SwarmRequestError({
+            code: "conflict",
+            message: `Worktree "${requestedWorktreePath}" is no longer available on disk.`,
+          });
+        }
+        const attachedBranch =
+          matchingShell?.branch ?? matchingTask?.branchName ?? localStatus.refName ?? undefined;
+        workspaceStrategy = {
+          type: "existing_worktree",
+          worktreePath: requestedWorktreePath,
+          ...(attachedBranch ? { branch: attachedBranch } : {}),
+        };
+      }
+    } else if (input.checkoutExisting === true) {
+      const existingBranch = input.branch?.trim();
+      if (!existingBranch) {
+        return yield* new SwarmRequestError({
+          code: "invalid_input",
+          message: "Provide `branch` when `checkoutExisting` is true.",
+        });
+      }
+      workspaceStrategy = {
+        type: "worktree",
+        baseRef: existingBranch,
+        branch: existingBranch,
+        startFromOrigin: false,
+        checkoutExisting: true,
+      };
+    } else if (input.useWorktree === true) {
+      workspaceStrategy = {
+        type: "worktree",
+        baseRef: input.baseBranch ?? rootShell?.branch ?? "HEAD",
+        ...(input.branch ? { branch: input.branch } : {}),
+        startFromOrigin: false,
+      };
+    } else {
+      workspaceStrategy = {
+        type: "root",
+        ...(rootShell?.branch ? { branch: rootShell.branch } : {}),
+      };
+    }
 
     const workerKey = yield* boardStore.allocateWorkerKey(swarm.id);
 
     const runtimeMode = input.runtimeMode ?? rootShell?.runtimeMode ?? "auto";
     const interactionMode = input.interactionMode ?? rootShell?.interactionMode ?? "default";
-    const workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy =
-      input.useWorktree === true
-        ? {
-            type: "worktree",
-            baseRef: input.baseBranch ?? rootShell?.branch ?? "HEAD",
-            ...(input.branch ? { branch: input.branch } : {}),
-            startFromOrigin: false,
-          }
-        : {
-            type: "root",
-            ...(rootShell?.branch ? { branch: rootShell.branch } : {}),
-          };
 
     const descTrimmed = task?.description.trim() ?? "";
     const assignmentLines = task
@@ -2546,8 +2644,24 @@ const make = Effect.gen(function* () {
           threadId: launched.threadId,
           branchName: branch,
           worktreePath,
+          expectedClaimEpoch: task.claimEpoch,
         })
-        .pipe(Effect.ignore);
+        .pipe(
+          Effect.tapError(() =>
+            Effect.gen(function* () {
+              const interruptCommandId = CommandId.make(
+                `swarm:spawn-claim-failed:${yield* random.uuidV4()}`,
+              );
+              yield* threads
+                .interruptThread({
+                  commandId: interruptCommandId,
+                  projectId: swarm.projectId,
+                  threadId: launched.threadId,
+                })
+                .pipe(Effect.ignore);
+            }),
+          ),
+        );
     }
 
     return {
@@ -2602,6 +2716,12 @@ const make = Effect.gen(function* () {
         }
         yield* quotaMonitor.checkSpawnAdmission(swarm, targetProviderId);
       }
+    }
+    const existingTask = yield* boardStore.getTask(swarm.id, input.taskId);
+    const isSameThreadRenewal =
+      existingTask.status === "in_progress" && existingTask.assigneeThreadId === resolvedThreadId;
+    if (!isSameThreadRenewal) {
+      yield* assertTaskDependenciesResolved(swarm.id, existingTask);
     }
     const task = yield* boardStore.claimTask({
       swarmId: swarm.id,
@@ -3101,16 +3221,26 @@ const make = Effect.gen(function* () {
       body: input.body,
     });
 
-    if (swarm.status === "running" && comment.authorThreadId === null) {
-      const canWakeAssignee =
-        task.assigneeThreadId !== null &&
-        (yield* canAutoWakeSwarmThread(swarm, task.assigneeThreadId));
-      const targetThreadId = canWakeAssignee ? task.assigneeThreadId! : swarm.rootThreadId;
-      yield* sendAutoWake(
-        swarm.projectId,
-        targetThreadId,
-        `New user comment on task ${task.key} (${task.title}):\n\n${comment.body}`,
-      );
+    if (comment.authorThreadId === null) {
+      if (swarm.status === "running") {
+        const taskIsTerminal = task.status === "done" || task.status === "cancelled";
+        const canWakeAssignee =
+          !taskIsTerminal &&
+          task.assigneeThreadId !== null &&
+          (yield* canAutoWakeSwarmThread(swarm, task.assigneeThreadId));
+        const targetThreadId = canWakeAssignee ? task.assigneeThreadId! : swarm.rootThreadId;
+        yield* sendAutoWake(
+          swarm.projectId,
+          targetThreadId,
+          `New user comment on task ${task.key} (${task.title}):\n\n${comment.body}`,
+        );
+      } else if (swarm.status === "completed" || swarm.status === "stopped") {
+        yield* sendAutoWake(
+          swarm.projectId,
+          swarm.rootThreadId,
+          `New user comment on task ${task.key} (${task.title}) while this swarm is currently "${swarm.status}":\n\n${comment.body}\n\nReview the user's comment. If follow-up work is needed, call \`swarm(action="control", controlAction="resume")\` to reopen the swarm before spawning chats or resuming coordination.`,
+        );
+      }
     }
 
     return comment;
@@ -3713,18 +3843,23 @@ const make = Effect.gen(function* () {
     if (!promptCtx) return;
     if (
       promptCtx.tasks.some(
-        (t) => t.id !== task.id && t.status !== "done" && t.worktreePath === wtPath,
+        (t) =>
+          t.id !== task.id &&
+          t.status !== "done" &&
+          t.status !== "cancelled" &&
+          t.worktreePath === wtPath,
       )
     ) {
       return;
     }
     if (
-      shells.some(
-        (s) =>
-          s.id !== settledThreadId &&
-          s.worktreePath === wtPath &&
-          (s.activeRunId !== null || s.status === "running"),
-      )
+      shells.some((s) => {
+        if (s.worktreePath !== wtPath) return false;
+        if (s.id === settledThreadId) {
+          return (s.pendingBackgroundTasks?.length ?? 0) > 0;
+        }
+        return isThreadActivelyWorking(s);
+      })
     ) {
       return;
     }
@@ -3745,6 +3880,30 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.catchCause(() => Effect.succeed(null)));
     if (!remoteStatus || remoteStatus.aheadCount !== 0 || remoteStatus.aheadOfDefaultCount !== 0) {
       return;
+    }
+
+    const shellsOnWorktree = shells.filter(
+      (s) => s.deletedAt === null && s.worktreePath === wtPath,
+    );
+    for (const shell of shellsOnWorktree) {
+      const detachCommandId = CommandId.make(`swarm:worktree-cleanup:${yield* random.uuidV4()}`);
+      const detached = yield* threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: detachCommandId,
+          threadId: shell.id,
+          branch: null,
+          worktreePath: null,
+          expectedWorktreePath: wtPath,
+          expectedIdle: true,
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catchCause(() => Effect.succeed(false)),
+        );
+      if (!detached) {
+        return;
+      }
     }
 
     const removed = yield* gitWorkflow
@@ -3828,7 +3987,27 @@ const make = Effect.gen(function* () {
         return;
       }
       const swarm = swarmOpt.value;
+      const notifyUnblockedDependents = Effect.fnUntraced(function* (
+        verb: "completed" | "was cancelled",
+      ) {
+        if (swarm.status !== "running" || input.actorThreadId === swarm.rootThreadId) {
+          return;
+        }
+        const newlyUnblocked = yield* boardStore
+          .listNewlyUnblockedDependents(swarm.id, task.key)
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BoardTask>));
+        if (newlyUnblocked.length > 0) {
+          const listText = newlyUnblocked.map((t) => `${t.key} ("${t.title}")`).join(", ");
+          yield* sendAutoWake(
+            swarm.projectId,
+            swarm.rootThreadId,
+            `[Swarm Board] Task ${task.key} ${verb} and unblocked: ${listText}.`,
+          );
+        }
+      });
+
       if (task.status === "cancelled") {
+        yield* notifyUnblockedDependents("was cancelled");
         yield* maybeAutoUnsubscribeFinishedWorker(swarm, task, input.previousAssigneeThreadId);
         return;
       }
@@ -3893,17 +4072,7 @@ const make = Effect.gen(function* () {
           }
         }
 
-        const newlyUnblocked = yield* boardStore
-          .listNewlyUnblockedDependents(swarm.id, task.key)
-          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BoardTask>));
-        if (newlyUnblocked.length > 0 && input.actorThreadId !== swarm.rootThreadId) {
-          const listText = newlyUnblocked.map((t) => `${t.key} ("${t.title}")`).join(", ");
-          yield* sendAutoWake(
-            swarm.projectId,
-            swarm.rootThreadId,
-            `[Swarm Board] Task ${task.key} completed and unblocked: ${listText}.`,
-          );
-        }
+        yield* notifyUnblockedDependents("completed");
       }
 
       yield* maybeAutoCleanupTaskWorktree(swarm, task).pipe(Effect.ignore);
@@ -4247,12 +4416,20 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const releasedLocks = yield* boardStore.releaseLocksForThread({
-      swarmId: swarm.id,
-      threadId,
-      nowIso,
-    });
-    yield* wakePromotedLockWaiters(swarm, releasedLocks);
+    const hasPendingBackgroundWork =
+      status === "completed" && (threadShell?.pendingBackgroundTasks?.length ?? 0) > 0;
+    const hasNewerActiveRun =
+      threadShell !== null &&
+      threadShell.activeRunId !== null &&
+      threadShell.activeRunId !== event.payload.id;
+    if (!hasPendingBackgroundWork && !hasNewerActiveRun) {
+      const releasedLocks = yield* boardStore.releaseLocksForThread({
+        swarmId: swarm.id,
+        threadId,
+        nowIso,
+      });
+      yield* wakePromotedLockWaiters(swarm, releasedLocks);
+    }
 
     if (swarm.status !== "running") return;
 
@@ -4463,6 +4640,31 @@ const make = Effect.gen(function* () {
       return updated;
     }),
     claimTask: Effect.fn("SwarmRuntimeService.claimTask")(function* (input) {
+      const swarm = yield* boardStore.requireSwarm(input.swarmId);
+      const existing = yield* boardStore.getTask(swarm.id, input.taskId);
+      const isSameThreadRenewal =
+        existing.status === "in_progress" && existing.assigneeThreadId === input.threadId;
+      if (!isSameThreadRenewal) {
+        if (swarm.status !== "running") {
+          return yield* new SwarmRequestError({
+            code: "conflict",
+            message: `Cannot claim tasks while swarm "${swarm.title}" is ${swarm.status}.`,
+          });
+        }
+        if (input.threadId !== swarm.rootThreadId) {
+          const shell = yield* threads
+            .getThreadShell(input.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (shell && !isWorkerProviderWakeAllowed(swarm, shell)) {
+            const providerId = shell.providerInstanceId ?? shell.modelSelection?.instanceId ?? "";
+            return yield* new SwarmRequestError({
+              code: "budget_exceeded",
+              message: `Provider "${providerId || "unknown"}" is disabled or paused for this swarm.`,
+            });
+          }
+        }
+        yield* assertTaskDependenciesResolved(swarm.id, existing);
+      }
       return yield* boardStore.claimTask(input);
     }),
     releaseTask: Effect.fn("SwarmRuntimeService.releaseTask")(function* (input) {

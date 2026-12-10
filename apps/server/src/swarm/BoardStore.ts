@@ -477,14 +477,23 @@ const decodeLockRow = (row: LockRow): BoardResourceLock => ({
   updatedAt: IsoDateTime.make(row.updated_at),
 });
 
+export const listUnresolvedDependencies = (
+  task: Pick<BoardTask, "blockedBy">,
+  allTasks: ReadonlyArray<Pick<BoardTask, "key" | "status">>,
+): ReadonlyArray<string> => {
+  const deps = task.blockedBy;
+  if (!deps || deps.length === 0) return [];
+  const statusByKey = new Map(allTasks.map((t) => [t.key.toUpperCase(), t.status]));
+  return deps.filter((dep) => {
+    const status = statusByKey.get(dep.toUpperCase());
+    return status !== undefined && status !== "done" && status !== "cancelled";
+  });
+};
+
 export const hasUnresolvedDependencies = (
   task: Pick<BoardTask, "blockedBy">,
-  doneKeys: ReadonlySet<string>,
-): boolean => {
-  const deps = task.blockedBy;
-  if (!deps || deps.length === 0) return false;
-  return deps.some((dep) => !doneKeys.has(dep.toUpperCase()));
-};
+  allTasks: ReadonlyArray<Pick<BoardTask, "key" | "status">>,
+): boolean => listUnresolvedDependencies(task, allTasks).length > 0;
 
 const decodeTaskCommentRow = (row: TaskCommentRow): BoardTaskComment => ({
   id: row.comment_id,
@@ -2298,9 +2307,6 @@ const make = Effect.gen(function* () {
                 SELECT * FROM board_tasks WHERE swarm_id = ${swarmId}
               `;
                 const allTasks = rows.map(decodeTaskRow);
-                const doneKeys = new Set(
-                  allTasks.filter((t) => t.status === "done").map((t) => t.key.toUpperCase()),
-                );
                 return allTasks.filter((task) => {
                   if (task.status !== "open" || task.assigneeThreadId !== null) return false;
                   const deps = task.blockedBy ?? [];
@@ -2309,7 +2315,7 @@ const make = Effect.gen(function* () {
                     (dep) => dep.toUpperCase() === normalizedCompleted,
                   );
                   if (!referencesCompleted) return false;
-                  return !hasUnresolvedDependencies(task, doneKeys);
+                  return !hasUnresolvedDependencies(task, allTasks);
                 });
               }),
             )

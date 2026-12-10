@@ -248,7 +248,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   expect(boardButtons[0]).toBe("Dashboard");
   expect(boardButtons[1]).toBe("Brief");
   expect(boardButtons[2]?.startsWith("Tasks")).toBe(true);
-  expect(boardButtons[3]).toBe("Agents1");
+  expect(boardButtons[3]).toBe("Agents1/1");
 
   // Channel descriptions are hidden in the left sidebar rail.
   const channelsSection = screen.container.querySelector('[data-swarm-rail-section="CHANNELS"]');

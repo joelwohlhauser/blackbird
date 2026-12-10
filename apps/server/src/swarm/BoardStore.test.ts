@@ -1216,5 +1216,18 @@ it.effect(
       yield* sql`UPDATE board_tasks SET status = 'backlog' WHERE task_id = ${tLow.id}`;
       const decoded = yield* store.getTask(swarm.id, tLow.key);
       assert.equal(decoded.status, "open");
+
+      const tDep = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Wait for cancelled or missing",
+        blockedBy: [tHigh.key, "TASK-999"],
+      });
+      assert.deepEqual(yield* store.listNewlyUnblockedDependents(swarm.id, tHigh.key), []);
+      yield* store.updateTask({ swarmId: swarm.id, taskId: tHigh.id, status: "cancelled" });
+      const unblockedByCancel = yield* store.listNewlyUnblockedDependents(swarm.id, tHigh.key);
+      assert.deepEqual(
+        unblockedByCancel.map((t) => t.key),
+        [tDep.key],
+      );
     }).pipe(Effect.provide(makeTestLayer())),
 );

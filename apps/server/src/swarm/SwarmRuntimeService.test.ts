@@ -282,11 +282,13 @@ function makeRuntimeHarness(options?: {
             const spawnedId =
               input.threadId ?? (idx === 1 ? childThreadId : ThreadId.make(`thread-child-${idx}`));
             const worktreePath =
-              input.workspaceStrategy.type === "worktree"
-                ? idx === 1
-                  ? "/repos/.worktrees/dirty-1"
-                  : `/repos/.worktrees/wt-${idx}`
-                : "/repos/example-app";
+              input.workspaceStrategy.type === "existing_worktree"
+                ? input.workspaceStrategy.worktreePath
+                : input.workspaceStrategy.type === "worktree"
+                  ? idx === 1
+                    ? "/repos/.worktrees/dirty-1"
+                    : `/repos/.worktrees/wt-${idx}`
+                  : "/repos/example-app";
             const shell = {
               id: spawnedId,
               projectId: input.projectId,
@@ -296,9 +298,11 @@ function makeRuntimeHarness(options?: {
               runtimeMode: input.runtimeMode,
               interactionMode: input.interactionMode,
               branch:
-                input.workspaceStrategy.type === "worktree"
-                  ? (input.workspaceStrategy.branch ?? `swarm/task-${idx}`)
-                  : "main",
+                input.workspaceStrategy.type === "existing_worktree"
+                  ? (input.workspaceStrategy.branch ?? "feat/existing")
+                  : input.workspaceStrategy.type === "worktree"
+                    ? (input.workspaceStrategy.branch ?? `swarm/task-${idx}`)
+                    : "main",
               worktreePath,
               status: "running",
               activeRunId: null,
@@ -415,6 +419,39 @@ function makeRuntimeHarness(options?: {
             for (const waiter of dispatchWaiters) {
               if (waiter.predicate(nextCommands)) {
                 yield* Deferred.succeed(waiter.ready, undefined);
+              }
+            }
+            if (cmd.type === "thread.metadata.update") {
+              const currentShells = yield* Ref.get(shellsRef);
+              const existing = currentShells.find((t) => t.id === cmd.threadId);
+              if (
+                existing &&
+                cmd.expectedWorktreePath !== undefined &&
+                existing.worktreePath !== cmd.expectedWorktreePath
+              ) {
+                return yield* Effect.fail(new Error("expectedWorktreePath mismatch") as never);
+              }
+              if (
+                existing &&
+                cmd.expectedIdle === true &&
+                (existing.activeRunId !== null || existing.status === "running")
+              ) {
+                return yield* Effect.fail(new Error("thread is not idle") as never);
+              }
+              if (existing) {
+                yield* Ref.update(shellsRef, (list) =>
+                  list.map((t) =>
+                    t.id === cmd.threadId
+                      ? ({
+                          ...t,
+                          ...(cmd.worktreePath !== undefined
+                            ? { worktreePath: cmd.worktreePath }
+                            : {}),
+                          ...(cmd.branch !== undefined ? { branch: cmd.branch } : {}),
+                        } as OrchestrationV2ThreadShell)
+                      : t,
+                  ),
+                );
               }
             }
             if (cmd.type === "thread.tag.set") {
@@ -4103,5 +4140,266 @@ it.effect(
           assert.equal(strandedChecks.length, 0);
         }),
       ).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "enforces pre-launch task claims & dependencies, supports existing worktrees, keeps locks during background tasks, detaches worktree before cleanup, and routes terminal task comments to root",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      yield* Effect.gen(function* () {
+        const runtime = yield* SwarmRuntimeService;
+        const store = yield* BoardStore;
+        const created = yield* runtime.createSwarm({
+          rootThreadId: h.rootThreadId,
+          projectId: h.projectId,
+          title: "Lifecycle reliability swarm",
+        });
+        const swarmId = created.swarm.id;
+
+        const t1 = yield* runtime.createTask({ swarmId, title: "Contract" });
+        const t2 = yield* runtime.createTask({
+          swarmId,
+          title: "Consumer",
+          blockedBy: [t1.key],
+        });
+
+        const blockedSpawn = yield* runtime
+          .spawnSwarmChat({ swarmId, title: "Early Consumer", taskId: t2.key })
+          .pipe(Effect.flip);
+        assert.equal(blockedSpawn.code, "conflict");
+        assert.equal((yield* Ref.get(h.launchedInputsRef)).length, 0);
+
+        const blockedClaim = yield* runtime
+          .claimTask({ swarmId, taskId: t2.key, threadId: h.rootThreadId })
+          .pipe(Effect.flip);
+        assert.equal(blockedClaim.code, "conflict");
+
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: t1.key,
+          status: "cancelled",
+          actorThreadId: ThreadId.make("thread-other"),
+        });
+        assert.isTrue(
+          (yield* Ref.get(h.sendsRef)).some(
+            (s) => s.threadId === h.rootThreadId && s.text.includes(`was cancelled and unblocked`),
+          ),
+        );
+
+        const w1 = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Consumer Worker",
+          taskId: t2.key,
+          useWorktree: true,
+          branch: "feat/consumer",
+        });
+        assert.equal(w1.worktreePath, "/repos/.worktrees/dirty-1");
+
+        const duplicateSpawn = yield* runtime
+          .spawnSwarmChat({ swarmId, title: "Duplicate Consumer", taskId: t2.key })
+          .pipe(Effect.flip);
+        assert.equal(duplicateSpawn.code, "claim_lost");
+        assert.equal((yield* Ref.get(h.launchedInputsRef)).length, 1);
+
+        const foreignAttach = yield* runtime
+          .spawnSwarmChat({
+            swarmId,
+            title: "Foreign",
+            prompt: "Inspect",
+            worktreePath: "/tmp/not-this-swarm",
+          })
+          .pipe(Effect.flip);
+        assert.equal(foreignAttach.code, "invalid_input");
+
+        const missingBranchCheckout = yield* runtime
+          .spawnSwarmChat({
+            swarmId,
+            title: "No branch",
+            prompt: "Inspect",
+            checkoutExisting: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(missingBranchCheckout.code, "invalid_input");
+
+        const wReviewFix = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Review Fix",
+          prompt: "Fix review comments",
+          worktreePath: "/repos/.worktrees/dirty-1",
+        });
+        assert.equal(wReviewFix.worktreePath, "/repos/.worktrees/dirty-1");
+        assert.equal(wReviewFix.branch, "feat/consumer");
+
+        const wExistingBranch = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Existing Branch",
+          prompt: "Verify branch",
+          checkoutExisting: true,
+          branch: "feat/consumer",
+        });
+        assert.equal(wExistingBranch.branch, "feat/consumer");
+
+        yield* runtime.acquireLock({
+          swarmId,
+          resource: "gpu-0",
+          threadId: w1.threadId,
+          label: "Consumer Worker",
+        });
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === w1.threadId
+              ? ({
+                  ...s,
+                  status: "idle",
+                  activeRunId: null,
+                  pendingBackgroundTasks: [{ id: "bg-1" }],
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-bg-keep" as never,
+              threadId: w1.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:04:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-bg-1"),
+                threadId: w1.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            const locksWhileBg = yield* store.listLocks(swarmId);
+            assert.equal(locksWhileBg.length, 1);
+
+            yield* Ref.update(h.shellsRef, (list) =>
+              list.map((s) =>
+                s.id === w1.threadId
+                  ? ({
+                      ...s,
+                      status: "idle",
+                      activeRunId: null,
+                      pendingBackgroundTasks: [],
+                    } as unknown as OrchestrationV2ThreadShell)
+                  : s,
+              ),
+            );
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-bg-done" as never,
+              threadId: w1.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:05:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-bg-2"),
+                threadId: w1.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.equal((yield* store.listLocks(swarmId)).length, 0);
+          }),
+        );
+
+        const tClean = yield* runtime.createTask({ swarmId, title: "Clean merged task" });
+        const wClean = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Clean Worker",
+          taskId: tClean.key,
+          useWorktree: true,
+        });
+        const cleanWt = wClean.worktreePath!;
+        yield* Ref.set(h.remoteStatusByPathRef, {
+          [cleanWt]: {
+            hasUpstream: true,
+            aheadCount: 0,
+            behindCount: 0,
+            aheadOfDefaultCount: 0,
+            pr: null,
+          },
+        });
+        yield* runtime.updateTask({
+          swarmId,
+          taskId: tClean.key,
+          status: "done",
+          actorThreadId: wClean.threadId,
+        });
+        assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), []);
+        assert.equal(
+          (yield* Ref.get(h.shellsRef)).find((s) => s.id === wClean.threadId)?.worktreePath,
+          cleanWt,
+        );
+
+        yield* Ref.update(h.shellsRef, (list) =>
+          list.map((s) =>
+            s.id === wClean.threadId
+              ? ({
+                  ...s,
+                  status: "idle",
+                  activeRunId: null,
+                } as unknown as OrchestrationV2ThreadShell)
+              : s,
+          ),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "evt-clean-wt" as never,
+              threadId: wClean.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:06:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-clean-1"),
+                threadId: wClean.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* h.waitForDispatch((cmds) =>
+              cmds.some(
+                (c) =>
+                  c.type === "thread.metadata.update" &&
+                  c.threadId === wClean.threadId &&
+                  c.worktreePath === null &&
+                  c.expectedIdle === true,
+              ),
+            );
+            yield* Effect.yieldNow;
+          }),
+        );
+        assert.deepEqual(yield* Ref.get(h.removedWorktreesRef), [cleanWt]);
+        assert.isNull(
+          (yield* Ref.get(h.shellsRef)).find((s) => s.id === wClean.threadId)?.worktreePath,
+        );
+
+        yield* Ref.set(h.sendsRef, []);
+        yield* runtime.addTaskComment({
+          swarmId,
+          taskId: tClean.key,
+          body: "Can we follow up on this?",
+        });
+        const sendsOnDoneComment = yield* Ref.get(h.sendsRef);
+        assert.equal(sendsOnDoneComment.length, 1);
+        assert.equal(sendsOnDoneComment[0]?.threadId, h.rootThreadId);
+
+        yield* runtime.control({ swarmId, action: "finish", summary: "Done" });
+        yield* Ref.set(h.sendsRef, []);
+        yield* runtime.addTaskComment({
+          swarmId,
+          taskId: tClean.key,
+          body: "Reopen for one more check",
+        });
+        const sendsOnCompleted = yield* Ref.get(h.sendsRef);
+        assert.equal(sendsOnCompleted.length, 1);
+        assert.equal(sendsOnCompleted[0]?.threadId, h.rootThreadId);
+        assert.include(sendsOnCompleted[0]?.text ?? "", 'controlAction="resume"');
+      }).pipe(Effect.provide(h.layer));
     }),
 );

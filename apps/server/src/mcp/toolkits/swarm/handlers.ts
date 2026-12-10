@@ -276,6 +276,10 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
                 ...(input.taskId ? { taskId: input.taskId } : {}),
                 ...(input.useWorktree !== undefined ? { useWorktree: input.useWorktree } : {}),
+                ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+                ...(input.checkoutExisting !== undefined
+                  ? { checkoutExisting: input.checkoutExisting }
+                  : {}),
                 ...(input.branch ? { branch: input.branch } : {}),
                 ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
               })
@@ -501,13 +505,16 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             }
             case "claim_task": {
               const taskId = yield* required(input.taskId, "taskId");
-              const threadId = identity.threadId
-                ? identity.threadId
-                : input.assigneeThreadId
+              const threadId =
+                input.assigneeThreadId && (!identity.isSubagent || !identity.threadId)
                   ? yield* runtime
                       .resolveSwarmChatThreadId(swarmId, input.assigneeThreadId)
                       .pipe(Effect.mapError(mapSwarmError))
-                  : yield* invalid("`claim_task` requires a calling thread or `assigneeThreadId`.");
+                  : identity.threadId
+                    ? identity.threadId
+                    : yield* invalid(
+                        "`claim_task` requires a calling thread or `assigneeThreadId`.",
+                      );
               const task = yield* runtime
                 .claimTask({
                   swarmId,

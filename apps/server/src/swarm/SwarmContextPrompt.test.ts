@@ -105,7 +105,7 @@ function makeSwarmData(overrides?: {
   };
 }
 
-it("builds focused worker context with brief, assigned task, thread_read, worktree rule, and autonomy", () => {
+it("builds focused worker context with brief, thread_read, worktree rule, and autonomy without volatile lines", () => {
   const data = makeSwarmData();
   const prompt = buildSwarmAgentContext(data, {
     threadId: ThreadId.make("thread-worker-assigned"),
@@ -113,7 +113,8 @@ it("builds focused worker context with brief, assigned task, thread_read, worktr
   });
 
   assert.include(prompt, "Brief: Ship OAuth cookie hardening safely.");
-  assert.include(prompt, "Assigned task: SWM-1: Tighten cookie SameSite (already claimed for you)");
+  assert.notInclude(prompt, "Assigned task:");
+  assert.notInclude(prompt, "Active Locks:");
   assert.notInclude(prompt, "SWM-2");
   assert.notInclude(prompt, "Unrelated task title");
   assert.include(prompt, "thread_read");
@@ -126,7 +127,7 @@ it("builds focused worker context with brief, assigned task, thread_read, worktr
   assert.include(prompt, "subscribe");
 });
 
-it("gives unassigned workers flexible goal-directed guidance", () => {
+it("omits empty brief while keeping worker context static across task assignments", () => {
   const data = makeSwarmData({ brief: "" });
   const prompt = buildSwarmAgentContext(data, {
     threadId: ThreadId.make("thread-worker-open"),
@@ -134,10 +135,7 @@ it("gives unassigned workers flexible goal-directed guidance", () => {
   });
 
   assert.notInclude(prompt, "Brief:");
-  assert.include(
-    prompt,
-    "Assigned task: None (check the board/channels, pick up unblocked work, or create a new task to make progress toward the goal)",
-  );
+  assert.notInclude(prompt, "Assigned task:");
 });
 
 it("keeps orchestrator board-driven while documenting brief updates, blockedBy, assign_task, reset_session, and worktree discipline", () => {
@@ -156,7 +154,7 @@ it("keeps orchestrator board-driven while documenting brief updates, blockedBy, 
   assert.include(prompt, "reset_session");
   assert.include(prompt, "do not read full worker chat transcripts");
   assert.include(prompt, "start investigation/read-only chats on main");
-  assert.include(prompt, "Board Tasks: 1 ready, 0 blocked, 1 in_progress, 0 done");
+  assert.notInclude(prompt, "Board Tasks:");
 });
 
 it("emits Zombie Solo Mode warning when root swarm is ended or paused", () => {
@@ -172,16 +170,11 @@ it("emits Zombie Solo Mode warning when root swarm is ended or paused", () => {
   }
 });
 
-it("shows soft direct-edit warning at 3+ edits, dependency-waiting counts, active locks, and sub-coordinator role", () => {
+it("keeps root and worker prompt prefix identical when tasks, locks, and direct-edit counts change", () => {
   const now = IsoDateTime.make("2026-11-29T18:00:00.000Z");
-  const underThreshold = buildSwarmAgentContext(makeSwarmData({ orchestratorDirectEditCount: 2 }), {
-    threadId: ThreadId.make("thread-root-ctx"),
-    isRoot: true,
-  });
-  assert.notInclude(underThreshold, "direct file edits while coordinating");
-
+  const baseline = makeSwarmData({ orchestratorDirectEditCount: 0 });
   const dataWithExtras = makeSwarmData({
-    orchestratorDirectEditCount: 3,
+    orchestratorDirectEditCount: 5,
     extraTasks: [
       {
         id: "task-3",
@@ -224,13 +217,28 @@ it("shows soft direct-edit warning at 3+ edits, dependency-waiting counts, activ
     ],
   });
 
-  const rootPrompt = buildSwarmAgentContext(dataWithExtras, {
+  const rootBase = buildSwarmAgentContext(baseline, {
+    threadId: baseline.swarm.rootThreadId,
+    isRoot: true,
+  });
+  const rootAfter = buildSwarmAgentContext(dataWithExtras, {
     threadId: dataWithExtras.swarm.rootThreadId,
     isRoot: true,
   });
-  assert.include(rootPrompt, "You have made 3 direct file edits while coordinating");
-  assert.include(rootPrompt, "1 ready (1 waiting on deps), 0 blocked, 1 in_progress, 0 done");
-  assert.include(rootPrompt, "Active Locks: docker-db (held by DB Worker, +1 waiting)");
+  assert.equal(rootAfter, rootBase);
+  assert.notInclude(rootAfter, "direct file edits while coordinating");
+  assert.notInclude(rootAfter, "Board Tasks:");
+  assert.notInclude(rootAfter, "Active Locks:");
+
+  const workerBase = buildSwarmAgentContext(baseline, {
+    threadId: ThreadId.make("thread-worker-assigned"),
+    isRoot: false,
+  });
+  const workerAfter = buildSwarmAgentContext(dataWithExtras, {
+    threadId: ThreadId.make("thread-worker-assigned"),
+    isRoot: false,
+  });
+  assert.equal(workerAfter, workerBase);
 
   const coordPrompt = buildSwarmAgentContext(dataWithExtras, {
     threadId: ThreadId.make("thread-coord-1"),

@@ -18,7 +18,7 @@ const AGENT_FILTER_TABS: ReadonlyArray<SwarmAgentStatusFilter> = [
   "all",
 ];
 
-function agentStatusBucket(status: SwarmChatSummary["status"]): ConcreteAgentBucket {
+export function agentStatusBucket(status: SwarmChatSummary["status"]): ConcreteAgentBucket {
   switch (status) {
     case "preparing":
     case "queued":
@@ -164,6 +164,9 @@ export function SwarmChatsPanel({
     if (list) list.push(task);
     else tasksByThreadId.set(task.assigneeThreadId, [task]);
   }
+  for (const list of tasksByThreadId.values()) {
+    list.sort((a, b) => Number(a.status === "done") - Number(b.status === "done"));
+  }
 
   return (
     <div className="min-w-0 space-y-3">
@@ -244,8 +247,19 @@ export function SwarmChatsPanel({
                   {assignedTasks.length > 0 ? (
                     <span className="ml-auto flex shrink-0 items-center gap-1">
                       {assignedTasks.slice(0, 2).map((t) => (
-                        <Badge key={t.id} variant="secondary" size="sm" className="shrink-0">
-                          <span className="font-mono">{t.key}</span>
+                        <Badge
+                          key={t.id}
+                          variant={t.status === "done" ? "outline" : "secondary"}
+                          size="sm"
+                          className="shrink-0"
+                        >
+                          <span
+                            className={
+                              t.status === "done" ? "font-mono text-muted-foreground" : "font-mono"
+                            }
+                          >
+                            {t.key}
+                          </span>
                         </Badge>
                       ))}
                       {assignedTasks.length > 2 ? (

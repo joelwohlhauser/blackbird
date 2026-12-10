@@ -52,7 +52,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SwarmAdvisorPanel } from "./SwarmAdvisorPanel";
 import { SwarmBriefPanel } from "./SwarmBriefPanel";
 import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
-import { SwarmChatsPanel } from "./SwarmChatsPanel";
+import { SwarmChatsPanel, agentStatusBucket } from "./SwarmChatsPanel";
 import { SwarmComputePanel } from "./SwarmComputePanel";
 import { SwarmDashboardPanel } from "./SwarmDashboardPanel";
 import { SwarmQuotaPanel } from "./SwarmQuotaPanel";
@@ -288,6 +288,10 @@ export function SwarmTabViewContent({
     if (quota.enabled) activeQuotaCount += 1;
   }
   const participantChats = chats.filter((chat) => !chat.isOrchestrator);
+  const activeParticipantCount = participantChats.filter((chat) => {
+    const bucket = agentStatusBucket(chat.status);
+    return bucket === "running" || bucket === "waiting";
+  }).length;
   const advisorRuns = snapshot.advisorRuns ?? [];
   const advisorChannel = channels.find((c) => c.name === "advisor") ?? null;
   const activeChannel =
@@ -425,7 +429,9 @@ export function SwarmTabViewContent({
               {gt`Agents`}
             </span>
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
-              {participantChats.length}
+              {participantChats.length > 0
+                ? `${activeParticipantCount}/${participantChats.length}`
+                : 0}
             </span>
           </button>
           <button
