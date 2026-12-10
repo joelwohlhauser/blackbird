@@ -3088,12 +3088,43 @@ it.effect(
               status: "cancelled",
               actorThreadId: h.rootThreadId,
             });
-            yield* runtime.spawnSwarmChat({
+            const spawnedWorktreeWorker = yield* runtime.spawnSwarmChat({
               swarmId,
               title: "Worktree Worker",
               prompt: "Verify git layout detection",
               useWorktree: true,
             });
+            // Prepend 30 older completed chats so a naive chats.slice(0, 25) would hide Orchestrator and active workers.
+            yield* Ref.update(h.shellsRef, (list) => [
+              ...Array.from({ length: 30 }, (_, idx) => {
+                const n = idx + 1;
+                const ts = DateTime.makeUnsafe(
+                  `2026-01-01T00:${String(n).padStart(2, "0")}:00.000Z`,
+                );
+                return {
+                  id: ThreadId.make(`thread-old-settled-${n}`),
+                  projectId: h.projectId,
+                  title: `Ancient Worker ${n}`,
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  modelSelection: {
+                    instanceId: ProviderInstanceId.make("codex"),
+                    model: "gpt-5",
+                    options: [],
+                  },
+                  runtimeMode: "auto",
+                  interactionMode: "default",
+                  branch: "main",
+                  worktreePath: tempWorkspace,
+                  status: "completed",
+                  activeRunId: null,
+                  deletedAt: null,
+                  tags: [swarmTagForId(swarmId), swarmDepthTag(1)],
+                  createdAt: ts,
+                  updatedAt: ts,
+                } as unknown as OrchestrationV2ThreadShell;
+              }),
+              ...list,
+            ]);
             yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
             const launched2 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
               l.tags.includes(SWARM_ADVISOR_TAG),
@@ -3110,6 +3141,17 @@ it.effect(
               adv2.initialMessageText,
               "[cancelled, medium, timeout=30m, lifespan=0m]",
             );
+            assert.include(
+              adv2.initialMessageText,
+              "Swarm chats (32 total, 1 active workers; showing 25):",
+            );
+            assert.include(adv2.initialMessageText, `Orchestrator "Orchestrator root"`);
+            assert.include(
+              adv2.initialMessageText,
+              `"Worktree Worker" [running] model=gpt-5 threadId=${spawnedWorktreeWorker.threadId}`,
+            );
+            assert.include(adv2.initialMessageText, `"Ancient Worker 30"`);
+            assert.notInclude(adv2.initialMessageText, `"Ancient Worker 1"`);
             assert.include(adv2.initialMessageText, "Two workers are duplicating");
             assert.include(
               adv2.initialMessageText,

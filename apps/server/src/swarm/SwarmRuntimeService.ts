@@ -2021,11 +2021,31 @@ const make = Effect.gen(function* () {
       })
       .join("\n");
 
-    const chatLines = chats
-      .slice(0, 25)
+    const isActiveAdvisorChat = (c: SwarmChatSummary): boolean =>
+      c.status === "running" ||
+      c.status === "waiting" ||
+      c.status === "starting" ||
+      c.status === "preparing" ||
+      c.status === "queued";
+    const orchestratorChats = chats.filter((c) => c.isOrchestrator);
+    const activeWorkerChats = chats
+      .filter((c) => !c.isOrchestrator && isActiveAdvisorChat(c))
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const recentSettledChats = chats
+      .filter((c) => !c.isOrchestrator && !isActiveAdvisorChat(c))
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const featuredChats = [
+      ...orchestratorChats,
+      ...activeWorkerChats,
+      ...recentSettledChats.slice(
+        0,
+        Math.max(0, 25 - orchestratorChats.length - activeWorkerChats.length),
+      ),
+    ];
+    const chatLines = featuredChats
       .map((c) => {
         const idTag = c.isOrchestrator ? "Orchestrator" : (c.workerKey ?? c.role);
-        return `- ${idTag} "${c.title}" [${c.status}] model=${c.modelLabel}${c.branch ? ` branch=${c.branch}` : ""}`;
+        return `- ${idTag} "${c.title}" [${c.status}] model=${c.modelLabel} threadId=${c.threadId}${c.branch ? ` branch=${c.branch}` : ""}`;
       })
       .join("\n");
 
@@ -2113,7 +2133,7 @@ const make = Effect.gen(function* () {
       ...(workspaceLayoutLine ? [workspaceLayoutLine] : []),
       `Brief:\n${swarm.brief.trim() || "(none)"}`,
       `Task summary: ${openTasks.length} open, ${inProgressTasks.length} in_progress, ${blockedTasks.length} blocked, ${doneTasks.length} done, ${cancelledTasks.length} cancelled.\n${taskDetailLines || "(no tasks)"}`,
-      `Swarm chats (${chats.length} total):\n${chatLines || "(none)"}`,
+      `Swarm chats (${chats.length} total, ${activeWorkerChats.length} active workers; showing ${featuredChats.length}):\n${chatLines || "(none)"}`,
       `Quotas: ${quotaSummary || "none enabled"}\nCompute: CPU ${compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}%.`,
       `Recent #general posts:\n${generalLines || "(none)"}`,
       `Recent #advisor history (your prior advice + Orchestrator replies):\n${advisorHistoryBlocks || "(none yet)"}`,
