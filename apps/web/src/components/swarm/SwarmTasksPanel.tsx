@@ -1,13 +1,14 @@
-import type {
-  BoardResourceLock,
-  BoardTask,
-  BoardTaskComment,
-  BoardTaskPriority,
-  BoardTaskStatus,
-  EnvironmentId,
-  ScopedThreadRef,
-  SwarmChatSummary,
-  ThreadId,
+import {
+  compareBoardTaskPriority,
+  type BoardResourceLock,
+  type BoardTask,
+  type BoardTaskComment,
+  type BoardTaskPriority,
+  type BoardTaskStatus,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  type SwarmChatSummary,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ArrowLeftIcon, GitBranchIcon, LockIcon, PlusIcon, SendIcon, XIcon } from "lucide-react";
@@ -23,7 +24,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 
 const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
-  "backlog",
   "open",
   "in_progress",
   "blocked",
@@ -50,8 +50,6 @@ function statusVariant(status: BoardTaskStatus) {
 
 function statusLabel(status: BoardTaskStatus, gt: ReturnType<typeof useGT>): string {
   switch (status) {
-    case "backlog":
-      return gt`Backlog`;
     case "open":
       return gt({ context: "task status" })`Open`;
     case "in_progress":
@@ -186,7 +184,9 @@ export function SwarmTasksPanel({
   const listRef = useRef<HTMLDivElement | null>(null);
   const compactDetailsRef = useRef<HTMLDivElement | null>(null);
 
-  const filter = controlledFilter ?? uncontrolledFilter;
+  const rawFilter = controlledFilter ?? uncontrolledFilter;
+  const filter: BoardTaskStatus | "all" =
+    rawFilter === "all" || TASK_STATUSES.includes(rawFilter) ? rawFilter : "open";
   const selectedTaskId =
     controlledSelectedTaskId !== undefined ? controlledSelectedTaskId : uncontrolledSelectedTaskId;
 
@@ -215,6 +215,9 @@ export function SwarmTasksPanel({
     if (filter === "all" || task.status === filter) {
       visibleTasks.push(task);
     }
+  }
+  if (filter === "open") {
+    visibleTasks.sort((left, right) => compareBoardTaskPriority(left.priority, right.priority));
   }
 
   const selectedIndex = selectedTaskId

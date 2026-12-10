@@ -1338,7 +1338,9 @@ const make = Effect.gen(function* () {
     const staleThresholdIso = IsoDateTime.make(
       DateTime.formatIso(DateTime.makeUnsafe(nowMs - swarm.heartbeatIntervalSec * 1000)),
     );
-    const staleReadyOpenTasks = readyOpenTasks.filter((t) => t.updatedAt <= staleThresholdIso);
+    const staleReadyOpenTasks = readyOpenTasks.filter(
+      (t) => (t.priority === "urgent" || t.priority === "high") && t.updatedAt <= staleThresholdIso,
+    );
 
     const newHumanMessages = recentMessages.filter(
       (m) => m.authorThreadId === null && m.authorLabel !== "System",

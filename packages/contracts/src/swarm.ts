@@ -328,7 +328,6 @@ export const SwarmAdvisorRun = Schema.Struct({
 export type SwarmAdvisorRun = typeof SwarmAdvisorRun.Type;
 
 export const BoardTaskStatus = Schema.Literals([
-  "backlog",
   "open",
   "in_progress",
   "blocked",
@@ -339,6 +338,20 @@ export type BoardTaskStatus = typeof BoardTaskStatus.Type;
 
 export const BoardTaskPriority = Schema.Literals(["low", "medium", "high", "urgent"]);
 export type BoardTaskPriority = typeof BoardTaskPriority.Type;
+
+const BOARD_TASK_PRIORITY_RANK: Record<BoardTaskPriority, number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+export function compareBoardTaskPriority(
+  left: BoardTaskPriority,
+  right: BoardTaskPriority,
+): number {
+  return BOARD_TASK_PRIORITY_RANK[left] - BOARD_TASK_PRIORITY_RANK[right];
+}
 
 export const SwarmTaskSoftTimeoutMinutes = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: 1440 }),

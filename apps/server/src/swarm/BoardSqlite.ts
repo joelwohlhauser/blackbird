@@ -248,6 +248,7 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
         SELECT rr.root_id FROM resolved_roots rr WHERE rr.message_id = board_messages.message_id
       )
   `);
+  yield* sql.unsafe(`UPDATE board_tasks SET status = 'open' WHERE status = 'backlog'`);
 });
 
 const buildBoardSqlClient = Effect.fn("BoardSqlite.buildBoardSqlClient")(function* (

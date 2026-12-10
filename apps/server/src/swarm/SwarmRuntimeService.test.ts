@@ -1804,6 +1804,29 @@ it.effect(
         const sends = yield* Ref.get(cgroupHarness.sendsRef);
         assert.equal(sends.length, 1);
         assert.include(sends[0]?.text ?? "", "resets in");
+
+        yield* runtime.spawnSwarmChat({
+          swarmId: snap.swarm.id,
+          title: "Busy worker",
+          prompt: "Working",
+        });
+        yield* runtime.createTask({
+          swarmId: snap.swarm.id,
+          title: "Low-priority idea",
+          priority: "low",
+        });
+        yield* TestClock.adjust(Duration.seconds(185));
+        yield* runtime.heartbeatTickNow();
+        assert.equal((yield* Ref.get(cgroupHarness.sendsRef)).length, 1);
+
+        yield* runtime.createTask({
+          swarmId: snap.swarm.id,
+          title: "High-priority lead",
+          priority: "high",
+        });
+        yield* TestClock.adjust(Duration.seconds(185));
+        yield* runtime.heartbeatTickNow();
+        assert.equal((yield* Ref.get(cgroupHarness.sendsRef)).length, 2);
       }).pipe(Effect.provide(cgroupHarness.layer));
     }),
 );

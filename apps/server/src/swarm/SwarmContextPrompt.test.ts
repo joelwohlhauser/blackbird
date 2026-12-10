@@ -291,6 +291,8 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "claude: unrestricted");
   assert.notInclude(rootPrompt, "gemini-2.5-pro");
   assert.include(rootPrompt, "Operator policy note: Use Opus before Sunday reset.");
+  assert.include(rootPrompt, "living prioritized backlog");
+  assert.include(rootPrompt, "do not mark routine tasks `urgent`");
   assert.include(rootPrompt, "W-1");
   assert.include(rootPrompt, "softTimeoutMinutes");
   assert.include(rootPrompt, "resets in Xh");
@@ -321,6 +323,7 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(workerPrompt, "Validate cheaply first & fail fast on external resources");
   assert.include(workerPrompt, "log the instance/job ID in a task comment immediately");
   assert.include(workerPrompt, "Work through a meaningful milestone or your full timebox");
+  assert.include(workerPrompt, "log them as `open` backlog tasks");
   assert.include(workerPrompt, "target <=800 chars");
   assert.include(workerPrompt, "automatically removes your board subscriptions");
   assert.include(workerPrompt, "stop early and record why");

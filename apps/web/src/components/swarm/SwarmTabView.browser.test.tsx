@@ -267,7 +267,6 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     (el) => el.textContent?.trim(),
   );
   expect(taskTabButtons).toEqual([
-    "Backlog0",
     "Open0",
     "In progress1",
     "Blocked0",

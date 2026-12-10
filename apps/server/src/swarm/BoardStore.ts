@@ -432,7 +432,7 @@ const decodeTaskRow = (row: TaskRow): BoardTask => {
     key: row.task_key,
     title: row.title,
     description: row.description,
-    status: row.status as BoardTaskStatus,
+    status: (row.status === "backlog" ? "open" : row.status) as BoardTaskStatus,
     priority: row.priority as BoardTaskPriority,
     labels: parseJsonRecord<ReadonlyArray<string>>(row.labels_json, []),
     ...(blockedBy.length > 0 ? { blockedBy } : {}),
@@ -2199,14 +2199,34 @@ const make = Effect.gen(function* () {
                 ? sql<TaskRow>`
                   SELECT * FROM board_tasks
                   WHERE swarm_id = ${input.swarmId} AND status = ${input.status} AND updated_at > ${input.updatedAfterIso}
-                  ORDER BY updated_at DESC, rowid DESC
+                  ORDER BY
+                    CASE WHEN status = 'open' THEN
+                      CASE priority
+                        WHEN 'urgent' THEN 0
+                        WHEN 'high' THEN 1
+                        WHEN 'medium' THEN 2
+                        ELSE 3
+                      END
+                    ELSE 0 END ASC,
+                    updated_at DESC,
+                    rowid DESC
                   LIMIT ${fetchLimit}
                 `
                 : input.status
                   ? sql<TaskRow>`
                     SELECT * FROM board_tasks
                     WHERE swarm_id = ${input.swarmId} AND status = ${input.status}
-                    ORDER BY updated_at DESC, rowid DESC
+                    ORDER BY
+                      CASE WHEN status = 'open' THEN
+                        CASE priority
+                          WHEN 'urgent' THEN 0
+                          WHEN 'high' THEN 1
+                          WHEN 'medium' THEN 2
+                          ELSE 3
+                        END
+                      ELSE 0 END ASC,
+                      updated_at DESC,
+                      rowid DESC
                     LIMIT ${fetchLimit}
                   `
                   : input.updatedAfterIso
@@ -2218,9 +2238,16 @@ const make = Effect.gen(function* () {
                           WHEN 'in_progress' THEN 0
                           WHEN 'blocked' THEN 1
                           WHEN 'open' THEN 2
-                          WHEN 'backlog' THEN 3
-                          ELSE 4
+                          ELSE 3
                         END ASC,
+                        CASE WHEN status = 'open' THEN
+                          CASE priority
+                            WHEN 'urgent' THEN 0
+                            WHEN 'high' THEN 1
+                            WHEN 'medium' THEN 2
+                            ELSE 3
+                          END
+                        ELSE 0 END ASC,
                         updated_at DESC,
                         rowid DESC
                       LIMIT ${fetchLimit}
@@ -2233,9 +2260,16 @@ const make = Effect.gen(function* () {
                           WHEN 'in_progress' THEN 0
                           WHEN 'blocked' THEN 1
                           WHEN 'open' THEN 2
-                          WHEN 'backlog' THEN 3
-                          ELSE 4
+                          ELSE 3
                         END ASC,
+                        CASE WHEN status = 'open' THEN
+                          CASE priority
+                            WHEN 'urgent' THEN 0
+                            WHEN 'high' THEN 1
+                            WHEN 'medium' THEN 2
+                            ELSE 3
+                          END
+                        ELSE 0 END ASC,
                         updated_at DESC,
                         rowid DESC
                       LIMIT ${fetchLimit}
@@ -2340,7 +2374,6 @@ const make = Effect.gen(function* () {
             const shouldClearLease =
               nextStatus === "done" ||
               nextStatus === "cancelled" ||
-              nextStatus === "backlog" ||
               nextStatus === "open" ||
               nextStatus === "blocked" ||
               nextAssignee === null;

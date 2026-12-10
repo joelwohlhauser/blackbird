@@ -1162,3 +1162,59 @@ it.effect(
       assert.isFalse(data.messages.some((m) => m.parentMessageId === rootMsg.id));
     }).pipe(Effect.provide(makeTestLayer())),
 );
+
+it.effect(
+  "sorts open tasks by priority (urgent -> high -> medium -> low) and normalizes legacy backlog rows",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const sql = yield* BoardSqlite.BoardSqlClient;
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("thread-root-prio"),
+        projectId: ProjectId.make("proj-prio"),
+        title: "Priority ordering swarm",
+        limits: defaultLimits,
+        heartbeatIntervalSec: 180,
+      });
+
+      const tLow = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Speculative idea",
+        priority: "low",
+      });
+      const tMed = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Normal milestone",
+        priority: "medium",
+      });
+      const tUrgent = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Active blocker",
+        priority: "urgent",
+      });
+      const tHigh = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Top recon lead",
+        priority: "high",
+      });
+
+      const openFiltered = yield* store.listTasksFiltered({
+        swarmId: swarm.id,
+        status: "open",
+      });
+      assert.deepEqual(
+        openFiltered.tasks.map((t) => t.key),
+        [tUrgent.key, tHigh.key, tMed.key, tLow.key],
+      );
+
+      const unfiltered = yield* store.listTasksFiltered({ swarmId: swarm.id });
+      assert.deepEqual(
+        unfiltered.tasks.map((t) => t.key),
+        [tUrgent.key, tHigh.key, tMed.key, tLow.key],
+      );
+
+      yield* sql`UPDATE board_tasks SET status = 'backlog' WHERE task_id = ${tLow.id}`;
+      const decoded = yield* store.getTask(swarm.id, tLow.key);
+      assert.equal(decoded.status, "open");
+    }).pipe(Effect.provide(makeTestLayer())),
+);
