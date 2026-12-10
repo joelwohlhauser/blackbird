@@ -2898,7 +2898,11 @@ it.effect(
               adv1.initialMessageText,
               "Workspace layout: git=no, swarm worktrees=0, top-level: notes/ (2), tasks/ (1), README.md",
             );
-            assert.include(adv1.initialMessageText, "Workspace & workflow organization:");
+            assert.include(
+              adv1.initialMessageText,
+              "Workspace, handoffs & orchestration friction:",
+            );
+            assert.include(adv1.initialMessageText, "0 cancelled.");
 
             // Any pending mutating/command approval request on an Advisor thread is auto-declined,
             // only passing feedback when the provider capability supports it, while file-read is accepted.
@@ -3070,9 +3074,20 @@ it.effect(
             assert.equal(snapAfter1.advisorRuns?.[0]?.outcome, "posted");
             assert.equal(snapAfter1.advisorRuns?.[0]?.postedMessageId, adviceMsg.id);
 
-            // 2. Initialize git + spawn a worktree worker, then trigger Advisor run #2 ->
-            // brand-new fresh thread carries updated workspace layout + prior #advisor history.
+            // 2. Initialize git + spawn a worktree worker + create a timed cancelled task,
+            // then trigger Advisor run #2 -> carries updated layout, multi-wave task churn, and #advisor history.
             yield* fs.makeDirectory(path.join(tempWorkspace, ".git"), { recursive: true });
+            const timedTask = yield* runtime.createTask({
+              swarmId,
+              title: "Short timeboxed build",
+              softTimeoutMinutes: 30,
+            });
+            yield* runtime.updateTask({
+              swarmId,
+              taskId: timedTask.key,
+              status: "cancelled",
+              actorThreadId: h.rootThreadId,
+            });
             yield* runtime.spawnSwarmChat({
               swarmId,
               title: "Worktree Worker",
@@ -3089,6 +3104,11 @@ it.effect(
             assert.include(
               adv2.initialMessageText,
               "Workspace layout: git=yes, swarm worktrees=1, top-level: notes/ (2), tasks/ (1), README.md",
+            );
+            assert.include(adv2.initialMessageText, "1 cancelled.");
+            assert.include(
+              adv2.initialMessageText,
+              "[cancelled, medium, timeout=30m, lifespan=0m]",
             );
             assert.include(adv2.initialMessageText, "Two workers are duplicating");
             assert.include(

@@ -126,6 +126,14 @@ const MAX_ADVISOR_WORKSPACE_ENTRIES = 16;
 const MAX_ADVISOR_STAT_ENTRIES = 200;
 const MAX_GIT_ANCESTOR_DEPTH = 8;
 
+const formatMinutesCompact = (durationMs: number): string => {
+  const totalMinutes = Math.max(0, Math.round(durationMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h${mins}m`;
+};
+
 export interface SpawnSwarmChatInput {
   readonly swarmId: SwarmId;
   readonly title: string;
@@ -1975,18 +1983,41 @@ const make = Effect.gen(function* () {
     const inProgressTasks = data.tasks.filter((t) => t.status === "in_progress");
     const blockedTasks = data.tasks.filter((t) => t.status === "blocked");
     const doneTasks = data.tasks.filter((t) => t.status === "done");
+    const cancelledTasks = data.tasks.filter((t) => t.status === "cancelled");
+    const recentSettledTasks = [...doneTasks, ...cancelledTasks]
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 12);
 
     const taskDetailLines = [
       ...blockedTasks,
       ...inProgressTasks,
-      ...openTasks.slice(0, 12),
-      ...doneTasks.slice(-8),
+      ...openTasks.slice(0, 10),
+      ...recentSettledTasks,
     ]
-      .slice(0, 30)
+      .slice(0, 34)
       .map((t) => {
+        const meta: Array<string> = [t.status, t.priority];
+        if (t.softTimeoutMinutes != null) {
+          meta.push(`timeout=${t.softTimeoutMinutes}m`);
+        }
+        if (t.status === "in_progress") {
+          const startMs = Date.parse(t.claimedAt ?? t.createdAt);
+          if (Number.isFinite(startMs)) {
+            meta.push(`running=${formatMinutesCompact(nowMs - startMs)}`);
+          }
+          if (t.concludeSentAt != null) {
+            meta.push("wrap-up-sent");
+          }
+        } else if (t.status === "done" || t.status === "cancelled") {
+          const startMs = Date.parse(t.createdAt);
+          const endMs = Date.parse(t.updatedAt);
+          if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+            meta.push(`lifespan=${formatMinutesCompact(endMs - startMs)}`);
+          }
+        }
         const deps =
           t.blockedBy && t.blockedBy.length > 0 ? ` blockedBy=[${t.blockedBy.join(",")}]` : "";
-        return `- ${t.key} [${t.status}, ${t.priority}] ${t.title}${deps}`;
+        return `- ${t.key} [${meta.join(", ")}] ${t.title}${deps}`;
       })
       .join("\n");
 
@@ -2077,11 +2108,11 @@ const make = Effect.gen(function* () {
     return [
       `Perform a periodic 30,000-foot read-only retrospective audit of swarm "${swarm.title}" (status: ${swarm.status}).`,
       workspaceRoot
-        ? `Workspace root: ${workspaceRoot}. Read workspace files/notes and board/swarm state using built-in file read/list/search and board/swarm tools ONLY. NEVER run shell or external CLI commands (they are blocked/auto-declined), edit files, or modify tasks/chats. Keep the audit focused and fast (~2-3 minutes; rely on this snapshot plus at most a few targeted notes/files). If any tool is denied or unavailable, wrap up immediately with what you have.`
-        : "You are strictly read-only. Never run shell commands, edit files, or modify tasks/chats. Keep the audit focused and fast.",
+        ? `Workspace root: ${workspaceRoot}. Because the Orchestrator stays board-driven and does not inspect worker transcripts or workspace folders, sample active and recently settled worker activity (\`thread_read\`) and workspace files using built-in file read/list/search and board/swarm tools ONLY. NEVER run shell or external CLI commands (they are blocked/auto-declined), edit files, or modify tasks/chats. Keep the audit focused and bounded (~3-5 minutes). If any tool is denied or unavailable, wrap up immediately with what you have.`
+        : "You are strictly read-only. Sample active and recently settled worker activity (`thread_read`) and board/swarm state to catch what the board hides. Never run shell commands, edit files, or modify tasks/chats. Keep the audit focused and bounded (~3-5 minutes).",
       ...(workspaceLayoutLine ? [workspaceLayoutLine] : []),
       `Brief:\n${swarm.brief.trim() || "(none)"}`,
-      `Task summary: ${openTasks.length} open, ${inProgressTasks.length} in_progress, ${blockedTasks.length} blocked, ${doneTasks.length} done.\n${taskDetailLines || "(no tasks)"}`,
+      `Task summary: ${openTasks.length} open, ${inProgressTasks.length} in_progress, ${blockedTasks.length} blocked, ${doneTasks.length} done, ${cancelledTasks.length} cancelled.\n${taskDetailLines || "(no tasks)"}`,
       `Swarm chats (${chats.length} total):\n${chatLines || "(none)"}`,
       `Quotas: ${quotaSummary || "none enabled"}\nCompute: CPU ${compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}%.`,
       `Recent #general posts:\n${generalLines || "(none)"}`,
@@ -2091,13 +2122,13 @@ const make = Effect.gen(function* () {
         "1. Goal alignment & trajectory: is the swarm moving meaningfully toward the brief, or drifting into low-value busywork?",
         "2. Dead-end loops, echo chambers & defeatism: are workers repeating failed hypotheses, inheriting stale dead-end assumptions, or proposing to pause/finish while the goal is still unmet instead of running clean-room multi-model explorations?",
         "3. Bottlenecks, parallelism & under-utilization: are tasks too coarse, stalled, stranded, or chronically under-parallelized (e.g. only 1-2 active workers while CPU, RAM, and enabled quotas have large headroom)?",
-        "4. Workspace & workflow organization: are workers duplicating code/scripts in per-task folders instead of maintaining a canonical shared codebase/lib/tools, does the current version-control/isolation mode (git/worktrees vs shared root + locks) still fit or should the swarm transition in either direction, and are short timeboxes, cold handoffs, slow packaging, or too many workers on one coupled pipeline creating structural drag?",
+        "4. Workspace, handoffs & orchestration friction: look across recent waves (not just the current snapshot) for repeated `softTimeoutMinutes` wrap-and-clone chains, high cancellation churn, multiple workers crowding or building competing versions of the same deliverable instead of orthogonal tracks, workers duplicating code/scripts in per-task folders instead of maintaining a canonical shared codebase/lib/tools, a mismatched git/worktree vs shared-root mode (should the swarm adopt git/worktrees or move away from them?), or cold-handoff/packaging drag.",
         "5. Missing leverage: is there a shared tool, verification harness, stronger framing, or higher-leverage direction the Orchestrator has missed?",
         "6. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
         "",
         "Decision rule:",
-        "- Default to SILENCE. Most runs should post NOTHING. Blackbird enforces the user's configured quota caps, so spending enabled quota up to those caps on real progress is desired. Never advise self-rationing below configured caps, holding reserves for a future reset, or entering watch/park mode; if current bets look weak, recommend stronger bets, clean-room explorations, or cheaper enabled providers instead of stopping. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. If the swarm is healthy or making sensible bets, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
-        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, chronic under-utilization while compute/quotas have large headroom, echo-chamber defeatism or proposing to pause while far from the goal, workers repeating already-closed dead ends, structural workspace/workflow drag such as duplicated per-task code forks, a mismatched git/worktree mode, or coupling contention, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
+        "- Default to SILENCE. Most runs should post NOTHING. Blackbird enforces the user's configured quota caps, so spending enabled quota up to those caps on real progress is desired. Never advise self-rationing below configured caps, holding reserves for a future reset, or entering watch/park mode; if current bets look weak, recommend stronger bets, clean-room explorations, or cheaper enabled providers instead of stopping. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. Full concurrency with zero resource leaks is NOT automatically healthy when workers pay a recurring multi-wave coordination tax (wrap-and-clone timeout chains, competing deliverables, or per-task code forks): flag each systemic workflow pattern once with a concrete structural fix, then stay silent while the Orchestrator addresses or declines it. If the swarm is healthy and making sensible bets, do NOT post to #advisor; simply finish your turn with a 1-sentence note explaining why no advice was needed.",
+        '- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, chronic under-utilization while compute/quotas have large headroom, echo-chamber defeatism or proposing to pause while far from the goal, workers repeating already-closed dead ends, recurring multi-wave orchestration/workspace drag such as wrap-and-clone timeout chains, competing deliverables, duplicated per-task code forks, a mismatched git/worktree mode, or coupling contention, or a major strategic blind spot), post ONE concise, actionable top-level message to `#advisor` via `board(action="post", channel="advisor", body="...")`.',
       ].join("\n"),
     ].join("\n\n");
   });

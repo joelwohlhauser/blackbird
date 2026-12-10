@@ -379,6 +379,12 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(advisorPrompt, "echo-chamber defeatism");
   assert.include(advisorPrompt, "organizational and workspace friction");
   assert.include(advisorPrompt, "moving away from them");
+  assert.include(advisorPrompt, "deep-inspection layer");
+  assert.include(
+    advisorPrompt,
+    "Full concurrency with zero resource leaks is NOT automatically healthy",
+  );
+  assert.include(advisorPrompt, "wrap-and-clone chains");
   assert.include(
     advisorPrompt,
     "spending enabled quota up to those caps on real attempts is desired",
