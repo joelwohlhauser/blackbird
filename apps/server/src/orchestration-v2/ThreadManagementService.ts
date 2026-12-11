@@ -42,7 +42,6 @@ import {
   resolveProjectProviderInstanceEnabled,
   RunId,
   type ScheduledTaskId,
-  SWARM_ROOT_TAG,
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -2036,10 +2035,7 @@ const make = Effect.gen(function* () {
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
-    const { thread, subagents } = yield* orchestrator.getThreadRecords(input.threadId, [
-      "subagents",
-    ]);
-    if (thread.tags?.includes(SWARM_ROOT_TAG)) return;
+    const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];

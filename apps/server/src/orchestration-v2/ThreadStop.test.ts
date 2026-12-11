@@ -16,7 +16,6 @@ import {
   ProviderTurnId,
   RuntimeRequestId,
   ScheduledTaskId,
-  SWARM_ROOT_TAG,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -632,53 +631,6 @@ it.effect.each(["run.interrupt", "thread.stop"] as const)(
         walks.map((row) => row.command_id),
         [stopCommandId],
       );
-    }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect.each(["run.interrupt", "thread.stop"] as const)(
-  "%s on a swarm orchestrator stops only its own turn; its delegated workers keep running and reporting",
-  (type) =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const rootThreadId = ThreadId.make(`thread:swarm-root:${type}`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`create:${rootThreadId}`),
-        threadId: rootThreadId,
-        projectId: ProjectId.make("project:thread-stop"),
-        title: rootThreadId,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        tags: [SWARM_ROOT_TAG],
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* send(rootThreadId, "orchestrate", "start_immediately");
-      const workerThreadId = yield* delegate(rootThreadId, `worker task ${type}`);
-      const run = (yield* orchestrator.getThreadProjection(rootThreadId)).runs.at(-1)!;
-
-      const stopCommandId = CommandId.make(`stop:swarm-root:${type}`);
-      yield* orchestrator.dispatch(
-        type === "thread.stop"
-          ? { type, commandId: stopCommandId, threadId: rootThreadId }
-          : {
-              type,
-              commandId: stopCommandId,
-              threadId: rootThreadId,
-              runId: run.id,
-              holdQueue: true,
-            },
-      );
-      yield* threads.stopDelegatedTasks({ threadId: rootThreadId, commandId: stopCommandId });
-
-      assert.deepEqual((yield* threadState(rootThreadId)).runs, ["interrupted"]);
-      assert.notEqual((yield* threadState(workerThreadId)).runs.at(-1), "interrupted");
-      const root = yield* orchestrator.getThreadProjection(rootThreadId);
-      assert.notEqual(root.subagents[0]?.completionDelivery?.state, "disposed");
     }).pipe(Effect.provide(layerTest)),
 );
 
