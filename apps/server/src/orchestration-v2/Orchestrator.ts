@@ -15,7 +15,7 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { isSwarmThreadTag, threadIssueKeysEqual } from "@t3tools/contracts";
+import { isSwarmThreadTag, SWARM_ROOT_TAG, threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -14810,6 +14810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
     }) {
       const { projection, parentRunId, command, events } = input;
+      if (projection.thread.tags?.includes(SWARM_ROOT_TAG)) return;
       const parentRun =
         projection.runs.find((run) => run.id === parentRunId) ??
         (yield* projectionStore
