@@ -348,6 +348,7 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(rootPrompt, "[Swarm Restarted]");
   assert.include(rootPrompt, "Worker-to-worker `@W-N` / `@TASK-N` posts steer active peers");
   assert.include(rootPrompt, "Spawn one fresh 1:1 worker per task");
+  assert.include(rootPrompt, "resume that same worker with `thread_send`");
 
   const workerPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-worker-assigned"),

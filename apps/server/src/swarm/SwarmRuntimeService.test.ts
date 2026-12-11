@@ -5425,6 +5425,7 @@ it.effect(
           const tOom = yield* runtime.createTask({ swarmId, title: "Heavy memory build" });
           const tErr = yield* runtime.createTask({ swarmId, title: "Provider error task" });
           const tInt = yield* runtime.createTask({ swarmId, title: "Interrupted task" });
+          const tStop = yield* runtime.createTask({ swarmId, title: "Stopped task" });
           const wOom = yield* runtime.spawnSwarmChat({
             swarmId,
             title: "OOM Worker",
@@ -5440,6 +5441,11 @@ it.effect(
             title: "Interrupted Worker",
             taskId: tInt.key,
           });
+          const wStop = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "Stopped Worker",
+            taskId: tStop.key,
+          });
 
           yield* Ref.set(h.oomKilledThreadIdsRef, new Set([wOom.threadId]));
           yield* Ref.update(h.threadTurnItemsByThreadRef, (map) => {
@@ -5454,6 +5460,14 @@ it.effect(
                   code: "BINVALID_ARGUMENT",
                   message: "Request contains an invalid argument.",
                 },
+              },
+            ]);
+            next.set(wStop.threadId, [
+              {
+                id: "item-stop-1",
+                type: "run_interrupt_request",
+                runId: RunId.make("run-stop-1"),
+                message: "Stopped by user",
               },
             ]);
             return next;
@@ -5508,12 +5522,24 @@ it.effect(
               status: "interrupted",
             } as never,
           });
+          yield* Queue.offer(domainEventsQueue, {
+            id: "evt-stopped" as never,
+            threadId: wStop.threadId,
+            occurredAt: DateTime.makeUnsafe("2026-01-03T12:10:03.000Z"),
+            type: "run.updated",
+            payload: {
+              id: RunId.make("run-stop-1"),
+              threadId: wStop.threadId,
+              status: "interrupted",
+            } as never,
+          });
 
-          yield* h.waitForSends(3);
+          yield* h.waitForSends(4);
           const alerts = (yield* Ref.get(h.sendsRef)).filter((s) => s.threadId === h.rootThreadId);
           const oomAlert = alerts.find((s) => s.text.includes(wOom.threadId));
           const errAlert = alerts.find((s) => s.text.includes(wErr.threadId));
           const intAlert = alerts.find((s) => s.text.includes(wInt.threadId));
+          const stopAlert = alerts.find((s) => s.text.includes(wStop.threadId));
 
           assert.isDefined(oomAlert);
           assert.include(oomAlert!.text, "W-1");
@@ -5525,11 +5551,18 @@ it.effect(
           assert.include(errAlert!.text, "W-2");
           assert.include(errAlert!.text, "provider_error/BINVALID_ARGUMENT");
           assert.include(errAlert!.text, "Request contains an invalid argument.");
+          assert.include(errAlert!.text, "resume this same worker with `thread_send`");
 
           assert.isDefined(intAlert);
           assert.include(intAlert!.text, 'ended with status "interrupted"');
           assert.notInclude(intAlert!.text, "Stale error from earlier run");
           assert.notInclude(intAlert!.text, "OLD_ERR");
+          assert.include(intAlert!.text, "resume this same worker with `thread_send`");
+
+          assert.isDefined(stopAlert);
+          assert.include(stopAlert!.text, "Reason: Stopped by user");
+          assert.include(stopAlert!.text, "leave it stopped");
+          assert.notInclude(stopAlert!.text, "resume this same worker");
         }),
       ).pipe(Effect.provide(h.layer));
     }),

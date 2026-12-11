@@ -4440,7 +4440,7 @@ const make = Effect.gen(function* () {
                 yield* sendAutoWake(
                   swarm.projectId,
                   swarm.rootThreadId,
-                  `[Swarm Restarted] Blackbird restarted while ${orphanedTasks.length} in_progress task(s) had no live worker running: ${listed}${extra}. Inspect their notes and task comments immediately to re-adopt, re-assign, or tear down any external jobs or GPUs left behind, and update their task status.`,
+                  `[Swarm Restarted] Blackbird restarted while ${orphanedTasks.length} in_progress task(s) had no live worker running: ${listed}${extra}. Inspect their notes and task comments immediately, resume each original worker with \`thread_send\` so it keeps its context (re-assign only when its thread is gone), tear down any external jobs or GPUs left behind, and update their task status.`,
                 );
               }
             }
@@ -5125,7 +5125,7 @@ const make = Effect.gen(function* () {
         const records = yield* threads
           .getThreadRecords(threadId, ["turnItems"], {
             turnItemRunIds: [event.payload.id],
-            turnItemTypes: ["error"],
+            turnItemTypes: ["error", "run_interrupt_request"],
           })
           .pipe(
             Effect.catchCause(() =>
@@ -5138,6 +5138,11 @@ const make = Effect.gen(function* () {
         const errorItemClass = errorItem?.type === "error" ? errorItem.failure.class : null;
         const errorItemMessage =
           errorItem?.type === "error" ? errorItem.failure.message.trim() || null : null;
+        const stopRequest = [...records.turnItems]
+          .toReversed()
+          .find((item) => item.type === "run_interrupt_request");
+        const stopReason =
+          stopRequest?.type === "run_interrupt_request" ? stopRequest.message.trim() || null : null;
         const oomKilled =
           errorItemCode === "oom_kill"
             ? true
@@ -5151,7 +5156,10 @@ const make = Effect.gen(function* () {
         const failureCode = (oomKilled ? "oom_kill" : null) ?? errorItemCode ?? shellCode;
         const failureClass = errorItemClass ?? shellClass;
         const rawMessage =
-          (oomKilled ? "Killed: out of memory." : null) ?? errorItemMessage ?? shellMessage;
+          (oomKilled ? "Killed: out of memory." : null) ??
+          errorItemMessage ??
+          shellMessage ??
+          stopReason;
         const compactMessage = rawMessage
           ? truncatePreviewText(rawMessage.replace(/\s+/g, " ").trim(), 240, "…")
           : null;
@@ -5167,7 +5175,9 @@ const make = Effect.gen(function* () {
             : "";
         const guidance = isOom
           ? " Do not blindly respawn with the same memory footprint; lower memory usage, reduce concurrency, or split the workload before retrying."
-          : " Check its chat or board tasks.";
+          : stopRequest !== undefined
+            ? " It was stopped on purpose; leave it stopped unless the user asks you to continue it."
+            : " If its task still needs work, resume this same worker with `thread_send` so it keeps its context instead of spawning a replacement.";
         yield* sendAutoWake(
           swarm.projectId,
           swarm.rootThreadId,
