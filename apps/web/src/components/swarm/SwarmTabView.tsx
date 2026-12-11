@@ -332,11 +332,11 @@ export function SwarmTabViewContent({
   const renderSidebarContent = (inDrawer: boolean) => (
     <>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden p-2.5">
-        {/* Strict rail section order: BOARD -> RESOURCES -> CHANNELS */}
-        <section data-swarm-rail-section="BOARD" className="space-y-0.5">
+        {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS */}
+        <section data-swarm-rail-section="RESOURCES" className="space-y-0.5">
           <div className="flex items-center justify-between px-2 pb-0.5">
             <span className="text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-              {gt`BOARD`}
+              {gt`RESOURCES`}
             </span>
             {inDrawer ? (
               <button
@@ -364,6 +364,50 @@ export function SwarmTabViewContent({
                 <TooltipPopup>{gt`Collapse sidebar`}</TooltipPopup>
               </Tooltip>
             )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSection({ kind: "quota" })}
+            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+              section.kind === "quota"
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <GaugeIcon className="size-3.5" />
+              {gt`Quota`}
+            </span>
+            {activeQuotaCount > 0 ? (
+              <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
+                {activeQuotaCount}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection({ kind: "compute" })}
+            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+              section.kind === "compute"
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <CpuIcon className="size-3.5" />
+              {gt`Compute`}
+            </span>
+            {compute.cpuPercent !== null ? (
+              <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
+                {compute.cpuPercent.toFixed(0)}%
+              </span>
+            ) : null}
+          </button>
+        </section>
+
+        <section data-swarm-rail-section="BOARD" className="space-y-0.5">
+          <div className="px-2 pb-0.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
+            {gt`BOARD`}
           </div>
           <button
             type="button"
@@ -456,50 +500,6 @@ export function SwarmTabViewContent({
             ) : advisorRuns.length > 0 ? (
               <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
                 {advisorRuns.length}
-              </span>
-            ) : null}
-          </button>
-        </section>
-
-        <section data-swarm-rail-section="RESOURCES" className="space-y-0.5">
-          <div className="px-2 pb-0.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
-            {gt`RESOURCES`}
-          </div>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "quota" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "quota"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <GaugeIcon className="size-3.5" />
-              {gt`Quota`}
-            </span>
-            {activeQuotaCount > 0 ? (
-              <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
-                {activeQuotaCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "compute" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "compute"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <CpuIcon className="size-3.5" />
-              {gt`Compute`}
-            </span>
-            {compute.cpuPercent !== null ? (
-              <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
-                {compute.cpuPercent.toFixed(0)}%
               </span>
             ) : null}
           </button>

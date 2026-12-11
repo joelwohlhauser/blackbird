@@ -243,13 +243,13 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  // Strict rail section order: BOARD -> RESOURCES -> CHANNELS,
+  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS,
   // with Dashboard, Brief, Tasks, and Agents (showing total spawned agents count).
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
   );
-  expect(railSections).toEqual(["BOARD", "RESOURCES", "CHANNELS"]);
+  expect(railSections).toEqual(["RESOURCES", "BOARD", "CHANNELS"]);
   const boardButtons = Array.from(
     screen.container.querySelectorAll('[data-swarm-rail-section="BOARD"] button'),
     (el) => el.textContent?.trim(),
