@@ -125,6 +125,8 @@ interface ThreadLifecycleInput {
   /** Also true while the server prepares, starts, or queues a run this client did not send. */
   readonly runIsLive: boolean;
   readonly pendingBackgroundTasks: Parameters<typeof backgroundWorkNowItem>[0]["tasks"];
+  /** Swarm orchestrators surface their agents in the Swarm tab instead of the subagent banner. */
+  readonly hideSubagentBackgroundWork?: boolean;
   readonly turnItems: Parameters<typeof backgroundWorkNowItem>[0]["turnItems"];
   readonly activePendingApproval: PendingThreadRequests["activePendingApproval"];
   readonly activePendingUserInput: PendingThreadRequests["activePendingUserInput"];
@@ -179,6 +181,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     isWorking,
     runIsLive,
     pendingBackgroundTasks,
+    hideSubagentBackgroundWork = false,
     turnItems,
     activePendingApproval,
     activePendingUserInput,
@@ -430,6 +433,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     void handleSwitchCheckoutToThread();
   });
   const activeBackgroundTasks = activeThread ? pendingBackgroundTasks : [];
+  const visibleBackgroundTasks = hideSubagentBackgroundWork
+    ? activeBackgroundTasks.filter((task) => task.kind !== "subagent")
+    : activeBackgroundTasks;
+  const hasHiddenSubagentTasks =
+    hideSubagentBackgroundWork && visibleBackgroundTasks.length < activeBackgroundTasks.length;
   const [backgroundWorkStops, setBackgroundWorkStops] = useState<
     Record<string, BackgroundWorkStopRequest | undefined>
   >({});
@@ -437,19 +445,20 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const isStoppingBackgroundWork = isBackgroundWorkStopPending(
     backgroundWorkStop,
     `${environmentId}:${activeThreadId}`,
-    pendingBackgroundTasks,
+    visibleBackgroundTasks,
     useDeadlinePassed(backgroundWorkStop?.retryAt ?? null),
   );
   const handleStopBackgroundWork = async () => {
     if (
       isStoppingBackgroundWork ||
+      hasHiddenSubagentTasks ||
       !activeThread ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     )
       return;
     const request: BackgroundWorkStopRequest = {
       threadKey: `${environmentId}:${activeThread.id}`,
-      taskIds: pendingBackgroundTasks.map((task) => task.taskId),
+      taskIds: visibleBackgroundTasks.map((task) => task.taskId),
       retryAt: null,
     };
     setBackgroundWorkStops((current) => ({ ...current, [request.threadKey]: request }));
@@ -646,10 +655,13 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         {
           environmentId,
           threadId: activeThread.id,
-          tasks: activeBackgroundTasks,
+          tasks: visibleBackgroundTasks,
           turnItems,
           // Interrupt stops the active run first, not this work; the composer owns that Stop.
-          stopDisabled: runIsLive || !canOperateThread || isStoppingBackgroundWork,
+          // Also keep Stop disabled when hidden swarm workers are pending so a command Stop cannot
+          // interrupt workers via a thread-wide interrupt.
+          stopDisabled:
+            runIsLive || !canOperateThread || isStoppingBackgroundWork || hasHiddenSubagentTasks,
           stopping: isStoppingBackgroundWork,
           onStop: handleStopBackgroundWorkStable,
           onOpenThread: onOpenRelatedThreadStable,

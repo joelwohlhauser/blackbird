@@ -3615,6 +3615,58 @@ describe("live subagents after their parent turn settles", () => {
       subagents: [{ item: { id: "done" } }, { item: { id: "live" } }],
     });
   });
+
+  it("hides subagent cards, notifications, and Waiting on subagents when hideSubagents is set", () => {
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("user", 0),
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("user"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            text: "Start swarm",
+            attachments: [],
+          },
+          child("live", 3, "running"),
+          {
+            ...base("done-notice", 4),
+            status: "completed",
+            type: "notification",
+            source: {
+              kind: "delegated_task",
+              childThreadId: ThreadId.make("child-done"),
+              taskIds: [NodeId.make("done-task")],
+            },
+            outcome: "completed",
+            summary: "Worker finished",
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun: {
+        runId,
+        status: "running",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: null,
+      },
+      runningRunId: runId,
+      isWorking: true,
+      hideSubagents: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(rows.some((row) => row.id === "live" || row.id === "done-notice")).toBe(false);
+    const thinking = rows.find((row) => row.kind === "thinking");
+    expect(thinking).toBeDefined();
+    expect(thinking && thinking.kind === "thinking" ? thinking.label : undefined).toBeUndefined();
+  });
 });
 
 it("keeps compacted reasoning entries visible in work groups when textOmitted is set", () => {

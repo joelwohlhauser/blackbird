@@ -351,6 +351,8 @@ interface MessagesTimelineProps {
   onFooterGrow?: () => void;
   findOpen?: boolean;
   hideEmptyPlaceholder?: boolean;
+  /** Swarm orchestrators manage their spun-up agents in the Swarm tab instead of inline. */
+  hideSubagents?: boolean;
   /** Composer space to center the empty state against; held steady through collapse. */
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
@@ -462,6 +464,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onViewportAttach,
   onFooterGrow,
   hideEmptyPlaceholder = false,
+  hideSubagents = false,
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
@@ -642,6 +645,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         runlessWorkActive,
         toolCallVisibility,
         revealedMessageId,
+        hideSubagents,
       })
     : null;
   const activeFindRunId =
@@ -687,6 +691,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         runlessWorkActive,
         toolCallVisibility,
         revealedMessageId,
+        hideSubagents,
       })
     ).get(citedEntry.id);
     setCitationExpandedFor(citationRequest.key);
@@ -748,6 +753,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,
+    hideSubagents,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);

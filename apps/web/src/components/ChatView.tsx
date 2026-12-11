@@ -2106,6 +2106,14 @@ export default function ChatView(props: ChatViewProps) {
           plans: serverProjection.plans,
         }),
   };
+  const isSwarmOrchestratorThread =
+    activeThreadRef !== null &&
+    isServerThread &&
+    (activeThread?.tags?.includes(SWARM_ROOT_TAG) === true ||
+      activeThreadShell?.tags?.includes(SWARM_ROOT_TAG) === true ||
+      rightPanelState.mainSurfaces.some((surface) => surface.kind === "swarm") ||
+      rightPanelState.surfaces.some((surface) => surface.kind === "swarm"));
+  const isSwarmRootThread = isSwarmOrchestratorThread && !embedded;
   const needsChatViewWorkEntries =
     timelineAnchorMessageId !== null || anchoredTimelineMessages.length > 0;
   // ThreadTimeline derives the full work log. ChatView only needs work rows for scroll
@@ -3561,6 +3569,7 @@ export default function ChatView(props: ChatViewProps) {
     // A waiting run is checkpoint drain; Stop there reaches its background work.
     runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
     pendingBackgroundTasks,
+    hideSubagentBackgroundWork: isSwarmOrchestratorThread,
     turnItems: serverProjection?.turnItems ?? EMPTY_TURN_ITEMS,
     activePendingApproval,
     activePendingUserInput,
@@ -4411,14 +4420,6 @@ export default function ChatView(props: ChatViewProps) {
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
   const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
-  const isSwarmRootThread =
-    activeThreadRef !== null &&
-    isServerThread &&
-    !embedded &&
-    (activeThread?.tags?.includes(SWARM_ROOT_TAG) === true ||
-      activeThreadShell?.tags?.includes(SWARM_ROOT_TAG) === true ||
-      rightPanelState.mainSurfaces.some((surface) => surface.kind === "swarm") ||
-      rightPanelState.surfaces.some((surface) => surface.kind === "swarm"));
   const showSwarmThreadNow = isSwarmRootThread && !isWorking;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
@@ -5177,6 +5178,7 @@ export default function ChatView(props: ChatViewProps) {
                     activeThreadKey={activeThreadKey}
                     syncing={threadSyncPhase !== null}
                     detailLoading={threadDetailLoading}
+                    hideSubagents={isSwarmOrchestratorThread}
                     citationRequest={citationRequest}
                     citationHistory={citationHistory}
                     onCiteAssistantText={citeAssistantTextStable}

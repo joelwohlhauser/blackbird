@@ -1563,12 +1563,27 @@ function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId:
   return running;
 }
 
+function isSubagentTimelineEntry(entry: TimelineEntry): boolean {
+  if (entry.kind === "event") {
+    return entry.projectedItem.item.type === "subagent";
+  }
+  if (entry.kind === "work") {
+    const item = entry.entry.projectedItem?.item;
+    return (
+      item?.type === "notification" &&
+      (item.source.kind === "subagent" || item.source.kind === "delegated_task")
+    );
+  }
+  return false;
+}
+
 function timelineRowEntries(
   input: Pick<
     MessagesTimelineRowsInput,
     | "timelineEntries"
     | "toolCallVisibility"
     | "revealedMessageId"
+    | "hideSubagents"
     | "isWorking"
     | "latestRun"
     | "runningRunId"
@@ -1612,7 +1627,12 @@ function timelineRowEntries(
         entry.entry.projectedItem?.item.deferredWork?.deferredTurn === true,
     );
   }
-  return withoutSubagentDelegationRows(settleSupersededReasoning(shown));
+  // Suppress delegate_task tool rows while subagent entries are still present, then drop subagent
+  // cards/notifications on Swarm orchestrator chats where agents live in the Swarm tab instead.
+  const withoutDelegations = withoutSubagentDelegationRows(settleSupersededReasoning(shown));
+  return input.hideSubagents
+    ? withoutDelegations.filter((entry) => !isSubagentTimelineEntry(entry))
+    : withoutDelegations;
 }
 
 function deriveTimelineTurnFolds(
@@ -1625,6 +1645,7 @@ function deriveTimelineTurnFolds(
     | "runningRunId"
     | "toolCallVisibility"
     | "revealedMessageId"
+    | "hideSubagents"
   >,
 ) {
   if (input.toolCallVisibility === "zen") return new Map<string, TurnFold>();
@@ -1671,6 +1692,7 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    hideSubagents?: boolean;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
@@ -2525,7 +2547,7 @@ export function deriveMessagesTimelineRows(
       nextRows.push(...viewedImagesRows(groupId, failedGroupAnchor.createdAt, groupedEntries));
     } else {
       const waitingOn =
-        unsettledRunId === null
+        unsettledRunId === null || input.hideSubagents
           ? 0
           : runningSubagentsAtRunTail(input.timelineEntries, unsettledRunId);
       nextRows.push({
@@ -2652,6 +2674,7 @@ export function timelineTurnFoldRunIdsByEntryId(
     | "runningRunId"
     | "toolCallVisibility"
     | "revealedMessageId"
+    | "hideSubagents"
   >,
 ): ReadonlyMap<string, RunId> {
   const byEntryId = new Map<string, RunId>();
