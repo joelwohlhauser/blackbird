@@ -23,7 +23,12 @@ import {
   swarmTagForId,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
-import { accountKeyResolver } from "@t3tools/shared/usageLimits";
+import {
+  accountKeyResolver,
+  hubLimitWindows,
+  instanceHubs,
+  type LimitPoolWindow,
+} from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -187,14 +192,44 @@ function pickFreshestWindow(
   return bestWindow;
 }
 
+function pooledUsageWindow(window: LimitPoolWindow): ServerProviderUsageWindow {
+  const resetsAt = window.resets.at(-1)?.member.window.resetsAt;
+  return {
+    id: window.id,
+    kind: window.kind,
+    label: window.label,
+    usedPercent: window.usedPercent,
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+
+function pooledReadings(pooled: ReadonlyArray<LimitPoolWindow>): Array<UsageWindowReading> {
+  const windows = pooled.map(pooledUsageWindow);
+  return (["weekly", "session"] as const).flatMap((kind) => {
+    const selected = selectUsageWindow(windows, kind);
+    const pool = selected ? pooled[windows.indexOf(selected)] : undefined;
+    const checkedAt = pool?.members
+      .map((member) => member.account.limits.checkedAt)
+      .toSorted()
+      .at(-1);
+    return selected && checkedAt ? [{ checkedAt, windows: [selected] }] : [];
+  });
+}
+
 function findUsageWindows(
   provider: ServerProvider,
+  providers: ReadonlyArray<ServerProvider>,
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,
   resolveAccountKey: ReturnType<typeof accountKeyResolver>,
+  nowMs: number,
 ): {
   readonly weekly: ServerProviderUsageWindow | null;
   readonly session: ServerProviderUsageWindow | null;
 } {
+  const hubs = instanceHubs(provider, sources);
+  const pooled =
+    hubs.length > 0 ? hubLimitWindows(provider.driver, null, providers, hubs, nowMs) : null;
+  const hubReadings = pooled ? pooledReadings(pooled) : [];
   const directLimits = provider.usageLimits?.unavailable ? null : (provider.usageLimits ?? null);
 
   const providerKey = resolveAccountKey({
@@ -231,6 +266,7 @@ function findUsageWindows(
       checkedAt: account.usageLimits.checkedAt,
       windows: account.usageLimits.windows,
     })),
+    ...hubReadings,
     ...matchedHttp,
   ];
 
@@ -242,7 +278,9 @@ function findUsageWindows(
     provider.usageLimits?.credentialFingerprint,
   );
   const soleCliproxy =
-    !providerHasIdentity && allCliproxyForDriver.length === 1 ? allCliproxyForDriver[0] : undefined;
+    !providerHasIdentity && hubs.length === 0 && allCliproxyForDriver.length === 1
+      ? allCliproxyForDriver[0]
+      : undefined;
   if (
     pickFreshestWindow(readings, "weekly") === null &&
     soleCliproxy !== undefined &&
@@ -484,7 +522,13 @@ const make = Effect.gen(function* () {
       }
       seen.add(provider.instanceId);
       const policy = swarm.limits.providerQuotas[provider.instanceId] ?? DEFAULT_PROVIDER_POLICY;
-      const { weekly, session } = findUsageWindows(provider, sources, resolveAccountKey);
+      const { weekly, session } = findUsageWindows(
+        provider,
+        providers,
+        sources,
+        resolveAccountKey,
+        nowMs,
+      );
       const weeklyUsedPercent = weekly?.usedPercent ?? null;
       const weeklyResetsAt = weekly?.resetsAt ?? null;
       const sessionUsedPercent = session?.usedPercent ?? null;

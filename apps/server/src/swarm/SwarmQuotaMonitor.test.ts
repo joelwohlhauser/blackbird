@@ -1640,3 +1640,119 @@ it.effect(
     }).pipe(Effect.provide(h.layer));
   },
 );
+
+it.effect("limits an instance sent to a hub by the pool of accounts the hub routes", () => {
+  const hubAccount = (id: string, usedPercent: number, resetsAt: string) => ({
+    id,
+    driver: ProviderDriverKind.make("codex"),
+    usageLimits: {
+      checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+      windows: [
+        {
+          id: "weekly",
+          kind: "weekly" as const,
+          label: "Weekly",
+          usedPercent,
+          resetsAt: IsoDateTime.make(resetsAt),
+        },
+      ],
+    },
+  });
+  const h = makeHarness({
+    providers: [
+      {
+        ...makeProvider({
+          id: "codex-proxy",
+          driver: "codex",
+          label: "Codex",
+          weeklyPercent: null,
+        }),
+        auth: { status: "authenticated", endpoint: "http://hub.example.test:8317" },
+      },
+    ],
+    usageLimitSources: [
+      {
+        id: UsageLimitSourceId.make("cliproxy-hub"),
+        kind: "cliproxy",
+        label: "Hub",
+        origin: "http://hub.example.test:8317",
+        checkedAt: IsoDateTime.make("2026-12-06T12:15:00.000Z"),
+        accounts: [
+          hubAccount("codex-a.json", 80, "2026-12-12T00:30:00.000Z"),
+          hubAccount("codex-b.json", 60, "2026-12-12T00:00:00.000Z"),
+        ],
+      },
+    ],
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* BoardStore;
+    const monitor = yield* SwarmQuotaMonitor;
+    const { swarm } = yield* store.createSwarm({
+      rootThreadId: ThreadId.make("root-hub-pool"),
+      projectId: ProjectId.make("proj-hub-pool"),
+      title: "Hub pool",
+      limits: {
+        ...defaultSwarmLimits(),
+        providerQuotas: {
+          "codex-proxy": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        },
+      },
+      heartbeatIntervalSec: 180,
+    });
+
+    const quota = (yield* monitor.getProviderQuotas(swarm)).find(
+      (q) => q.providerInstanceId === "codex-proxy",
+    );
+    assert.equal(quota?.weeklyUsedPercent, 70);
+    assert.equal(quota?.weeklyResetsAt, "2026-12-12T00:30:00.000Z");
+    assert.equal(quota?.state, "hard_limited");
+
+    yield* Ref.set(h.usageLimitSourcesRef, [
+      {
+        id: UsageLimitSourceId.make("cliproxy-hub"),
+        kind: "cliproxy",
+        label: "Hub",
+        origin: "http://hub.example.test:8317",
+        checkedAt: IsoDateTime.make("2026-12-06T12:20:00.000Z"),
+        accounts: [
+          {
+            ...hubAccount("codex-a.json", 85, "2026-12-12T00:30:00.000Z"),
+            usageLimits: {
+              ...hubAccount("codex-a.json", 85, "2026-12-12T00:30:00.000Z").usageLimits,
+              checkedAt: IsoDateTime.make("2026-12-06T12:00:00.000Z"),
+            },
+          },
+          {
+            id: "codex-b.json",
+            driver: ProviderDriverKind.make("codex"),
+            usageLimits: {
+              checkedAt: IsoDateTime.make("2026-12-06T12:20:00.000Z"),
+              windows: [{ id: "session", kind: "session", label: "5h", usedPercent: 10 }],
+            },
+          },
+        ],
+      },
+      {
+        id: UsageLimitSourceId.make("http-quota"),
+        kind: "http",
+        label: "Quota",
+        checkedAt: IsoDateTime.make("2026-12-06T12:10:00.000Z"),
+        accounts: [],
+        quotaAccounts: [
+          {
+            id: "codex",
+            label: "Codex",
+            providerInstanceId: ProviderInstanceId.make("codex-proxy"),
+            windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 20 }],
+          },
+        ],
+      },
+    ]);
+    const fresher = (yield* monitor.getProviderQuotas(swarm)).find(
+      (q) => q.providerInstanceId === "codex-proxy",
+    );
+    assert.equal(fresher?.weeklyUsedPercent, 20);
+    assert.equal(fresher?.sessionUsedPercent, 10);
+  }).pipe(Effect.provide(h.layer));
+});

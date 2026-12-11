@@ -1,5 +1,5 @@
 import {
-  type EnvironmentId,
+  EnvironmentId,
   type ModelSelection,
   type ServerSettings,
   type ProjectId,
@@ -1025,6 +1025,51 @@ export function hubRoutes(
   // An account whose model list was unreadable may serve the model too.
   return (account) =>
     account.models ? listed(account) : serving.has(account.driver) || account.driver === driver;
+}
+
+// collectLimitAccounts keys its input by environment; one hub view needs only one, so any id serves.
+const HUB_POOL_ENVIRONMENT = EnvironmentId.make("hub-pool");
+
+/** The pooled limits of the hub accounts that serve a model, or null when none of them is readable. */
+export function hubLimitWindows(
+  driver: ServerProvider["driver"],
+  model: string | null,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+): readonly LimitPoolWindow[] | null {
+  const routes = hubRoutes(sources, driver, model);
+  const routed = sources.map((source) => ({
+    ...source,
+    accounts: source.accounts.filter(routes),
+  }));
+  const readable = routed
+    .flatMap((source) => source.accounts)
+    .filter((account) => limitsNotice(account.usageLimits) === null);
+  if (readable.length === 0) return null;
+  // A signed-in login joins the pool only as a fresher reading of an account the hub routes to.
+  const signedIn = providers.filter((provider) =>
+    readable.some(
+      (account) =>
+        account.driver === provider.driver &&
+        account.workspaceId === provider.auth.workspaceId &&
+        account.email !== undefined &&
+        account.email.toLowerCase() === provider.auth.email?.toLowerCase(),
+    ),
+  );
+  const presentations: LimitPresentations = new Map([
+    [
+      HUB_POOL_ENVIRONMENT,
+      {
+        entry: { target: { label: "" } },
+        serverConfig: { providers: signedIn, usageLimitSources: routed },
+      },
+    ],
+  ]);
+  const windows = collectLimitPools(collectLimitAccounts(presentations), now).flatMap(
+    displayLimitWindows,
+  );
+  return windows.length > 0 ? windows : null;
 }
 
 export function collectProviderUsageLimits(
