@@ -4315,7 +4315,6 @@ const make = Effect.gen(function* () {
   const rehydrateActiveSwarms = Effect.fn("SwarmRuntimeService.rehydrateActiveSwarms")(
     function* () {
       const allSwarms = yield* boardStore.listSwarms({ includeEnded: true });
-      const allRootThreadIds = new Set<ThreadId>(allSwarms.map((s) => s.rootThreadId));
       const nowMs = yield* Clock.currentTimeMillis;
       const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
       for (const swarm of allSwarms) {
@@ -4353,28 +4352,11 @@ const make = Effect.gen(function* () {
           }
         }
 
-        const shells = yield* listSwarmShells(swarm, {
-          includeDashboard: true,
-          includeAdvisor: true,
-        });
-        for (const shell of shells) {
-          if (allRootThreadIds.has(shell.id) || shell.deletedAt != null) continue;
-          for (const staleTag of [SWARM_ROOT_TAG, SWARM_RUNNING_TAG] as const) {
-            if (shell.tags?.includes(staleTag) === true) {
-              yield* threads
-                .dispatch({
-                  type: "thread.tag.set",
-                  commandId: CommandId.make(`swarm:scrub-child-tag:${yield* random.uuidV4()}`),
-                  threadId: shell.id,
-                  tag: ThreadTag.make(staleTag),
-                  tagged: false,
-                })
-                .pipe(Effect.ignore);
-            }
-          }
-        }
-
         if (swarm.status !== "completed" && swarm.status !== "stopped") {
+          const shells = yield* listSwarmShells(swarm, {
+            includeDashboard: true,
+            includeAdvisor: true,
+          });
           for (const shell of shells) {
             yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
             if (isManagedSwarmChild(swarm, shell)) {
