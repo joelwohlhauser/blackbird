@@ -999,8 +999,11 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
       assert.isTrue(yield* hasRunningOnRoot, `expected running tag restored after ${action}`);
     }
 
-    // Seed a stale SWARM_RUNNING_TAG on a stopped swarm and remove it from the running swarm to test startup reconciliation.
+    // Seed a stale SWARM_RUNNING_TAG on a stopped swarm, remove it from the running swarm,
+    // and seed inherited SWARM_ROOT_TAG + SWARM_RUNNING_TAG on non-root swarm children to test startup reconciliation.
     const stoppedRootId = ThreadId.make("thread-orchestrator-stopped");
+    const leakedActiveChildId = ThreadId.make("thread-delegated-active-child");
+    const leakedStoppedChildId = ThreadId.make("thread-delegated-stopped-child");
     const { swarm: stoppedSwarm } = yield* store.createSwarm({
       rootThreadId: stoppedRootId,
       projectId: h.projectId,
@@ -1019,9 +1022,34 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
           : t,
       ),
       {
+        id: leakedActiveChildId,
+        projectId: h.projectId,
+        title: "Delegated child on active swarm",
+        deletedAt: null,
+        lineage: {
+          parentThreadId: h.rootThreadId,
+          relationshipToParent: "subagent",
+          rootThreadId: h.rootThreadId,
+        },
+        tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId(swarmId)],
+      } as unknown as OrchestrationV2ThreadShell,
+      {
         id: stoppedRootId,
         projectId: h.projectId,
         title: "Stopped root",
+        deletedAt: null,
+        tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId(stoppedSwarm.id)],
+      } as unknown as OrchestrationV2ThreadShell,
+      {
+        id: leakedStoppedChildId,
+        projectId: h.projectId,
+        title: "Delegated child on stopped swarm",
+        deletedAt: null,
+        lineage: {
+          parentThreadId: stoppedRootId,
+          relationshipToParent: "subagent",
+          rootThreadId: stoppedRootId,
+        },
         tags: [SWARM_ROOT_TAG, SWARM_RUNNING_TAG, swarmTagForId(stoppedSwarm.id)],
       } as unknown as OrchestrationV2ThreadShell,
     ]);
@@ -1050,15 +1078,22 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
         );
 
         yield* Deferred.succeed(activation, undefined);
-        yield* h.waitForTagEvents(tagCountBeforeStart + 2);
+        yield* h.waitForTagEvents(tagCountBeforeStart + 6);
       }),
     );
 
     const shellsAfterStart = yield* Ref.get(h.shellsRef);
     const activeRootTags = shellsAfterStart.find((t) => t.id === h.rootThreadId)?.tags ?? [];
     const stoppedRootTags = shellsAfterStart.find((t) => t.id === stoppedRootId)?.tags ?? [];
+    const activeChildTags = shellsAfterStart.find((t) => t.id === leakedActiveChildId)?.tags ?? [];
+    const stoppedChildTags =
+      shellsAfterStart.find((t) => t.id === leakedStoppedChildId)?.tags ?? [];
+    assert.isTrue(activeRootTags.includes(SWARM_ROOT_TAG));
     assert.isTrue(activeRootTags.includes(SWARM_RUNNING_TAG));
+    assert.isTrue(stoppedRootTags.includes(SWARM_ROOT_TAG));
     assert.isFalse(stoppedRootTags.includes(SWARM_RUNNING_TAG));
+    assert.deepEqual(activeChildTags, [swarmTagForId(swarmId)]);
+    assert.deepEqual(stoppedChildTags, [swarmTagForId(stoppedSwarm.id)]);
 
     // Heartbeat ticks self-heal a missing SWARM_RUNNING_TAG even before nextHeartbeatAt is due.
     const sendsBeforeTick = (yield* Ref.get(h.sendsRef)).length;
