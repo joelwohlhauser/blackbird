@@ -538,7 +538,7 @@ export function useToggleEnvironmentModelFavorite(environmentId: EnvironmentId |
   };
 }
 
-const noEnvironmentSettingsAtom = Atom.make<ServerSettings | null>(null);
+export const noEnvironmentSettingsAtom = Atom.make<ServerSettings | null>(null);
 
 export function useEnvironmentModelPreferences(environmentId: EnvironmentId | null) {
   const settings = useAtomValue(

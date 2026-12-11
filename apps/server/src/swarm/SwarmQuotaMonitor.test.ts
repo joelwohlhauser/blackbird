@@ -293,9 +293,24 @@ it.effect(
       const limits: SwarmLimits = {
         ...defaultSwarmLimits(),
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-          claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-          gemini: { enabled: false, softLimitPercent: 65, hardLimitPercent: 70 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
+          claudeAgent: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
+          gemini: {
+            enabled: false,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
       };
       const { swarm } = yield* store.createSwarm({
@@ -330,6 +345,23 @@ it.effect(
 
       yield* monitor.checkSpawnAdmission(swarm, ProviderInstanceId.make("claudeAgent"));
 
+      const pausedExit = yield* Effect.exit(
+        monitor.checkSpawnAdmission(
+          {
+            ...swarm,
+            pausedProviders: {
+              claudeAgent: {
+                reason: "hard_limit",
+                resetsAt: null,
+                pausedAt: swarm.createdAt,
+              },
+            },
+          },
+          ProviderInstanceId.make("claudeAgent"),
+        ),
+      );
+      assert.isTrue(Exit.isFailure(pausedExit));
+
       // Host CPU above swarm limit blocks spawn even when provider quota is ok.
       yield* Ref.set(h.hostRef, { cpuUtilization: 0.85, availableMemoryBytes: 12_000_000_000 });
       const cpuExit = yield* Effect.exit(
@@ -347,12 +379,18 @@ it.effect(
 );
 
 it.effect(
-  "interrupts threads, cancels queued runs, releases leases on hard cap, and auto-resumes on weekly reset",
+  "interrupts threads, cancels queued runs, releases leases on hard cap, and auto-resumes on weekly reset only for providers that opt in",
   () => {
     const childId = ThreadId.make("child-codex-1");
     const h = makeHarness({
       providers: [
         makeProvider({ id: "codex", driver: "codex", label: "Codex", weeklyPercent: 72 }),
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 75,
+        }),
       ],
       childThreads: [
         {
@@ -370,9 +408,19 @@ it.effect(
       const limits: SwarmLimits = {
         compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
+          claudeAgent: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: false,
+          },
         },
-        autoResumeOnReset: true,
       };
 
       const { swarm, initialTask } = yield* store.createSwarm({
@@ -395,6 +443,7 @@ it.effect(
       const pausedSwarm = yield* store.requireSwarm(swarm.id);
       assert.equal(pausedSwarm.status, "paused_budget");
       assert.equal(pausedSwarm.pausedProviders["codex"]?.reason, "hard_limit");
+      assert.equal(pausedSwarm.pausedProviders["claudeAgent"]?.reason, "hard_limit");
       assert.deepEqual(yield* Ref.get(h.interruptsRef), [childId]);
       const dispatches = yield* Ref.get(h.dispatchesRef);
       assert.isTrue(
@@ -423,12 +472,19 @@ it.effect(
           weeklyPercent: 4,
           resetsAt: "2026-01-17T00:00:00.000Z",
         }),
+        makeProvider({
+          id: "claudeAgent",
+          driver: "claudeAgent",
+          label: "Claude",
+          weeklyPercent: 3,
+          resetsAt: "2026-01-17T00:00:00.000Z",
+        }),
       ]);
       yield* monitor.evaluateNow();
 
       const resumedSwarm = yield* store.requireSwarm(swarm.id);
       assert.equal(resumedSwarm.status, "running");
-      assert.deepEqual(resumedSwarm.pausedProviders, {});
+      assert.deepEqual(Object.keys(resumedSwarm.pausedProviders), ["claudeAgent"]);
       const afterResumeDispatches = yield* Ref.get(h.dispatchesRef);
       assert.isTrue(
         afterResumeDispatches.some(
@@ -528,9 +584,13 @@ it.effect(
       const limits: SwarmLimits = {
         compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 80 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 80,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       };
       const { swarm } = yield* store.createSwarm({
         rootThreadId,
@@ -590,9 +650,13 @@ it.effect(
       const limits: SwarmLimits = {
         compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       };
       const { swarm } = yield* store.createSwarm({
         rootThreadId: ThreadId.make("root-cgroup"),
@@ -649,10 +713,19 @@ it.effect("wakes orchestrator when a non-paused enabled provider resets weekly q
     const limits: SwarmLimits = {
       compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
       providerQuotas: {
-        codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-        claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+        codex: {
+          enabled: true,
+          softLimitPercent: 65,
+          hardLimitPercent: 70,
+          autoResumeOnReset: true,
+        },
+        claudeAgent: {
+          enabled: true,
+          softLimitPercent: 65,
+          hardLimitPercent: 70,
+          autoResumeOnReset: true,
+        },
       },
-      autoResumeOnReset: true,
     };
     yield* store.createSwarm({
       rootThreadId,
@@ -731,9 +804,13 @@ it.effect(
       const limits: SwarmLimits = {
         compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       };
       const { swarm, initialTask } = yield* store.createSwarm({
         rootThreadId,
@@ -875,8 +952,18 @@ it.effect(
       const limits: SwarmLimits = {
         ...defaultSwarmLimits(),
         providerQuotas: {
-          antigravity: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-          claudeAgent: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          antigravity: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
+          claudeAgent: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
       };
       const { swarm } = yield* store.createSwarm({
@@ -962,7 +1049,12 @@ it.effect(
       const limits: SwarmLimits = {
         ...defaultSwarmLimits(),
         providerQuotas: {
-          antigravity: { enabled: true, softLimitPercent: 45, hardLimitPercent: 50 },
+          antigravity: {
+            enabled: true,
+            softLimitPercent: 45,
+            hardLimitPercent: 50,
+            autoResumeOnReset: true,
+          },
         },
       };
       const { swarm } = yield* store.createSwarm({
@@ -1075,7 +1167,12 @@ it.effect(
       const limits: SwarmLimits = {
         ...defaultSwarmLimits(),
         providerQuotas: {
-          antigravity: { enabled: true, softLimitPercent: 45, hardLimitPercent: 50 },
+          antigravity: {
+            enabled: true,
+            softLimitPercent: 45,
+            hardLimitPercent: 50,
+            autoResumeOnReset: true,
+          },
         },
       };
       const { swarm } = yield* store.createSwarm({
@@ -1254,8 +1351,18 @@ it.effect(
       const limits: SwarmLimits = {
         ...defaultSwarmLimits(),
         providerQuotas: {
-          "codex-a": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-          "codex-ambiguous": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          "codex-a": {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
+          "codex-ambiguous": {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
       };
       const { swarm } = yield* store.createSwarm({
@@ -1382,8 +1489,18 @@ it.effect(
         limits: {
           ...defaultSwarmLimits(),
           providerQuotas: {
-            "codex-dual-1": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-            "codex-dual-2": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            "codex-dual-1": {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              autoResumeOnReset: true,
+            },
+            "codex-dual-2": {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              autoResumeOnReset: true,
+            },
           },
         },
         heartbeatIntervalSec: 180,
@@ -1424,7 +1541,12 @@ it.effect(
           ...defaultSwarmLimits(),
           compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
           providerQuotas: {
-            codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            codex: {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              autoResumeOnReset: true,
+            },
           },
         },
         heartbeatIntervalSec: 180,
@@ -1477,7 +1599,12 @@ it.effect(
           ...defaultSwarmLimits(),
           compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
           providerQuotas: {
-            codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            codex: {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              autoResumeOnReset: true,
+            },
           },
         },
         heartbeatIntervalSec: 180,
@@ -1536,9 +1663,13 @@ it.effect(
         title: "Reset Jitter Swarm",
         limits: {
           ...defaultSwarmLimits(),
-          autoResumeOnReset: false,
           providerQuotas: {
-            claudeAgent: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
+            claudeAgent: {
+              enabled: true,
+              softLimitPercent: 85,
+              hardLimitPercent: 90,
+              autoResumeOnReset: false,
+            },
           },
         },
         heartbeatIntervalSec: 180,
@@ -1618,9 +1749,13 @@ it.effect(
         swarmId: swarm.id,
         limits: {
           ...defaultSwarmLimits(),
-          autoResumeOnReset: false,
           providerQuotas: {
-            claudeAgent: { enabled: true, softLimitPercent: 92, hardLimitPercent: 95 },
+            claudeAgent: {
+              enabled: true,
+              softLimitPercent: 92,
+              hardLimitPercent: 95,
+              autoResumeOnReset: false,
+            },
           },
         },
       });
@@ -1695,7 +1830,12 @@ it.effect("limits an instance sent to a hub by the pool of accounts the hub rout
       limits: {
         ...defaultSwarmLimits(),
         providerQuotas: {
-          "codex-proxy": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          "codex-proxy": {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
       },
       heartbeatIntervalSec: 180,
@@ -1834,7 +1974,12 @@ it.effect(
         limits: {
           ...defaultSwarmLimits(),
           providerQuotas: {
-            "claude-proxy": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+            "claude-proxy": {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              autoResumeOnReset: true,
+            },
           },
         },
         heartbeatIntervalSec: 180,
@@ -1862,6 +2007,7 @@ it.effect(
               softLimitPercent: 65,
               hardLimitPercent: 70,
               burnTarget: { accountKey: soonKey, resetsAt: soonReset },
+              autoResumeOnReset: true,
             },
           },
         },
@@ -2027,6 +2173,7 @@ it.effect(
               softLimitPercent: 65,
               hardLimitPercent: 70,
               burnTarget: { accountKey: codexSoonKey!, resetsAt: codexSoon },
+              autoResumeOnReset: true,
             },
           },
         },
@@ -2048,6 +2195,7 @@ it.effect(
               softLimitPercent: 65,
               hardLimitPercent: 70,
               burnTarget: { accountKey: null, resetsAt: codexSoon, scope: "provider" },
+              autoResumeOnReset: true,
             },
           },
         },
@@ -2069,6 +2217,7 @@ it.effect(
               softLimitPercent: 80,
               hardLimitPercent: 85,
               burnTarget: { accountKey: codexSoonKey!, resetsAt: codexSoon },
+              autoResumeOnReset: true,
             },
           },
         },

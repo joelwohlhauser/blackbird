@@ -59,6 +59,10 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
 import { resolveAppModelSelectionState } from "../../modelSelection";
 import {
+  orderProviderInstanceSettingsSlots,
+  type ProviderInstanceSettingsSlot,
+} from "../../providerInstances";
+import {
   useEnvironments,
   usePrimaryEnvironmentId,
   type EnvironmentPresentation,
@@ -744,78 +748,30 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  interface InstanceRow {
-    readonly instanceId: ProviderInstanceId;
-    /** Undefined for a default slot the user never configured. */
-    readonly explicitInstance: ProviderInstanceConfig | undefined;
-    readonly driver: ProviderDriverKind;
-    readonly isDefault: boolean;
-    readonly isDirty?: boolean;
-  }
+  type InstanceRow = ProviderInstanceSettingsSlot & { readonly isDirty?: boolean };
 
-  const instancesByDriver = new Map<
-    ProviderDriverKind,
-    Array<[ProviderInstanceId, ProviderInstanceConfig]>
-  >();
-  for (const [rawId, instance] of Object.entries(settings.providerInstances ?? {})) {
-    const driver = instance.driver;
-    const list = instancesByDriver.get(driver) ?? [];
-    list.push([rawId as ProviderInstanceId, instance]);
-    instancesByDriver.set(driver, list);
-  }
-
-  const rows: InstanceRow[] = [];
-  const visibleDriverKinds = new Set<ProviderDriverKind>(
-    visibleProviderSettings.map((providerSettings) => providerSettings.provider),
+  const hasDefaultInstanceByDriver = new Map(
+    visibleProviderSettings.map(
+      (providerSettings) =>
+        [providerSettings.provider, providerSettings.hasDefaultInstance] as const,
+    ),
   );
-
-  for (const providerSettings of visibleProviderSettings) {
-    const driver = providerSettings.provider;
-    const defaultInstanceId = defaultInstanceIdForDriver(driver);
-    const explicitInstance = settings.providerInstances?.[defaultInstanceId];
-    // An instance of another driver can own this id; it is listed under its own driver.
-    const slotTakenByOtherDriver =
-      explicitInstance !== undefined && explicitInstance.driver !== driver;
-    const isDirty = explicitInstance !== undefined;
-    const hasDefaultSlot = providerSettings.hasDefaultInstance || explicitInstance !== undefined;
-    if (
-      hasDefaultSlot &&
-      !slotTakenByOtherDriver &&
-      (driver === "codex" ||
-        driver === "claudeAgent" ||
+  const rows = orderProviderInstanceSettingsSlots(
+    settings.providerInstances ?? {},
+    visibleProviderSettings.map((providerSettings) => providerSettings.provider),
+  ).flatMap((slot): InstanceRow[] => {
+    if (!slot.isDefault) return [slot];
+    const isDirty = slot.explicitInstance !== undefined;
+    const hasDefaultSlot = hasDefaultInstanceByDriver.get(slot.driver) === true || isDirty;
+    return hasDefaultSlot &&
+      (slot.driver === "codex" ||
+        slot.driver === "claudeAgent" ||
         isDirty ||
-        resolveProviderInstanceEnabled(explicitInstance ?? { driver }) ||
-        defaultInstanceId === targetInstanceId)
-    ) {
-      rows.push({
-        instanceId: defaultInstanceId,
-        explicitInstance,
-        driver,
-        isDefault: true,
-        isDirty,
-      });
-    }
-    for (const [id, instance] of instancesByDriver.get(providerSettings.provider) ?? []) {
-      if (id === defaultInstanceId) continue;
-      rows.push({
-        instanceId: id,
-        explicitInstance: instance,
-        driver: instance.driver,
-        isDefault: false,
-      });
-    }
-  }
-  for (const [driver, list] of instancesByDriver) {
-    if (visibleDriverKinds.has(driver)) continue;
-    for (const [id, instance] of list) {
-      rows.push({
-        instanceId: id,
-        explicitInstance: instance,
-        driver: instance.driver,
-        isDefault: false,
-      });
-    }
-  }
+        resolveProviderInstanceEnabled(slot.explicitInstance ?? { driver: slot.driver }) ||
+        slot.instanceId === targetInstanceId)
+      ? [{ ...slot, isDirty }]
+      : [];
+  });
 
   const targetInstanceMissing =
     targetInstanceId !== undefined &&

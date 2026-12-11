@@ -256,7 +256,10 @@ export function SwarmThreadNowContent({
         ) : (
           gt`Paused · weekly quota limit reached`
         ),
-      description: swarm.limits.autoResumeOnReset
+      description: Object.keys(swarm.pausedProviders).some(
+        (providerInstanceId) =>
+          swarm.limits.providerQuotas[providerInstanceId]?.autoResumeOnReset === true,
+      )
         ? gt`Auto-resume enabled`
         : gt`Manual resume required`,
       actions: (

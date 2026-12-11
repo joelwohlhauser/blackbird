@@ -42,10 +42,19 @@ function makeFixtureSnapshot(): SwarmSnapshot {
       limits: {
         compute: { maxCpuPercent: 50, maxMemoryPercent: 60 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 75 },
-          claude: { enabled: false, softLimitPercent: 65, hardLimitPercent: 70 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 75,
+            autoResumeOnReset: true,
+          },
+          claude: {
+            enabled: false,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       },
       heartbeatIntervalSec: 180,
       nextHeartbeatAt: t2,
@@ -248,7 +257,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   expect(boardButtons[0]).toBe("Dashboard");
   expect(boardButtons[1]).toBe("Brief");
   expect(boardButtons[2]?.startsWith("Tasks")).toBe(true);
-  expect(boardButtons[3]).toBe("Agents1/1");
+  expect(boardButtons[3]).toBe("Agents1");
 
   // Channel descriptions are hidden in the left sidebar rail.
   const channelsSection = screen.container.querySelector('[data-swarm-rail-section="CHANNELS"]');
@@ -309,9 +318,6 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByText("5h session: 42% (pacing only)")).toBeVisible();
   await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();
   await expect.element(page.getByText(/Prefer Primary models for workers\./)).toBeVisible();
-  await expect
-    .element(page.getByText("Blocked: orchestrator cannot spawn chats on this provider."))
-    .toBeVisible();
   const softCapInput = page.getByLabelText("Soft cap (%)").first();
   await softCapInput.click();
   await softCapInput.fill("55");
@@ -323,6 +329,10 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
       }),
     }),
   );
+  await page.getByRole("button", { name: /^Disabled/ }).click();
+  await expect
+    .element(page.getByText("Blocked: orchestrator cannot spawn chats on this provider."))
+    .toBeVisible();
 
   // Compute tab: SVG chart and live gauges
   await page.getByRole("button", { name: "Compute" }).click();

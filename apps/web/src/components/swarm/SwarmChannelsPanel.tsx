@@ -23,6 +23,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 
 function formatRelativeReplyTime(
@@ -37,6 +38,8 @@ function formatRelativeReplyTime(
   if (diffMs < 60_000) return gt`just now`;
   return gt`${{ duration: formatDuration(diffMs, m) }} ago`;
 }
+
+const CHANNEL_PAGE_SIZE = 50;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -101,6 +104,13 @@ export function SwarmChannelsPanel({
   const compactThreadRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
   const prevChannelIdRef = useRef<string | null>(null);
+  const [feedWindow, setFeedWindow] = useState<{
+    readonly channelId: string | null;
+    readonly oldestCreatedAt: string | null;
+  }>({ channelId: null, oldestCreatedAt: null });
+  const olderLoadAnchorRef = useRef<{ readonly scrollTop: number; readonly scrollHeight: number }>(
+    null,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps relative "Last reply" timestamps fresh
   useEffect(() => {
@@ -136,6 +146,14 @@ export function SwarmChannelsPanel({
       else repliesByParentId.set(msg.parentMessageId, [msg]);
     }
   }
+
+  const anchor = feedWindow.channelId === channelId ? feedWindow.oldestCreatedAt : null;
+  const anchoredStart =
+    anchor === null ? -1 : topLevelMessages.findIndex((msg) => msg.createdAt >= anchor);
+  const feedStart =
+    anchoredStart >= 0 ? anchoredStart : Math.max(0, topLevelMessages.length - CHANNEL_PAGE_SIZE);
+  const visibleTopLevelMessages = topLevelMessages.slice(feedStart);
+  const hiddenOlderCount = feedStart;
 
   const snapshotSelectedParent = effectiveThreadId
     ? (topLevelMessages.find((msg) => msg.id === effectiveThreadId) ?? null)
@@ -198,6 +216,15 @@ export function SwarmChannelsPanel({
       el.scrollTop = el.scrollHeight;
     }
   }, [channelId, lastTopLevelId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the reader's place when older messages are prepended above the viewport
+  useLayoutEffect(() => {
+    const anchor = olderLoadAnchorRef.current;
+    const el = messagesContainerRef.current;
+    if (!anchor || !el) return;
+    olderLoadAnchorRef.current = null;
+    el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the open thread drawer to the latest reply when opened or when a new reply arrives
   useLayoutEffect(() => {
@@ -307,6 +334,17 @@ export function SwarmChannelsPanel({
     } catch {
       setLoadingMoreThreadId(null);
     }
+  };
+
+  const showOlderMessages = () => {
+    const el = messagesContainerRef.current;
+    if (hiddenOlderCount === 0 || !el || olderLoadAnchorRef.current) return;
+    olderLoadAnchorRef.current = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight };
+    setFeedWindow({
+      channelId,
+      oldestCreatedAt:
+        topLevelMessages[Math.max(0, feedStart - CHANNEL_PAGE_SIZE)]?.createdAt ?? null,
+    });
   };
 
   const renderAuthorBadges = (msgItem: BoardMessage) => {
@@ -514,9 +552,23 @@ export function SwarmChannelsPanel({
         onScroll={(event) => {
           const el = event.currentTarget;
           stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+          if (!stickToBottomRef.current && anchor === null) {
+            setFeedWindow({
+              channelId,
+              oldestCreatedAt: visibleTopLevelMessages[0]?.createdAt ?? null,
+            });
+          }
+          if (el.scrollTop < el.clientHeight) showOlderMessages();
         }}
         className="min-h-0 min-w-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden pr-1"
       >
+        {hiddenOlderCount > 0 ? (
+          <div className="flex justify-center">
+            <Button type="button" size="xs" variant="ghost" onClick={showOlderMessages}>
+              {gt`Show older messages`}
+            </Button>
+          </div>
+        ) : null}
         {topLevelMessages.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
             {channel.name === "general"
@@ -526,7 +578,7 @@ export function SwarmChannelsPanel({
                 : gt`No messages in #${{ name: channel.name }} yet.`}
           </div>
         ) : (
-          topLevelMessages.map((msgItem) => {
+          visibleTopLevelMessages.map((msgItem) => {
             const isSystem = msgItem.authorThreadId === null && msgItem.authorLabel === "System";
             if (isSystem) {
               return (
@@ -664,29 +716,13 @@ export function SwarmChannelsPanel({
         {isCompact ? (
           renderChannelFeed()
         ) : (
-          <div
-            className={`grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns,gap] duration-200 ease-out ${
-              isThreadOpen
-                ? "grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-3"
-                : "grid-cols-[minmax(0,1fr)_minmax(0,0fr)] gap-0"
-            }`}
+          <SwarmDetailSplit
+            open={isThreadOpen}
+            onClosed={() => setExitingParent(null)}
+            detail={displayParent ? renderThreadDrawer(displayParent) : null}
           >
             {renderChannelFeed()}
-            <div
-              onTransitionEnd={(event) => {
-                if (!isThreadOpen && event.target === event.currentTarget) {
-                  setExitingParent(null);
-                }
-              }}
-              className={`min-h-0 min-w-0 overflow-hidden transition-[opacity,transform] duration-200 ease-out ${
-                isThreadOpen
-                  ? "translate-x-0 opacity-100"
-                  : "pointer-events-none translate-x-2 opacity-0"
-              }`}
-            >
-              {displayParent ? renderThreadDrawer(displayParent) : null}
-            </div>
-          </div>
+          </SwarmDetailSplit>
         )}
       </div>
 

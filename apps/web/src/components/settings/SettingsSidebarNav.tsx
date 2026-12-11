@@ -27,7 +27,6 @@ import {
   LayersIcon,
   KeyRoundIcon,
   MicIcon,
-  NetworkIcon,
   PaletteIcon,
   PlugIcon,
   SearchIcon,
@@ -45,6 +44,7 @@ import { T, useGT, useMessages } from "gt-react";
 
 import { cn } from "../../lib/utils";
 import { useFailedScheduledTaskCount } from "../../hooks/useFailedScheduledTaskCount";
+import { GraphStarIcon } from "../Icons";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -121,7 +121,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/browser": GlobeIcon,
   "/settings/devices": SmartphoneIcon,
   "/settings/scheduled-tasks": CalendarClockIcon,
-  "/settings/swarms": NetworkIcon,
+  "/settings/swarms": GraphStarIcon,
   "/settings/source-control": GitBranchIcon,
   "/settings/skills": BoxIcon,
   "/settings/worktrees": FolderTreeIcon,

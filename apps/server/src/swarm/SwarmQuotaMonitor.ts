@@ -118,6 +118,7 @@ const DEFAULT_PROVIDER_POLICY: SwarmProviderQuotaPolicy = {
   enabled: false,
   softLimitPercent: 65,
   hardLimitPercent: 70,
+  autoResumeOnReset: true,
 };
 
 export class SwarmQuotaMonitor extends Context.Service<
@@ -1120,7 +1121,8 @@ const make = Effect.gen(function* () {
           clearedByLimitRaise ||
           clearedByBurn ||
           clearedRateLimit ||
-          (clearedByReset && swarm.limits.autoResumeOnReset)
+          (clearedByReset &&
+            swarm.limits.providerQuotas[quota.providerInstanceId]?.autoResumeOnReset === true)
         ) {
           delete nextPaused[quota.providerInstanceId];
           if (quota.enabled) {
@@ -1426,7 +1428,10 @@ const make = Effect.gen(function* () {
     ) {
       return false;
     }
-    return quotas.some((q) => q.enabled && q.state === "ok");
+    return quotas.some(
+      (q) =>
+        q.enabled && q.state === "ok" && swarm.pausedProviders[q.providerInstanceId] === undefined,
+    );
   });
 
   const checkSpawnAdmission = Effect.fn("SwarmQuotaMonitor.checkSpawnAdmission")(function* (
@@ -1458,6 +1463,12 @@ const make = Effect.gen(function* () {
       return yield* new SwarmRequestError({
         code: "provider_blocked",
         message: `Provider "${quota.label}" is unavailable on this environment.`,
+      });
+    }
+    if (swarm.pausedProviders[providerInstanceId] !== undefined) {
+      return yield* new SwarmRequestError({
+        code: "budget_exceeded",
+        message: `Provider "${quota.label}" is currently paused for this swarm.`,
       });
     }
     if (model && quota.burnActive && quota.burnTarget?.accountKey != null) {

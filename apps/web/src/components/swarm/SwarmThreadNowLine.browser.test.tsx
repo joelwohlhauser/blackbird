@@ -42,9 +42,13 @@ function makeSnapshot(overrides?: {
       limits: {
         compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: overrides?.autoResumeOnReset ?? true,
+          },
         },
-        autoResumeOnReset: overrides?.autoResumeOnReset ?? true,
       },
       heartbeatIntervalSec: 180,
       nextHeartbeatAt,

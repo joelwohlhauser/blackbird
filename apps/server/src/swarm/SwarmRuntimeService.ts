@@ -18,9 +18,7 @@ import {
   CommandId,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
-  DEFAULT_SWARM_HARD_QUOTA_PERCENT,
   DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC,
-  DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   IsoDateTime,
   MessageId,
@@ -1366,13 +1364,7 @@ const make = Effect.gen(function* () {
       rootShell?.providerInstanceId
         ? {
             ...baseLimits,
-            providerQuotas: {
-              [rootShell.providerInstanceId]: {
-                enabled: true,
-                softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
-                hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
-              },
-            },
+            providerQuotas: defaultSwarmLimits(rootShell.providerInstanceId).providerQuotas,
           }
         : baseLimits;
     const created = yield* boardStore.createSwarm({
@@ -2554,12 +2546,24 @@ const make = Effect.gen(function* () {
             : IsoDateTime.make(
                 DateTime.formatIso(DateTime.makeUnsafe(nowMs + advisorIntervalSec * 1000)),
               );
+        const recoveredProviderIds = new Set(
+          (yield* quotaMonitor.getProviderQuotas(swarm))
+            .filter(
+              (quota) =>
+                quota.weeklyUsedPercent !== null &&
+                (quota.state === "ok" || quota.state === "soft_limited"),
+            )
+            .map((quota) => quota.providerInstanceId),
+        );
         yield* boardStore.updateSwarmState({
           swarmId: swarm.id,
           status: "running",
           nextHeartbeatAt,
           nextAdvisorAt,
           completionSummary: null,
+          pausedProviders: Object.fromEntries(
+            Object.entries(swarm.pausedProviders).filter(([id]) => !recoveredProviderIds.has(id)),
+          ),
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, true);
         yield* syncTightestComputeLimits();
@@ -3074,12 +3078,6 @@ const make = Effect.gen(function* () {
       const targetProviderId =
         targetShell.providerInstanceId ?? targetShell.modelSelection?.instanceId ?? null;
       if (targetProviderId) {
-        if (swarm.pausedProviders[targetProviderId] !== undefined) {
-          return yield* new SwarmRequestError({
-            code: "budget_exceeded",
-            message: `Provider "${targetProviderId}" is currently paused for this swarm.`,
-          });
-        }
         yield* quotaMonitor.checkSpawnAdmission(
           swarm,
           targetProviderId,

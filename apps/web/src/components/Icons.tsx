@@ -1,6 +1,21 @@
+import { createLucideIcon } from "lucide-react";
 import React, { type SVGProps, useId } from "react";
 import { cn } from "~/lib/utils";
 export type Icon = React.FC<SVGProps<SVGSVGElement>>;
+
+export const GraphStarIcon = createLucideIcon("graph-star", [
+  ["path", { d: "m12.342 9.316 1.764-3.527", key: "top-edge" }],
+  ["path", { d: "m12.59 14.545 2.35 3.759", key: "bottom-edge" }],
+  ["path", { d: "m13.982 12.332 4.03.447", key: "right-edge" }],
+  ["path", { d: "M5.414 17.586 8.88 14.12", key: "bottom-left-edge" }],
+  ["path", { d: "M9.025 9.742 5.317 5.505", key: "top-left-edge" }],
+  ["circle", { cx: "11", cy: "12", r: "3", key: "hub" }],
+  ["circle", { cx: "15", cy: "4", r: "2", key: "top-node" }],
+  ["circle", { cx: "16", cy: "20", r: "2", key: "bottom-node" }],
+  ["circle", { cx: "20", cy: "13", r: "2", key: "right-node" }],
+  ["circle", { cx: "4", cy: "19", r: "2", key: "bottom-left-node" }],
+  ["circle", { cx: "4", cy: "4", r: "2", key: "top-left-node" }],
+]);
 
 export const UltrafastIcon: Icon = (props) => (
   <svg viewBox="0 0 24 24" fill="currentColor" {...props}>

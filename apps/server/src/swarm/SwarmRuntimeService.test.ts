@@ -2740,7 +2740,12 @@ it.effect(
             ...defaultSwarmLimits(),
             compute: { maxCpuPercent: 80, maxMemoryPercent: 80 },
             providerQuotas: {
-              codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+              codex: {
+                enabled: true,
+                softLimitPercent: 65,
+                hardLimitPercent: 70,
+                autoResumeOnReset: true,
+              },
             },
           },
         });
@@ -2755,7 +2760,12 @@ it.effect(
             ...defaultSwarmLimits(),
             compute: { maxCpuPercent: 50, maxMemoryPercent: 80 },
             providerQuotas: {
-              codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+              codex: {
+                enabled: true,
+                softLimitPercent: 65,
+                hardLimitPercent: 70,
+                autoResumeOnReset: true,
+              },
             },
           },
         });
@@ -2802,7 +2812,12 @@ it.effect(
                 ...defaultSwarmLimits(),
                 compute: { maxCpuPercent: 40, maxMemoryPercent: 80 },
                 providerQuotas: {
-                  codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+                  codex: {
+                    enabled: true,
+                    softLimitPercent: 65,
+                    hardLimitPercent: 70,
+                    autoResumeOnReset: true,
+                  },
                 },
               },
             });
@@ -3455,7 +3470,12 @@ it.effect("enforces swarm budget admission before launching the Advisor", () =>
         limits: {
           ...defaultSwarmLimits(),
           providerQuotas: {
-            codex: { enabled: true, softLimitPercent: 60, hardLimitPercent: 80 },
+            codex: {
+              enabled: true,
+              softLimitPercent: 60,
+              hardLimitPercent: 80,
+              autoResumeOnReset: true,
+            },
           },
         },
       });
@@ -3844,7 +3864,12 @@ it.effect(
           limits: {
             ...baseLimits,
             providerQuotas: {
-              codex: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
+              codex: {
+                enabled: true,
+                softLimitPercent: 85,
+                hardLimitPercent: 90,
+                autoResumeOnReset: true,
+              },
             },
           },
         });
@@ -3863,7 +3888,12 @@ it.effect(
           limits: {
             ...baseLimits,
             providerQuotas: {
-              codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 90 },
+              codex: {
+                enabled: true,
+                softLimitPercent: 65,
+                hardLimitPercent: 90,
+                autoResumeOnReset: true,
+              },
             },
           },
         });
@@ -3876,7 +3906,12 @@ it.effect(
           limits: {
             ...baseLimits,
             providerQuotas: {
-              codex: { enabled: true, softLimitPercent: 85, hardLimitPercent: 90 },
+              codex: {
+                enabled: true,
+                softLimitPercent: 85,
+                hardLimitPercent: 90,
+                autoResumeOnReset: true,
+              },
             },
           },
         });
@@ -3890,6 +3925,64 @@ it.effect(
         assert.notInclude(sends3.at(-1)?.text ?? "", "Idle with available quota and compute");
       }).pipe(Effect.provide(h.layer));
     }),
+);
+
+it.effect("keeps a hard-cap pause on resume while the provider has no weekly reading", () =>
+  Effect.gen(function* () {
+    const unreadProvider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      status: "ready",
+      enabled: true,
+      installed: true,
+      availability: "available",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-03T12:00:00.000Z",
+      version: "1.0.0",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const h = makeRuntimeHarness({ extraProviders: [unreadProvider] });
+    return yield* Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const store = yield* BoardStore;
+      const created = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Unread Resume Swarm",
+        limits: defaultSwarmLimits(),
+      });
+      const swarmId = created.swarm.id;
+      yield* runtime.updateLimits({
+        swarmId,
+        limits: {
+          ...defaultSwarmLimits(),
+          providerQuotas: {
+            claudeAgent: {
+              enabled: true,
+              softLimitPercent: 80,
+              hardLimitPercent: 90,
+              autoResumeOnReset: false,
+            },
+          },
+        },
+      });
+      yield* store.updateSwarmState({
+        swarmId,
+        pausedProviders: {
+          claudeAgent: {
+            reason: "hard_limit",
+            resetsAt: IsoDateTime.make("2026-01-03T00:00:00.000Z"),
+            pausedAt: IsoDateTime.make("2026-01-02T12:00:00.000Z"),
+          },
+        },
+      });
+      const resumed = yield* runtime.control({ swarmId, action: "resume", skipSelfWake: true });
+      assert.isDefined(resumed.swarm.pausedProviders.claudeAgent);
+    }).pipe(Effect.provide(h.layer));
+  }),
 );
 
 it.effect(
@@ -3942,8 +4035,18 @@ it.effect(
             limits: {
               ...baseLimits,
               providerQuotas: {
-                codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
-                claudeAgent: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+                codex: {
+                  enabled: true,
+                  softLimitPercent: 80,
+                  hardLimitPercent: 90,
+                  autoResumeOnReset: true,
+                },
+                claudeAgent: {
+                  enabled: true,
+                  softLimitPercent: 80,
+                  hardLimitPercent: 90,
+                  autoResumeOnReset: true,
+                },
               },
             },
           });
@@ -4042,8 +4145,18 @@ it.effect(
             limits: {
               ...baseLimits,
               providerQuotas: {
-                codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
-                claudeAgent: { enabled: false, softLimitPercent: 80, hardLimitPercent: 90 },
+                codex: {
+                  enabled: true,
+                  softLimitPercent: 80,
+                  hardLimitPercent: 90,
+                  autoResumeOnReset: true,
+                },
+                claudeAgent: {
+                  enabled: false,
+                  softLimitPercent: 80,
+                  hardLimitPercent: 90,
+                  autoResumeOnReset: true,
+                },
               },
             },
           });
@@ -4118,8 +4231,18 @@ it.effect(
             limits: {
               ...baseLimits,
               providerQuotas: {
-                codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
-                claudeAgent: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+                codex: {
+                  enabled: true,
+                  softLimitPercent: 80,
+                  hardLimitPercent: 90,
+                  autoResumeOnReset: true,
+                },
+                claudeAgent: {
+                  enabled: true,
+                  softLimitPercent: 80,
+                  hardLimitPercent: 90,
+                  autoResumeOnReset: false,
+                },
               },
             },
           });
@@ -4128,7 +4251,7 @@ it.effect(
             pausedProviders: {
               claudeAgent: {
                 reason: "hard_limit",
-                resetsAt: IsoDateTime.make("2026-01-10T00:00:00.000Z"),
+                resetsAt: IsoDateTime.make("2026-01-03T00:00:00.000Z"),
                 pausedAt: IsoDateTime.make("2026-01-03T12:00:00.000Z"),
               },
             },
@@ -4144,6 +4267,9 @@ it.effect(
           const afterPausedPost = yield* Ref.get(h.sendsRef);
           assert.isTrue(afterPausedPost.some((s) => s.threadId === activeWorker.threadId));
           assert.isFalse(afterPausedPost.some((s) => s.threadId === disabledWorker.threadId));
+
+          const resumed = yield* runtime.control({ swarmId, action: "resume", skipSelfWake: true });
+          assert.deepEqual(resumed.swarm.pausedProviders, {});
         }),
       ).pipe(Effect.provide(h.layer));
     }),
@@ -4587,8 +4713,18 @@ it.effect(
           limits: {
             ...defaultSwarmLimits(),
             providerQuotas: {
-              codex: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
-              claudeAgent: { enabled: true, softLimitPercent: 80, hardLimitPercent: 90 },
+              codex: {
+                enabled: true,
+                softLimitPercent: 80,
+                hardLimitPercent: 90,
+                autoResumeOnReset: true,
+              },
+              claudeAgent: {
+                enabled: true,
+                softLimitPercent: 80,
+                hardLimitPercent: 90,
+                autoResumeOnReset: true,
+              },
             },
           },
         });

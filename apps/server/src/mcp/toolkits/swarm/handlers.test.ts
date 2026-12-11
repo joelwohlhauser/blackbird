@@ -824,8 +824,18 @@ it.effect(
         limits: {
           ...defaultSwarmLimits(),
           providerQuotas: {
-            codex: { enabled: true, softLimitPercent: 60, hardLimitPercent: 75 },
-            claude: { enabled: false, softLimitPercent: 60, hardLimitPercent: 75 },
+            codex: {
+              enabled: true,
+              softLimitPercent: 60,
+              hardLimitPercent: 75,
+              autoResumeOnReset: true,
+            },
+            claude: {
+              enabled: false,
+              softLimitPercent: 60,
+              hardLimitPercent: 75,
+              autoResumeOnReset: true,
+            },
           },
         },
         heartbeatIntervalSec: 180,

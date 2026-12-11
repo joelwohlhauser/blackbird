@@ -6,6 +6,7 @@ import {
   type ModelSelection,
   type ProjectId,
   type ProviderDriverKind,
+  type ProviderInstanceConfig,
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderModel,
@@ -218,6 +219,47 @@ function sortProviderInstanceEntries(
     sorted.push(...defaults, ...customs);
   }
   return sorted;
+}
+
+export interface ProviderInstanceSettingsSlot {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly explicitInstance: ProviderInstanceConfig | undefined;
+  readonly isDefault: boolean;
+}
+
+export function orderProviderInstanceSettingsSlots(
+  providerInstances: ServerSettings["providerInstances"],
+  driverKinds: ReadonlyArray<ProviderDriverKind>,
+): ReadonlyArray<ProviderInstanceSettingsSlot> {
+  const instancesByDriver = new Map<ProviderDriverKind, ProviderInstanceSettingsSlot[]>();
+  for (const [rawId, instance] of Object.entries(providerInstances)) {
+    const slots = instancesByDriver.get(instance.driver) ?? [];
+    slots.push({
+      instanceId: ProviderInstanceId.make(rawId),
+      driver: instance.driver,
+      explicitInstance: instance,
+      isDefault: false,
+    });
+    instancesByDriver.set(instance.driver, slots);
+  }
+  const slots: ProviderInstanceSettingsSlot[] = [];
+  for (const driver of driverKinds) {
+    const defaultInstanceId = defaultInstanceIdForDriver(driver);
+    const explicitInstance = providerInstances[defaultInstanceId];
+    // An instance of another driver can own this id; it is listed under its own driver.
+    if (explicitInstance === undefined || explicitInstance.driver === driver) {
+      slots.push({ instanceId: defaultInstanceId, driver, explicitInstance, isDefault: true });
+    }
+    for (const slot of instancesByDriver.get(driver) ?? []) {
+      if (slot.instanceId !== defaultInstanceId) slots.push(slot);
+    }
+  }
+  const knownDrivers = new Set(driverKinds);
+  for (const [driver, driverSlots] of instancesByDriver) {
+    if (!knownDrivers.has(driver)) slots.push(...driverSlots);
+  }
+  return slots;
 }
 
 function getProviderInstanceEntry(

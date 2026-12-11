@@ -113,9 +113,13 @@ it("tracks orchestrator model selection changes until providers are manually cus
       limits: {
         compute: { maxCpuPercent: 40, maxMemoryPercent: 60 },
         providerQuotas: {
-          antigravity: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          antigravity: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       },
       customizedProviders: false,
     },
@@ -131,10 +135,19 @@ it("tracks orchestrator model selection changes until providers are manually cus
       limits: {
         compute: { maxCpuPercent: 40, maxMemoryPercent: 60 },
         providerQuotas: {
-          antigravity: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
-          claude: { enabled: true, softLimitPercent: 50, hardLimitPercent: 60 },
+          antigravity: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 70,
+            autoResumeOnReset: true,
+          },
+          claude: {
+            enabled: true,
+            softLimitPercent: 50,
+            hardLimitPercent: 60,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       },
       customizedProviders: true,
     },
@@ -177,10 +190,19 @@ it("summarizes model policy buckets per provider and displays bucket hints insid
       limits={{
         compute: { maxCpuPercent: 50, maxMemoryPercent: 60 },
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 75 },
-          claude: { enabled: true, softLimitPercent: 65, hardLimitPercent: 75 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 75,
+            autoResumeOnReset: true,
+          },
+          claude: {
+            enabled: true,
+            softLimitPercent: 65,
+            hardLimitPercent: 75,
+            autoResumeOnReset: true,
+          },
         },
-        autoResumeOnReset: true,
       }}
       providerInstanceEntries={entries}
       orchestratorInstanceId={ProviderInstanceId.make("codex")}

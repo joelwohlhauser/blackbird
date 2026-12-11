@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
   DEFAULT_SWARM_DEFAULTS,
   DEFAULT_SWARM_HARD_QUOTA_PERCENT,
   DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
@@ -16,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
-import { NetworkIcon, PauseIcon, PlayIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
+import { PauseIcon, PlayIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { resolveDraftSwarmLimits, useComposerDraftStore } from "~/composerDraftStore";
@@ -34,6 +35,7 @@ import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
+import { GraphStarIcon } from "../Icons";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
 function clampPercent(raw: number, fallback: number, min = 0): number {
@@ -153,6 +155,7 @@ export function SwarmLimitsEditor({
       enabled: false,
       softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
       hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+      autoResumeOnReset: DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
     };
     const soft = patch.softLimitPercent ?? existing.softLimitPercent;
     const hard = Math.max(soft, patch.hardLimitPercent ?? existing.hardLimitPercent);
@@ -165,6 +168,7 @@ export function SwarmLimitsEditor({
             enabled: patch.enabled ?? existing.enabled,
             softLimitPercent: soft,
             hardLimitPercent: hard,
+            autoResumeOnReset: existing.autoResumeOnReset,
             ...(existing.burnTarget !== undefined && (patch.enabled ?? existing.enabled)
               ? { burnTarget: existing.burnTarget }
               : {}),
@@ -254,6 +258,7 @@ export function SwarmLimitsEditor({
                 enabled: true,
                 softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
                 hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+                autoResumeOnReset: DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
               };
               const isOrchestrator = entry.instanceId === orchestratorInstanceId;
               const bucketHint = summarizeProviderModelBuckets(
@@ -399,22 +404,6 @@ export function SwarmLimitsEditor({
           </div>
         ) : null}
       </div>
-
-      <label
-        data-slot="label"
-        className="-mx-1.5 flex cursor-pointer select-none items-center justify-between gap-2 rounded-md border-t border-border/50 px-1.5 pt-2 pb-0.5 transition-colors hover:bg-accent/50"
-      >
-        <span className="text-2xs text-muted-foreground">{gt`Auto-resume on weekly reset`}</span>
-        <Switch
-          checked={limits.autoResumeOnReset}
-          onCheckedChange={(checked) =>
-            onChange(
-              { ...limits, autoResumeOnReset: Boolean(checked) },
-              { providersChanged: false },
-            )
-          }
-        />
-      </label>
     </div>
   );
 }
@@ -459,7 +448,7 @@ function DraftSwarmOptionsPicker({
           />
         }
       >
-        <ComposerControlIcon icon={NetworkIcon} className={enabled ? "text-warning" : undefined} />
+        <ComposerControlIcon icon={GraphStarIcon} />
         <span data-composer-control-label="">{gt`Swarm`}</span>
         {enabled ? <span className="size-1.5 rounded-full bg-warning" /> : null}
       </PopoverTrigger>
@@ -571,7 +560,7 @@ function LiveSwarmOptionsPickerSubscribed({
           />
         }
       >
-        <ComposerControlIcon icon={NetworkIcon} className="text-warning" />
+        <ComposerControlIcon icon={GraphStarIcon} />
         <span data-composer-control-label="">{gt`Swarm`}</span>
         <span
           className={cn(

@@ -20,7 +20,6 @@ import {
   Globe2,
   MessageSquare,
   MessagesSquare,
-  NetworkIcon,
   Plus,
   Smartphone,
   TerminalSquare,
@@ -62,7 +61,7 @@ import {
 
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import { IssueGlyph } from "./issue/issuePresentation";
-import { AndroidIcon, AppleIcon, GitHubIcon, LinearIcon } from "./Icons";
+import { AndroidIcon, AppleIcon, GitHubIcon, GraphStarIcon, LinearIcon } from "./Icons";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
@@ -256,7 +255,7 @@ export function SurfaceIcon({
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
     case "swarm":
-      return <NetworkIcon className="size-3 shrink-0 text-warning" />;
+      return <GraphStarIcon className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
   }
@@ -518,9 +517,10 @@ function WorkspaceSurfaceTab(props: {
       onMouseUp={preventTabMiddleButtonDefault}
       onAuxClick={(event) => props.onAuxClick(event, props.surface)}
       onContextMenu={(event) => props.onContextMenu(event, props.surface)}
+      onClick={() => props.onActivate(props.surface)}
       className={cn(
         TAB_BASE_CLASS,
-        "pr-2.5 pl-2",
+        "cursor-pointer pr-2.5 pl-2",
         tabStateClass(props.active),
         isDragging && "opacity-40",
       )}
@@ -551,7 +551,10 @@ function WorkspaceSurfaceTab(props: {
           type="button"
           className="group/close relative flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
           aria-label={gt`Close ${{ title }}`}
-          onClick={() => props.onCloseSurface(props.surface)}
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onCloseSurface(props.surface);
+          }}
         >
           <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
             <SurfaceIcon
@@ -606,7 +609,6 @@ function WorkspaceSurfaceTab(props: {
             <button
               type="button"
               className="flex min-w-0 flex-1 cursor-pointer items-center self-stretch"
-              onClick={() => props.onActivate(props.surface)}
               onDoubleClick={() => {
                 if (isPreviewFileSurface(props.surface)) {
                   props.onKeepFile?.(props.surface.relativePath);

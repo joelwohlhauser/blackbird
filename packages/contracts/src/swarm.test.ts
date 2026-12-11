@@ -116,7 +116,11 @@ describe("swarm thread tags", () => {
       projectId: ProjectId.make("project-123"),
       title: "Remote swarm",
       status: "running" as const,
-      limits: defaultSwarmLimits(),
+      limits: {
+        compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
+        providerQuotas: { codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 } },
+        autoResumeOnReset: false,
+      },
       heartbeatIntervalSec: 180,
       nextHeartbeatAt: null,
       pausedProviders: {},
@@ -130,6 +134,7 @@ describe("swarm thread tags", () => {
     expect(decodedLegacy.dashboardHtml).toBeNull();
     expect(decodedLegacy.dashboardUpdatedAt).toBeNull();
     expect(decodedLegacy.dashboardUpdateCount).toBe(0);
+    expect(decodedLegacy.limits).toEqual(defaultSwarmLimits("codex"));
 
     const decodedModern = decodeSwarmRecord({
       ...baseRecord,
@@ -156,8 +161,14 @@ describe("swarm thread tags", () => {
     expect(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC).toBe(7200);
     expect(defaultSwarmLimits("codex")).toEqual({
       compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
-      providerQuotas: { codex: { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 } },
-      autoResumeOnReset: true,
+      providerQuotas: {
+        codex: {
+          enabled: true,
+          softLimitPercent: 65,
+          hardLimitPercent: 70,
+          autoResumeOnReset: true,
+        },
+      },
     });
   });
 });

@@ -67,6 +67,46 @@ function buildDefaultCustomTimeRange(
   };
 }
 
+const VIEW_WIDTH = 1000;
+const VIEW_HEIGHT = 100;
+const Y_TICK_STEPS = [5, 10, 20, 25] as const;
+const MAX_Y_INTERVALS = 5;
+const THRESHOLD_LABEL_HEIGHT = 12;
+
+interface PercentScale {
+  readonly lo: number;
+  readonly hi: number;
+  readonly ticks: ReadonlyArray<number>;
+}
+
+function fitPercentScale(values: ReadonlyArray<number>): PercentScale {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const value of values) {
+    const clamped = Math.max(0, Math.min(100, value));
+    if (clamped < min) min = clamped;
+    if (clamped > max) max = clamped;
+  }
+  if (min > max) return { lo: 0, hi: 100, ticks: [0, 25, 50, 75, 100] };
+  const pad = Math.max(2, (max - min) * 0.08);
+  for (const step of Y_TICK_STEPS) {
+    const lo = Math.max(0, Math.floor((min - pad) / step) * step);
+    const hi = Math.min(100, Math.ceil((max + pad) / step) * step);
+    if ((hi - lo) / step <= MAX_Y_INTERVALS) {
+      return {
+        lo,
+        hi,
+        ticks: Array.from({ length: (hi - lo) / step + 1 }, (_, index) => lo + index * step),
+      };
+    }
+  }
+  return { lo: 0, hi: 100, ticks: [0, 25, 50, 75, 100] };
+}
+
+function isFiniteValue(value: number | null | undefined): value is number {
+  return value !== null && value !== undefined && Number.isFinite(value);
+}
+
 export function SwarmMetricChart({
   title,
   subtitle,
@@ -74,7 +114,7 @@ export function SwarmMetricChart({
   series,
   thresholds = [],
   emptyLabel,
-  height = 176,
+  height = 168,
   timeRange,
   onTimeRangeChange,
 }: {
@@ -90,14 +130,6 @@ export function SwarmMetricChart({
 }) {
   const gt = useGT();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-
-  const width = 640;
-  const padLeft = 36;
-  const padRight = 14;
-  const padTop = 14;
-  const padBottom = 24;
-  const plotWidth = width - padLeft - padRight;
-  const plotHeight = height - padTop - padBottom;
 
   const parsedTimestamps = timestamps.map((ts) => Date.parse(ts));
   const latestSampleMs = parsedTimestamps.reduce(
@@ -145,24 +177,27 @@ export function SwarmMetricChart({
   const timeSpanMs = maxMs - minMs;
   const includeDateOnAxis = timeSpanMs > 20 * 60 * 60 * 1000;
 
-  const xForVisibleIndex = (visiblePos: number): number => {
-    if (visibleIndices.length <= 1) {
-      return padLeft + plotWidth / 2;
-    }
+  const xFraction = (visiblePos: number): number => {
+    if (visibleIndices.length <= 1) return 0.5;
     if (timeSpanMs > 0) {
       const ms = visibleMs[visiblePos]!;
-      if (Number.isFinite(ms)) {
-        return padLeft + ((ms - minMs) / timeSpanMs) * plotWidth;
-      }
+      if (Number.isFinite(ms)) return (ms - minMs) / timeSpanMs;
     }
-    return padLeft + (visiblePos / (visibleIndices.length - 1)) * plotWidth;
+    return visiblePos / (visibleIndices.length - 1);
   };
 
-  const hasPoints =
-    visibleIndices.length > 0 &&
-    series.some((s) =>
-      visibleIndices.some((idx) => s.values[idx] !== null && s.values[idx] !== undefined),
-    );
+  const visibleValues: Array<number> = [];
+  for (const entry of series) {
+    for (const idx of visibleIndices) {
+      const value = entry.values[idx];
+      if (isFiniteValue(value)) visibleValues.push(value);
+    }
+  }
+  const hasPoints = visibleValues.length > 0;
+  const scale = fitPercentScale([...visibleValues, ...thresholds.map((t) => t.value)]);
+  const yFraction = (value: number): number =>
+    1 - (Math.max(scale.lo, Math.min(scale.hi, value)) - scale.lo) / (scale.hi - scale.lo);
+  const percentStyle = (fraction: number) => `${(fraction * 100).toFixed(3)}%`;
 
   const paths = series.map((entry) => {
     const segments: Array<string> = [];
@@ -171,20 +206,20 @@ export function SwarmMetricChart({
     let active = false;
     for (let pos = 0; pos < visibleIndices.length; pos++) {
       const value = entry.values[visibleIndices[pos]!];
-      if (value === null || value === undefined || !Number.isFinite(value)) {
+      if (!isFiniteValue(value)) {
         active = false;
         continue;
       }
-      const x = xForVisibleIndex(pos);
-      const clamped = Math.max(0, Math.min(100, value));
-      const y = padTop + plotHeight - (clamped / 100) * plotHeight;
+      const x = xFraction(pos);
+      const y = yFraction(value);
       const nextVal =
         pos + 1 < visibleIndices.length ? entry.values[visibleIndices[pos + 1]!] : null;
-      const hasNext = nextVal !== null && nextVal !== undefined && Number.isFinite(nextVal);
-      if (!active && !hasNext) {
+      if (!active && !isFiniteValue(nextVal)) {
         isolatedPoints.push({ x, y, pos });
       }
-      segments.push(`${active ? "L" : "M"} ${x.toFixed(1)} ${y.toFixed(1)}`);
+      segments.push(
+        `${active ? "L" : "M"} ${(x * VIEW_WIDTH).toFixed(2)} ${(y * VIEW_HEIGHT).toFixed(2)}`,
+      );
       active = true;
     }
     return {
@@ -192,6 +227,28 @@ export function SwarmMetricChart({
       d: segments.join(" "),
       isolatedPoints,
     };
+  });
+
+  const endLabelTops: Array<number> = [];
+  const startLabelTops: Array<number> = [];
+  const collides = (tops: ReadonlyArray<number>, top: number) =>
+    tops.some((other) => Math.abs(other - top) < THRESHOLD_LABEL_HEIGHT);
+  const thresholdMarks = thresholds.map((t) => {
+    const lineTop = yFraction(t.value) * height;
+    const above = lineTop - THRESHOLD_LABEL_HEIGHT;
+    const preferredTop = above >= 0 ? above : lineTop + 1;
+    let align: "start" | "end" = "end";
+    let labelTop = preferredTop;
+    if (!collides(endLabelTops, preferredTop)) {
+      endLabelTops.push(preferredTop);
+    } else if (!collides(startLabelTops, preferredTop)) {
+      align = "start";
+      startLabelTops.push(preferredTop);
+    } else {
+      labelTop = Math.min(height - THRESHOLD_LABEL_HEIGHT, lineTop + 1);
+      endLabelTops.push(labelTop);
+    }
+    return { ...t, lineTop, labelTop, align };
   });
 
   const firstTime =
@@ -203,7 +260,7 @@ export function SwarmMetricChart({
       ? formatAxisTime(minMs + timeSpanMs / 2, includeDateOnAxis)
       : "";
   const lastTime =
-    lastVisibleMs !== undefined && Number.isFinite(lastVisibleMs)
+    lastVisibleMs !== undefined && Number.isFinite(lastVisibleMs) && visibleIndices.length > 1
       ? formatAxisTime(lastVisibleMs, includeDateOnAxis)
       : "";
 
@@ -212,11 +269,8 @@ export function SwarmMetricChart({
       ? hoveredIdx
       : null;
   const activeHoverOriginalIdx = activeHoverPos !== null ? visibleIndices[activeHoverPos]! : null;
-  const activeHoverX = activeHoverPos !== null ? xForVisibleIndex(activeHoverPos) : null;
+  const activeHoverX = activeHoverPos !== null ? xFraction(activeHoverPos) : null;
   const activeHoverMs = activeHoverPos !== null ? visibleMs[activeHoverPos]! : null;
-
-  const isFiniteValue = (value: number | null | undefined): value is number =>
-    value !== null && value !== undefined && Number.isFinite(value);
 
   const legendValue = (entry: SwarmChartSeries): number | null => {
     if (activeHoverOriginalIdx !== null) {
@@ -234,10 +288,6 @@ export function SwarmMetricChart({
     activeHoverX !== null && activeHoverMs !== null && Number.isFinite(activeHoverMs)
       ? formatAxisTime(activeHoverMs, includeDateOnAxis)
       : null;
-  const hoverTimeLabelX =
-    activeHoverX !== null
-      ? Math.max(padLeft + 48, Math.min(width - padRight - 48, activeHoverX))
-      : 0;
 
   const handlePresetChange = (nextValues: ReadonlyArray<string>) => {
     if (!onTimeRangeChange) return;
@@ -253,52 +303,48 @@ export function SwarmMetricChart({
     });
   };
 
+  const handlePlotMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (visibleIndices.length === 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0) return;
+    const pointerFraction = (event.clientX - bounds.left) / bounds.width;
+    let bestPos = 0;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let pos = 0; pos < visibleIndices.length; pos++) {
+      const dist = Math.abs(xFraction(pos) - pointerFraction);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPos = pos;
+      }
+    }
+    setHoveredIdx(bestPos);
+  };
+
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg border border-border/70 bg-card/50 p-3.5">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="@container/swarm-chart min-w-0 overflow-hidden rounded-lg border border-border/70 bg-card/50 p-3.5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h4 className="text-xs font-medium text-foreground">{title}</h4>
           {subtitle ? <p className="text-2xs text-muted-foreground">{subtitle}</p> : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          {timeRange && onTimeRangeChange ? (
-            <ToggleGroup
-              variant="segmented"
-              value={[timeRange.preset]}
-              onValueChange={handlePresetChange}
-              aria-label={gt`Chart time range`}
-            >
-              {(["1h", "6h", "24h", "7d", "all", "custom"] as const).map((preset) => (
-                <Toggle key={preset} value={preset}>
-                  {preset === "all" ? gt`All` : preset === "custom" ? gt`Custom` : preset}
-                </Toggle>
-              ))}
-            </ToggleGroup>
-          ) : null}
-          <div className="flex flex-wrap items-center gap-3">
-            {series.map((s) => {
-              const value = legendValue(s);
-              return (
-                <span
-                  key={s.id}
-                  className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground"
-                >
-                  <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
-                  <span>{s.label}</span>
-                  {value !== null ? (
-                    <span className="min-w-[6ch] tabular-nums text-foreground">
-                      {value.toFixed(1)}%
-                    </span>
-                  ) : null}
-                </span>
-              );
-            })}
-          </div>
-        </div>
+        {timeRange && onTimeRangeChange ? (
+          <ToggleGroup
+            variant="segmented"
+            value={[timeRange.preset]}
+            onValueChange={handlePresetChange}
+            aria-label={gt`Chart time range`}
+          >
+            {(["1h", "6h", "24h", "7d", "all", "custom"] as const).map((preset) => (
+              <Toggle key={preset} value={preset}>
+                {preset === "all" ? gt`All` : preset === "custom" ? gt`Custom` : preset}
+              </Toggle>
+            ))}
+          </ToggleGroup>
+        ) : null}
       </div>
 
       {timeRange?.preset === "custom" && onTimeRangeChange ? (
-        <div className="mb-2.5 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
           <label className="inline-flex items-center gap-1.5">
             <span>{gt`From`}</span>
             <Input
@@ -344,221 +390,160 @@ export function SwarmMetricChart({
             : emptyLabel}
         </div>
       ) : (
-        <div className="relative">
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="w-full overflow-visible select-none"
-            style={{ height }}
-            role="img"
-            aria-label={title}
-            onMouseMove={(event) => {
-              if (visibleIndices.length === 0) return;
-              const svg = event.currentTarget;
-              const ctm = svg.getScreenCTM();
-              let svgX: number;
-              if (ctm) {
-                const point = svg.createSVGPoint();
-                point.x = event.clientX;
-                point.y = event.clientY;
-                svgX = point.matrixTransform(ctm.inverse()).x;
-              } else {
-                const rect = svg.getBoundingClientRect();
-                if (rect.width <= 0) return;
-                svgX = ((event.clientX - rect.left) / rect.width) * width;
-              }
-              let bestPos = 0;
-              let bestDist = Number.POSITIVE_INFINITY;
-              for (let pos = 0; pos < visibleIndices.length; pos++) {
-                const dist = Math.abs(xForVisibleIndex(pos) - svgX);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  bestPos = pos;
-                }
-              }
-              setHoveredIdx(bestPos);
-            }}
-            onMouseLeave={() => setHoveredIdx(null)}
-          >
-            {[0, 25, 50, 75, 100].map((tick) => {
-              const y = padTop + plotHeight - (tick / 100) * plotHeight;
-              return (
-                <g key={tick}>
-                  <line
-                    x1={padLeft}
-                    y1={y}
-                    x2={width - padRight}
-                    y2={y}
-                    stroke="currentColor"
-                    strokeOpacity={0.08}
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={padLeft - 6}
-                    y={y + 3}
-                    textAnchor="end"
-                    fill="currentColor"
-                    fillOpacity={0.45}
-                    fontSize={10}
+        <div className="flex flex-col gap-3 @2xl/swarm-chart:flex-row @2xl/swarm-chart:gap-5">
+          <div className="min-w-0 flex-1 pt-1.5">
+            <div className="flex gap-2">
+              <div aria-hidden className="relative w-8 shrink-0" style={{ height }}>
+                {scale.ticks.map((tick) => (
+                  <span
+                    key={tick}
+                    className="absolute right-0 -translate-y-1/2 text-3xs text-muted-foreground tabular-nums"
+                    style={{ top: percentStyle(yFraction(tick)) }}
                   >
                     {tick}%
-                  </text>
-                </g>
-              );
-            })}
-
-            {(() => {
-              const endYs: Array<number> = [];
-              const startYs: Array<number> = [];
-              const collides = (ys: ReadonlyArray<number>, targetY: number) =>
-                ys.some((other) => Math.abs(other - targetY) < 12);
-              return thresholds.map((t) => {
-                const clamped = Math.max(0, Math.min(100, t.value));
-                const y = padTop + plotHeight - (clamped / 100) * plotHeight;
-                const preferredY = Math.max(padTop + 9, y - 3);
-                let textAnchor: "start" | "end" = "end";
-                let textY = preferredY;
-                if (!collides(endYs, preferredY)) {
-                  endYs.push(preferredY);
-                } else if (!collides(startYs, preferredY)) {
-                  textAnchor = "start";
-                  startYs.push(preferredY);
-                } else {
-                  textY = Math.min(padTop + plotHeight - 3, preferredY + 12);
-                  endYs.push(textY);
-                }
-                return (
-                  <g key={t.label}>
-                    <line
-                      x1={padLeft}
-                      y1={y}
-                      x2={width - padRight}
-                      y2={y}
-                      stroke={t.color}
-                      strokeOpacity={0.6}
-                      strokeDasharray={t.dashed !== false ? "4 3" : undefined}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={textAnchor === "end" ? width - padRight : padLeft + 4}
-                      y={textY}
-                      textAnchor={textAnchor}
-                      fill={t.color}
-                      fillOpacity={0.85}
-                      fontSize={9}
-                    >
-                      {t.label}
-                    </text>
-                  </g>
-                );
-              });
-            })()}
-
-            {paths.map((entry) => (
-              <g key={entry.id}>
-                {entry.d ? (
-                  <path
-                    d={entry.d}
-                    fill="none"
-                    stroke={entry.color}
-                    strokeWidth={1.75}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                ) : null}
-                {entry.isolatedPoints.map((point) => (
-                  <circle
-                    key={`${entry.id}-${point.pos}`}
-                    cx={point.x}
-                    cy={point.y}
-                    r={3}
-                    fill={entry.color}
-                    data-swarm-chart-point={entry.id}
+                  </span>
+                ))}
+              </div>
+              <div
+                className="relative min-w-0 flex-1 select-none"
+                style={{ height }}
+                onMouseMove={handlePlotMove}
+                onMouseLeave={() => setHoveredIdx(null)}
+              >
+                {scale.ticks.map((tick) => (
+                  <div
+                    key={tick}
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 border-t border-border/60"
+                    style={{ top: percentStyle(yFraction(tick)) }}
                   />
                 ))}
-              </g>
-            ))}
 
-            {activeHoverX !== null && activeHoverOriginalIdx !== null ? (
-              <g>
-                <line
-                  x1={activeHoverX}
-                  y1={padTop}
-                  x2={activeHoverX}
-                  y2={padTop + plotHeight}
-                  stroke="currentColor"
-                  strokeOpacity={0.25}
-                  strokeDasharray="2 2"
-                  strokeWidth={1}
-                />
-                {series.map((s) => {
-                  const value = s.values[activeHoverOriginalIdx];
-                  if (value === null || value === undefined || !Number.isFinite(value)) return null;
-                  const clamped = Math.max(0, Math.min(100, value));
-                  const cy = padTop + plotHeight - (clamped / 100) * plotHeight;
-                  return (
-                    <circle
-                      key={s.id}
-                      cx={activeHoverX}
-                      cy={cy}
-                      r={3}
-                      fill={s.color}
-                      stroke="var(--background, #111111)"
-                      strokeWidth={1.25}
+                {thresholdMarks.map((mark) => (
+                  <div key={mark.label} aria-hidden className="pointer-events-none">
+                    <div
+                      className="absolute inset-x-0 border-t border-dashed opacity-70"
+                      style={{ top: mark.lineTop, borderColor: mark.color }}
                     />
-                  );
-                })}
-              </g>
-            ) : null}
+                    <span
+                      className={`absolute text-3xs leading-3 ${mark.align === "end" ? "right-0" : "left-1"}`}
+                      style={{ top: mark.labelTop, color: mark.color }}
+                    >
+                      {mark.label}
+                    </span>
+                  </div>
+                ))}
 
-            {hoverTimeLabel ? (
-              <text
-                x={hoverTimeLabelX}
-                y={height - 5}
-                textAnchor="middle"
-                fill="currentColor"
-                fillOpacity={0.85}
-                fontSize={10}
-              >
-                {hoverTimeLabel}
-              </text>
-            ) : null}
-            {firstTime && !hoverTimeLabel ? (
-              <text
-                x={padLeft}
-                y={height - 5}
-                textAnchor="start"
-                fill="currentColor"
-                fillOpacity={0.45}
-                fontSize={10}
-              >
-                {firstTime}
-              </text>
-            ) : null}
-            {midTime && !hoverTimeLabel ? (
-              <text
-                x={padLeft + plotWidth / 2}
-                y={height - 5}
-                textAnchor="middle"
-                fill="currentColor"
-                fillOpacity={0.35}
-                fontSize={10}
-              >
-                {midTime}
-              </text>
-            ) : null}
-            {lastTime && !hoverTimeLabel ? (
-              <text
-                x={width - padRight}
-                y={height - 5}
-                textAnchor="end"
-                fill="currentColor"
-                fillOpacity={0.45}
-                fontSize={10}
-              >
-                {lastTime}
-              </text>
-            ) : null}
-          </svg>
+                <svg
+                  viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
+                  preserveAspectRatio="none"
+                  className="absolute inset-0 h-full w-full overflow-visible"
+                  role="img"
+                  aria-label={title}
+                >
+                  {paths.map((entry) =>
+                    entry.d ? (
+                      <path
+                        key={entry.id}
+                        d={entry.d}
+                        fill="none"
+                        stroke={entry.color}
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ) : null,
+                  )}
+                </svg>
+
+                {paths.flatMap((entry) =>
+                  entry.isolatedPoints.map((point) => (
+                    <span
+                      key={`${entry.id}-${point.pos}`}
+                      aria-hidden
+                      className="pointer-events-none absolute size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                      style={{
+                        left: percentStyle(point.x),
+                        top: percentStyle(point.y),
+                        backgroundColor: entry.color,
+                      }}
+                      data-swarm-chart-point={entry.id}
+                    />
+                  )),
+                )}
+
+                {activeHoverX !== null && activeHoverOriginalIdx !== null ? (
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-y-0"
+                    style={{ left: percentStyle(activeHoverX) }}
+                  >
+                    <div className="absolute inset-y-0 border-l border-dashed border-foreground/30" />
+                    {series.map((s) => {
+                      const value = s.values[activeHoverOriginalIdx];
+                      if (!isFiniteValue(value)) return null;
+                      return (
+                        <span
+                          key={s.id}
+                          className="absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-background"
+                          style={{ top: percentStyle(yFraction(value)), backgroundColor: s.color }}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            <div
+              aria-hidden
+              className="relative mt-1.5 ml-10 h-3.5 text-3xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
+              {hoverTimeLabel !== null && activeHoverX !== null ? (
+                <span
+                  className="absolute -translate-x-1/2 text-foreground"
+                  style={{ left: `clamp(3rem, ${percentStyle(activeHoverX)}, 100% - 3rem)` }}
+                >
+                  {hoverTimeLabel}
+                </span>
+              ) : (
+                <>
+                  {firstTime ? (
+                    <span
+                      className={
+                        lastTime ? "absolute left-0" : "absolute left-1/2 -translate-x-1/2"
+                      }
+                    >
+                      {firstTime}
+                    </span>
+                  ) : null}
+                  {midTime ? (
+                    <span className="absolute left-1/2 -translate-x-1/2">{midTime}</span>
+                  ) : null}
+                  {lastTime ? <span className="absolute right-0">{lastTime}</span> : null}
+                </>
+              )}
+            </div>
+          </div>
+
+          <ul className="ml-10 flex flex-wrap gap-x-4 gap-y-1 @2xl/swarm-chart:ml-0 @2xl/swarm-chart:w-52 @2xl/swarm-chart:shrink-0 @2xl/swarm-chart:flex-col @2xl/swarm-chart:flex-nowrap @2xl/swarm-chart:gap-y-2 @2xl/swarm-chart:border-l @2xl/swarm-chart:border-border/60 @2xl/swarm-chart:pl-4">
+            {series.map((s) => {
+              const value = legendValue(s);
+              return (
+                <li key={s.id} className="flex min-w-0 items-center gap-1.5 text-2xs">
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span className="truncate text-muted-foreground">{s.label}</span>
+                  <span className="ml-auto min-w-[5ch] pl-1 text-right tabular-nums text-foreground">
+                    {value !== null ? `${value.toFixed(1)}%` : null}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
     </div>

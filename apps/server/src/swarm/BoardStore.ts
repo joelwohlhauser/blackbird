@@ -19,7 +19,8 @@ import {
   type SwarmAdvisorRunStatus,
   type SwarmAdvisorRunTrigger,
   SwarmId,
-  type SwarmLimits,
+  defaultSwarmLimits,
+  SwarmLimits,
   type SwarmMetricSample,
   type SwarmProviderPauseState,
   type SwarmQuotaBurnTarget,
@@ -360,6 +361,8 @@ const parseJsonRecord = <T>(raw: string, fallback: T): T => {
   }
 };
 
+const decodeSwarmLimitsJson = Schema.decodeUnknownOption(Schema.fromJsonString(SwarmLimits));
+
 const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
   id: SwarmId.make(row.swarm_id),
   rootThreadId: ThreadId.make(row.root_thread_id),
@@ -367,11 +370,7 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
   title: row.title,
   brief: row.brief,
   status: row.status as SwarmStatus,
-  limits: parseJsonRecord<SwarmLimits>(row.limits_json, {
-    compute: { maxCpuPercent: 50, maxMemoryPercent: 50 },
-    providerQuotas: {},
-    autoResumeOnReset: true,
-  }),
+  limits: Option.getOrElse(decodeSwarmLimitsJson(row.limits_json), () => defaultSwarmLimits()),
   heartbeatIntervalSec: Number(row.heartbeat_interval_sec),
   nextHeartbeatAt: row.next_heartbeat_at === null ? null : IsoDateTime.make(row.next_heartbeat_at),
   advisorIntervalSec: Number(row.advisor_interval_sec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC),

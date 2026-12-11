@@ -428,11 +428,11 @@ export function SwarmTabViewContent({
               <BotIcon className="size-3.5" />
               {gt`Agents`}
             </span>
-            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
-              {participantChats.length > 0
-                ? `${activeParticipantCount}/${participantChats.length}`
-                : 0}
-            </span>
+            {activeParticipantCount > 0 ? (
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
+                {activeParticipantCount}
+              </span>
+            ) : null}
           </button>
           <button
             type="button"
@@ -815,101 +815,109 @@ export function SwarmTabViewContent({
         <main
           ref={mainRef}
           tabIndex={-1}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 focus:outline-none"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 scrollbar-gutter-both focus:outline-none"
         >
-          {section.kind === "quota" ? (
-            <SwarmQuotaPanel
-              quotas={quotas}
-              limits={swarm.limits}
-              samples={samples}
-              timeRange={uiState.chartRange}
-              onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
-              modelBuckets={modelBuckets}
-              modelPolicyNote={modelPolicyNote}
-              onUpdateLimits={onUpdateLimits}
-            />
-          ) : section.kind === "compute" ? (
-            <SwarmComputePanel
-              compute={compute}
-              limits={swarm.limits}
-              samples={samples}
-              timeRange={uiState.chartRange}
-              onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
-              onUpdateLimits={onUpdateLimits}
-            />
-          ) : section.kind === "dashboard" ? (
-            <SwarmDashboardPanel
-              html={swarm.dashboardHtml}
-              updatedAt={swarm.dashboardUpdatedAt}
-              lastDurationMs={swarm.dashboardLastDurationMs}
-              updating={snapshot.dashboardUpdating === true}
-              onRefresh={onRefreshDashboard}
-            />
-          ) : section.kind === "brief" ? (
-            <SwarmBriefPanel
-              brief={swarm.brief}
-              onUpdateBrief={onUpdateBrief}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-            />
-          ) : section.kind === "tasks" ? (
-            <SwarmTasksPanel
-              tasks={tasks}
-              comments={comments}
-              chats={chats}
-              locks={snapshot.locks ?? []}
-              filter={uiState.taskFilter}
-              onFilterChange={(taskFilter) => patchSwarmUiState(storageKey, { taskFilter })}
-              selectedTaskId={uiState.selectedTaskId}
-              onSelectTaskId={(selectedTaskId) => patchSwarmUiState(storageKey, { selectedTaskId })}
-              isCompact={isCompactMain}
-              onCreateTask={onCreateTask}
-              onUpdateTask={onUpdateTask}
-              onAddComment={onAddComment}
-              onOpenChat={onOpenChat}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-            />
-          ) : section.kind === "advisor" ? (
-            <SwarmAdvisorPanel
-              swarmStatus={swarm.status}
-              rootThreadId={swarm.rootThreadId}
-              advisorIntervalSec={swarm.advisorIntervalSec}
-              nextAdvisorAt={swarm.nextAdvisorAt}
-              advisorRunning={snapshot.advisorRunning === true}
-              advisorRuns={advisorRuns}
-              messages={messages}
-              onRunAdvisor={onRunAdvisor}
-              onSetAdvisorInterval={onSetAdvisorInterval}
-              onOpenAdvisorMessage={advisorChannel ? openAdvisorMessage : undefined}
-              onOpenChat={onOpenChat}
-            />
-          ) : section.kind === "channel" ? (
-            <SwarmChannelsPanel
-              channel={activeChannel}
-              messages={messages}
-              onPostMessage={onPostMessage}
-              onLoadThread={onLoadThread}
-              openThreadMessageId={uiState.openThreadMessageId}
-              onOpenThreadMessageIdChange={(openThreadMessageId) =>
-                patchSwarmUiState(storageKey, { openThreadMessageId })
-              }
-              isCompact={isCompactMain}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-            />
-          ) : (
-            <SwarmChatsPanel
-              chats={participantChats}
-              tasks={tasks}
-              filter={uiState.agentFilter}
-              onFilterChange={(agentFilter) => patchSwarmUiState(storageKey, { agentFilter })}
-              onOpenChat={onOpenChat}
-            />
-          )}
+          <div className="mx-auto h-full w-full max-w-6xl">
+            {section.kind === "quota" ? (
+              <SwarmQuotaPanel
+                environmentId={environmentId}
+                quotas={quotas}
+                limits={swarm.limits}
+                samples={samples}
+                timeRange={uiState.chartRange}
+                onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
+                modelBuckets={modelBuckets}
+                modelPolicyNote={modelPolicyNote}
+                pausedProviders={swarm.pausedProviders}
+                onResume={() => void onControl("resume")}
+                onUpdateLimits={onUpdateLimits}
+              />
+            ) : section.kind === "compute" ? (
+              <SwarmComputePanel
+                compute={compute}
+                limits={swarm.limits}
+                samples={samples}
+                timeRange={uiState.chartRange}
+                onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
+                onUpdateLimits={onUpdateLimits}
+              />
+            ) : section.kind === "dashboard" ? (
+              <SwarmDashboardPanel
+                html={swarm.dashboardHtml}
+                updatedAt={swarm.dashboardUpdatedAt}
+                lastDurationMs={swarm.dashboardLastDurationMs}
+                updating={snapshot.dashboardUpdating === true}
+                onRefresh={onRefreshDashboard}
+              />
+            ) : section.kind === "brief" ? (
+              <SwarmBriefPanel
+                brief={swarm.brief}
+                onUpdateBrief={onUpdateBrief}
+                cwd={cwd}
+                environmentId={environmentId}
+                threadRef={threadRef}
+              />
+            ) : section.kind === "tasks" ? (
+              <SwarmTasksPanel
+                tasks={tasks}
+                comments={comments}
+                chats={chats}
+                locks={snapshot.locks ?? []}
+                filter={uiState.taskFilter}
+                onFilterChange={(taskFilter) => patchSwarmUiState(storageKey, { taskFilter })}
+                selectedTaskId={uiState.selectedTaskId}
+                onSelectTaskId={(selectedTaskId) =>
+                  patchSwarmUiState(storageKey, { selectedTaskId })
+                }
+                isCompact={isCompactMain}
+                onCreateTask={onCreateTask}
+                onUpdateTask={onUpdateTask}
+                onAddComment={onAddComment}
+                onOpenChat={onOpenChat}
+                cwd={cwd}
+                environmentId={environmentId}
+                threadRef={threadRef}
+              />
+            ) : section.kind === "advisor" ? (
+              <SwarmAdvisorPanel
+                swarmStatus={swarm.status}
+                rootThreadId={swarm.rootThreadId}
+                advisorIntervalSec={swarm.advisorIntervalSec}
+                nextAdvisorAt={swarm.nextAdvisorAt}
+                advisorRunning={snapshot.advisorRunning === true}
+                advisorRuns={advisorRuns}
+                messages={messages}
+                onRunAdvisor={onRunAdvisor}
+                onSetAdvisorInterval={onSetAdvisorInterval}
+                onOpenAdvisorMessage={advisorChannel ? openAdvisorMessage : undefined}
+                onOpenChat={onOpenChat}
+              />
+            ) : section.kind === "channel" ? (
+              <SwarmChannelsPanel
+                channel={activeChannel}
+                messages={messages}
+                onPostMessage={onPostMessage}
+                onLoadThread={onLoadThread}
+                openThreadMessageId={uiState.openThreadMessageId}
+                onOpenThreadMessageIdChange={(openThreadMessageId) =>
+                  patchSwarmUiState(storageKey, { openThreadMessageId })
+                }
+                isCompact={isCompactMain}
+                cwd={cwd}
+                environmentId={environmentId}
+                threadRef={threadRef}
+              />
+            ) : (
+              <SwarmChatsPanel
+                environmentId={environmentId}
+                chats={participantChats}
+                tasks={tasks}
+                filter={uiState.agentFilter}
+                onFilterChange={(agentFilter) => patchSwarmUiState(storageKey, { agentFilter })}
+                onOpenChat={onOpenChat}
+              />
+            )}
+          </div>
         </main>
       </div>
     </div>

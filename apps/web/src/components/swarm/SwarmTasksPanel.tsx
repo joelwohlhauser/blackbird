@@ -21,6 +21,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 
 const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
@@ -79,7 +80,11 @@ function priorityLabel(priority: BoardTaskPriority, gt: ReturnType<typeof useGT>
 function TaskPriorityIcon({ priority }: { readonly priority: BoardTaskPriority }) {
   if (priority === "urgent") {
     return (
-      <svg viewBox="0 0 14 14" className="size-3.5 shrink-0 text-destructive" aria-hidden="true">
+      <svg
+        viewBox="0 0 14 14"
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden="true"
+      >
         <rect x="1" y="1" width="12" height="12" rx="2.5" fill="currentColor" />
         <rect x="6.25" y="3.2" width="1.5" height="4.8" rx="0.75" fill="var(--background)" />
         <circle cx="7" cy="10.1" r="0.9" fill="var(--background)" />
@@ -87,14 +92,8 @@ function TaskPriorityIcon({ priority }: { readonly priority: BoardTaskPriority }
     );
   }
   const activeBars = priority === "high" ? 3 : priority === "medium" ? 2 : 1;
-  const colorClass =
-    priority === "high"
-      ? "text-warning"
-      : priority === "medium"
-        ? "text-foreground/80"
-        : "text-muted-foreground";
   return (
-    <svg viewBox="0 0 14 14" className={`size-3.5 shrink-0 ${colorClass}`} aria-hidden="true">
+    <svg viewBox="0 0 14 14" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true">
       <rect x="1.5" y="8" width="2.4" height="4.5" rx="0.8" fill="currentColor" />
       <rect
         x="5.8"
@@ -677,9 +676,9 @@ export function SwarmTasksPanel({
             const label = status === "all" ? gt`All` : statusLabel(status, gt);
             return (
               <Toggle key={status} value={status}>
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-baseline gap-1.5">
                   <span>{label}</span>
-                  <span className="font-mono text-3xs tabular-nums opacity-70">{count}</span>
+                  <span className="text-2xs tabular-nums opacity-60">{count}</span>
                 </span>
               </Toggle>
             );
@@ -768,29 +767,13 @@ export function SwarmTasksPanel({
         {isCompact ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">{renderTaskList()}</div>
         ) : (
-          <div
-            className={`grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns,gap] duration-200 ease-out ${
-              isDetailsOpen
-                ? "grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] gap-3"
-                : "grid-cols-[minmax(0,1fr)_minmax(0,0fr)] gap-0"
-            }`}
+          <SwarmDetailSplit
+            open={isDetailsOpen}
+            onClosed={() => setExitingTask(null)}
+            detail={displayTask ? renderDetailsCard(displayTask, isDetailsOpen) : null}
           >
             {renderTaskList()}
-            <div
-              onTransitionEnd={(event) => {
-                if (!isDetailsOpen && event.target === event.currentTarget) {
-                  setExitingTask(null);
-                }
-              }}
-              className={`min-h-0 min-w-0 overflow-hidden transition-[opacity,transform] duration-200 ease-out ${
-                isDetailsOpen
-                  ? "translate-x-0 opacity-100"
-                  : "pointer-events-none translate-x-2 opacity-0"
-              }`}
-            >
-              {displayTask ? renderDetailsCard(displayTask, isDetailsOpen) : null}
-            </div>
-          </div>
+          </SwarmDetailSplit>
         )}
       </div>
 

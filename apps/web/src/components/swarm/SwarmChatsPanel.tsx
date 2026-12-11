@@ -1,9 +1,13 @@
-import type { BoardTask, SwarmChatSummary, ThreadId } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import type { BoardTask, EnvironmentId, SwarmChatSummary, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { GitBranchIcon } from "lucide-react";
 import { useState } from "react";
 
+import { deriveProviderInstanceEntries } from "~/providerInstances";
+import { serverEnvironment } from "~/state/server";
 import { type SwarmAgentStatusFilter } from "~/swarmTabStore";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Badge } from "../ui/badge";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
@@ -116,13 +120,44 @@ function compareAgentsNewestFirst(a: SwarmChatSummary, b: SwarmChatSummary): num
   return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
 }
 
+function AgentProvider({
+  environmentId,
+  instanceId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: string;
+}) {
+  const provider = useAtomValue(serverEnvironment.providersValueAtom(environmentId), (providers) =>
+    providers?.find((candidate) => candidate.instanceId === instanceId),
+  );
+  const [entry] = deriveProviderInstanceEntries(provider ? [provider] : []);
+  if (!entry) {
+    return <span className="text-muted-foreground">{instanceId}</span>;
+  }
+  return (
+    <>
+      <ProviderInstanceIcon
+        driverKind={entry.driverKind}
+        displayName={entry.displayName}
+        accentColor={entry.accentColor}
+        acpRegistryAgentId={entry.acpRegistryAgentId}
+        acpRegistryIconUrl={entry.acpRegistryIconUrl}
+        iconClassName="size-3"
+      />
+      <span className="text-muted-foreground">{entry.displayName}</span>
+    </>
+  );
+}
+
 export function SwarmChatsPanel({
+  environmentId,
   chats,
   tasks,
   filter: controlledFilter,
   onFilterChange,
   onOpenChat,
 }: {
+  readonly environmentId?: EnvironmentId | undefined;
   readonly chats: ReadonlyArray<SwarmChatSummary>;
   readonly tasks: ReadonlyArray<BoardTask>;
   readonly filter?: SwarmAgentStatusFilter | undefined;
@@ -191,9 +226,9 @@ export function SwarmChatsPanel({
           const count = tab === "all" ? participantChats.length : countByBucket[tab];
           return (
             <Toggle key={tab} value={tab}>
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-baseline gap-1.5">
                 <span>{agentFilterLabel(tab, gt)}</span>
-                <span className="font-mono text-3xs tabular-nums opacity-70">{count}</span>
+                <span className="text-2xs tabular-nums opacity-60">{count}</span>
               </span>
             </Toggle>
           );
@@ -233,7 +268,13 @@ export function SwarmChatsPanel({
                     {chat.title}
                   </span>
                   <Badge variant="outline" size="sm" className="shrink-0">
-                    {chat.modelLabel}
+                    {environmentId && chat.providerInstanceId ? (
+                      <AgentProvider
+                        environmentId={environmentId}
+                        instanceId={chat.providerInstanceId}
+                      />
+                    ) : null}
+                    <span>{chat.modelLabel}</span>
                   </Badge>
                 </div>
                 <div className="flex w-full min-w-0 items-center gap-2 overflow-hidden text-2xs text-muted-foreground">

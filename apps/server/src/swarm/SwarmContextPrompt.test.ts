@@ -266,9 +266,24 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
       limits: {
         ...data.swarm.limits,
         providerQuotas: {
-          codex: { enabled: true, softLimitPercent: 60, hardLimitPercent: 75 },
-          claude: { enabled: true, softLimitPercent: 60, hardLimitPercent: 75 },
-          gemini: { enabled: false, softLimitPercent: 60, hardLimitPercent: 75 },
+          codex: {
+            enabled: true,
+            softLimitPercent: 60,
+            hardLimitPercent: 75,
+            autoResumeOnReset: true,
+          },
+          claude: {
+            enabled: true,
+            softLimitPercent: 60,
+            hardLimitPercent: 75,
+            autoResumeOnReset: true,
+          },
+          gemini: {
+            enabled: false,
+            softLimitPercent: 60,
+            hardLimitPercent: 75,
+            autoResumeOnReset: true,
+          },
         },
       },
     },

@@ -156,7 +156,7 @@ const DEFAULT_SWARM_MAX_MEMORY_PERCENT = 50;
 export const DEFAULT_SWARM_SOFT_QUOTA_PERCENT = 65;
 export const DEFAULT_SWARM_HARD_QUOTA_PERCENT = 70;
 export const DEFAULT_SWARM_BURN_STOP_PERCENT = 94;
-const DEFAULT_SWARM_AUTO_RESUME_ON_RESET = true;
+export const DEFAULT_SWARM_AUTO_RESUME_ON_RESET = true;
 export const DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC = 180;
 export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
 export const isSwarmAdvisorEnabled = (intervalSec: number | undefined): boolean =>
@@ -177,6 +177,9 @@ export const SwarmProviderQuotaPolicy = Schema.Struct({
   softLimitPercent: SwarmPercent,
   hardLimitPercent: SwarmPercent,
   burnTarget: Schema.optionalKey(Schema.NullOr(SwarmQuotaBurnTarget)),
+  autoResumeOnReset: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SWARM_AUTO_RESUME_ON_RESET)),
+  ),
 });
 export type SwarmProviderQuotaPolicy = typeof SwarmProviderQuotaPolicy.Type;
 
@@ -189,7 +192,6 @@ export type SwarmComputeLimits = typeof SwarmComputeLimits.Type;
 export const SwarmLimits = Schema.Struct({
   compute: SwarmComputeLimits,
   providerQuotas: Schema.Record(Schema.String, SwarmProviderQuotaPolicy),
-  autoResumeOnReset: Schema.Boolean,
 });
 export type SwarmLimits = typeof SwarmLimits.Type;
 
@@ -241,6 +243,7 @@ export function defaultSwarmLimits(orchestratorInstanceId?: string | null): Swar
       enabled: true,
       softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
       hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
+      autoResumeOnReset: DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
     };
   }
   return {
@@ -249,7 +252,6 @@ export function defaultSwarmLimits(orchestratorInstanceId?: string | null): Swar
       maxMemoryPercent: DEFAULT_SWARM_MAX_MEMORY_PERCENT,
     },
     providerQuotas,
-    autoResumeOnReset: DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
   };
 }
 

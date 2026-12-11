@@ -22,11 +22,8 @@ import {
   PreviewAnnotationPayloadSchema,
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
-  DEFAULT_SWARM_HARD_QUOTA_PERCENT,
-  DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
   RuntimeMode,
   type SwarmLimits,
-  type SwarmProviderQuotaPolicy,
   defaultSwarmLimits,
   ThreadContextRecord,
   ThreadGroup,
@@ -588,18 +585,9 @@ export function resolveDraftSwarmLimits(
   if (draft?.customizedProviders) {
     return draft.limits;
   }
-  const baseLimits = draft?.limits ?? defaultSwarmLimits();
-  const providerQuotas: Record<string, SwarmProviderQuotaPolicy> = {};
-  if (selectedInstanceId) {
-    providerQuotas[selectedInstanceId] = {
-      enabled: true,
-      softLimitPercent: DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
-      hardLimitPercent: DEFAULT_SWARM_HARD_QUOTA_PERCENT,
-    };
-  }
   return {
-    ...baseLimits,
-    providerQuotas,
+    ...(draft?.limits ?? defaultSwarmLimits()),
+    providerQuotas: defaultSwarmLimits(selectedInstanceId).providerQuotas,
   };
 }
 

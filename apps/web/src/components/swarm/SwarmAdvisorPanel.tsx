@@ -8,14 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
-import {
-  ClockIcon,
-  CompassIcon,
-  ExternalLinkIcon,
-  HashIcon,
-  PlayIcon,
-  RefreshCwIcon,
-} from "lucide-react";
+import { ClockIcon, ExternalLinkIcon, HashIcon, PlayIcon, RefreshCwIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Badge } from "../ui/badge";
@@ -193,13 +186,10 @@ export function SwarmAdvisorPanel({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <CompassIcon className="size-4 shrink-0 text-muted-foreground" />
-            <h3 className="text-sm font-medium text-foreground">{gt`Swarm Advisor`}</h3>
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-medium text-foreground">{gt`Swarm Advisor`}</h3>
+          <p className="text-xs text-muted-foreground">
             {gt`Periodic read-only audit with fresh context on the Orchestrator's model. Defaults to silence when healthy; posts high-leverage advice to #advisor.`}
           </p>
         </div>
