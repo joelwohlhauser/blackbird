@@ -128,7 +128,10 @@ export class SwarmQuotaMonitor extends Context.Service<
     readonly evaluateNow: () => Effect.Effect<void>;
     readonly evaluateSwarmNow: (
       swarmId: SwarmId,
-      options?: { readonly refresh?: boolean | undefined },
+      options?: {
+        readonly refresh?: boolean | undefined;
+        readonly forceSample?: boolean | undefined;
+      },
     ) => Effect.Effect<void>;
     readonly getProviderQuotas: (
       swarm: SwarmRecord,
@@ -989,6 +992,7 @@ const make = Effect.gen(function* () {
     sources: ReadonlyArray<UsageLimitSourceSnapshot>,
     compute: SwarmComputeLiveState,
     nowMs: number,
+    options?: { readonly forceSample?: boolean },
   ) {
     if (
       swarm.status === "paused_user" ||
@@ -1021,7 +1025,11 @@ const make = Effect.gen(function* () {
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
 
     const lastSampleMs = (yield* Ref.get(lastSampleMsRef)).get(swarm.id) ?? 0;
-    if (nowMs - lastSampleMs >= MIN_SAMPLE_INTERVAL_MS || lastSampleMs === 0) {
+    if (
+      options?.forceSample === true ||
+      nowMs - lastSampleMs >= MIN_SAMPLE_INTERVAL_MS ||
+      lastSampleMs === 0
+    ) {
       const providerWeeklyPercent: Record<string, number> = {};
       for (const quota of quotas) {
         if (quota.weeklyUsedPercent !== null) {
@@ -1359,7 +1367,10 @@ const make = Effect.gen(function* () {
 
   const evaluateOne = Effect.fn("SwarmQuotaMonitor.evaluateOne")(function* (
     swarmId: SwarmId,
-    options?: { readonly refresh?: boolean | undefined },
+    options?: {
+      readonly refresh?: boolean | undefined;
+      readonly forceSample?: boolean | undefined;
+    },
   ) {
     if (options?.refresh !== false) {
       yield* refreshActiveProviders();
@@ -1389,7 +1400,9 @@ const make = Effect.gen(function* () {
           swarmCpuPercent,
           resolveEffectiveMaxCpuPercent(swarmOpt.value, activeSwarms, sliceStatus),
         );
-        yield* reconcileSwarm(swarmOpt.value, providers, sources, compute, nowMs);
+        yield* reconcileSwarm(swarmOpt.value, providers, sources, compute, nowMs, {
+          forceSample: options?.forceSample === true,
+        });
       }),
     );
   });

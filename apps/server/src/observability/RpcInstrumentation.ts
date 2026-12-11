@@ -294,6 +294,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.swarmUpdateBrief]: "swarm",
   [WS_METHODS.swarmControl]: "swarm",
   [WS_METHODS.swarmRefreshDashboard]: "swarm",
+  [WS_METHODS.swarmRefreshQuotas]: "swarm",
   [WS_METHODS.swarmRunAdvisor]: "swarm",
   [WS_METHODS.swarmSetAdvisorInterval]: "swarm",
   [WS_METHODS.swarmListDirtyWorktrees]: "swarm",

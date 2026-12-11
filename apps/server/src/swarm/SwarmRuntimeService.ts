@@ -247,6 +247,7 @@ export class SwarmRuntimeService extends Context.Service<
     readonly refreshDashboard: (
       swarmId: SwarmId,
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
+    readonly refreshQuotas: (swarmId: SwarmId) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly runAdvisor: (
       swarmId: SwarmId,
       options?: { readonly trigger?: SwarmAdvisorRunTrigger | undefined },
@@ -429,13 +430,12 @@ const make = Effect.gen(function* () {
   const dashboardDispatchLocks = yield* KeyedLock.make<SwarmId>();
   const dashboardStartedAtNanosRef = yield* Ref.make(new Map<SwarmId, bigint>());
   const dashboardInFlightRef = yield* Ref.make(new Set<SwarmId>());
-  const dashboardUiPubSub = yield* PubSub.unbounded<SwarmId>();
+  const snapshotUiPubSub = yield* PubSub.unbounded<SwarmId>();
   const advisorDispatchLocks = yield* KeyedLock.make<SwarmId>();
   const advisorStartedAtNanosRef = yield* Ref.make(new Map<SwarmId, bigint>());
   const advisorActiveThreadBySwarmRef = yield* Ref.make(new Map<SwarmId, ThreadId>());
   /** Swarms whose Advisor ownership is reserved pending restart reconciliation (distinct from live in-flight launches). */
   const restoredAdvisorSwarmsRef = yield* Ref.make(new Set<SwarmId>());
-  const advisorUiPubSub = yield* PubSub.unbounded<SwarmId>();
 
   const clearDashboardInFlight = (swarmId: SwarmId) =>
     Effect.all([
@@ -453,7 +453,7 @@ const make = Effect.gen(function* () {
       }),
     ]).pipe(
       Effect.flatMap(([, changed]) =>
-        changed ? PubSub.publish(dashboardUiPubSub, swarmId) : Effect.void,
+        changed ? PubSub.publish(snapshotUiPubSub, swarmId) : Effect.void,
       ),
     );
 
@@ -483,7 +483,7 @@ const make = Effect.gen(function* () {
                 next.delete(swarmId);
                 return next;
               }),
-            ]).pipe(Effect.andThen(PubSub.publish(advisorUiPubSub, swarmId)))
+            ]).pipe(Effect.andThen(PubSub.publish(snapshotUiPubSub, swarmId)))
           : Effect.void,
       ),
     );
@@ -1762,6 +1762,15 @@ const make = Effect.gen(function* () {
       .join("\n\n");
   });
 
+  const refreshQuotas = Effect.fn("SwarmRuntimeService.refreshQuotas")(function* (
+    swarmId: SwarmId,
+  ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
+    yield* boardStore.requireSwarm(swarmId);
+    yield* quotaMonitor.evaluateSwarmNow(swarmId, { forceSample: true });
+    yield* PubSub.publish(snapshotUiPubSub, swarmId);
+    return yield* getSnapshot(swarmId);
+  });
+
   const refreshDashboard = Effect.fn("SwarmRuntimeService.refreshDashboard")(function* (
     swarmId: SwarmId,
   ): Effect.fn.Return<SwarmSnapshot, SwarmRequestError> {
@@ -1796,7 +1805,7 @@ const make = Effect.gen(function* () {
             next.set(activeSwarm.id, startedAtNanos);
             return next;
           });
-          yield* PubSub.publish(dashboardUiPubSub, activeSwarm.id);
+          yield* PubSub.publish(snapshotUiPubSub, activeSwarm.id);
 
           const rootShell = yield* threads
             .getThreadShell(activeSwarm.rootThreadId)
@@ -2276,7 +2285,7 @@ const make = Effect.gen(function* () {
               .pipe(Effect.ignore);
           }
 
-          yield* PubSub.publish(advisorUiPubSub, activeSwarm.id);
+          yield* PubSub.publish(snapshotUiPubSub, activeSwarm.id);
 
           const providerDriver = providers.find(
             (p) => p.instanceId === modelSelection.instanceId,
@@ -5261,14 +5270,7 @@ const make = Effect.gen(function* () {
         ),
         Stream.debounce(Duration.millis(150)),
       );
-      const dashboardEvents = Stream.fromPubSub(dashboardUiPubSub).pipe(
-        Stream.filterEffect((swarmId) =>
-          boardStore
-            .getSwarmByRootThread(rootThreadId)
-            .pipe(Effect.map((opt) => opt._tag === "Some" && opt.value.id === swarmId)),
-        ),
-      );
-      const advisorEvents = Stream.fromPubSub(advisorUiPubSub).pipe(
+      const uiEvents = Stream.fromPubSub(snapshotUiPubSub).pipe(
         Stream.filterEffect((swarmId) =>
           boardStore
             .getSwarmByRootThread(rootThreadId)
@@ -5288,10 +5290,7 @@ const make = Effect.gen(function* () {
             ),
         ),
       );
-      const triggers = Stream.merge(
-        Stream.merge(boardEvents, Stream.merge(dashboardEvents, advisorEvents)),
-        telemetryTicks,
-      );
+      const triggers = Stream.merge(Stream.merge(boardEvents, uiEvents), telemetryTicks);
       return Stream.concat(
         Stream.fromEffect(readCurrent),
         triggers.pipe(Stream.mapEffect(() => readCurrent)),
@@ -5300,6 +5299,7 @@ const make = Effect.gen(function* () {
     updateLimits,
     updateBrief,
     refreshDashboard,
+    refreshQuotas,
     runAdvisor,
     setAdvisorInterval,
     resolveMessageChannelId,

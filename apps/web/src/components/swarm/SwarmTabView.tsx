@@ -141,6 +141,7 @@ export interface SwarmTabViewContentProps {
   readonly onAddComment: (taskId: string, body: string) => Promise<void>;
   readonly onOpenChat: (threadId: ThreadId) => void;
   readonly onRefreshDashboard?: (() => Promise<void>) | undefined;
+  readonly onRefreshQuotas?: (() => Promise<void>) | undefined;
   readonly onRunAdvisor?: (() => Promise<void>) | undefined;
   readonly onSetAdvisorInterval?: ((intervalSec: number) => Promise<void>) | undefined;
   readonly modelBuckets?: ReadonlyArray<SwarmModelBucketEntry> | undefined;
@@ -163,6 +164,7 @@ export function SwarmTabViewContent({
   onAddComment,
   onOpenChat,
   onRefreshDashboard,
+  onRefreshQuotas,
   onRunAdvisor,
   onSetAdvisorInterval,
   modelBuckets,
@@ -821,6 +823,7 @@ export function SwarmTabViewContent({
             {section.kind === "quota" ? (
               <SwarmQuotaPanel
                 environmentId={environmentId}
+                onRefresh={onRefreshQuotas}
                 quotas={quotas}
                 limits={swarm.limits}
                 samples={samples}
@@ -963,6 +966,7 @@ export function SwarmTabView({
   const updateTask = useAtomCommand(swarmEnvironment.updateTask);
   const addComment = useAtomCommand(swarmEnvironment.addTaskComment);
   const refreshDashboard = useAtomCommand(swarmEnvironment.refreshDashboard);
+  const refreshQuotas = useAtomCommand(swarmEnvironment.refreshQuotas);
   const runAdvisor = useAtomCommand(swarmEnvironment.runAdvisor);
   const setAdvisorInterval = useAtomCommand(swarmEnvironment.setAdvisorInterval);
   const swarmDefaults = useEnvironmentSettings(
@@ -1062,6 +1066,12 @@ export function SwarmTabView({
       }}
       onRefreshDashboard={async () => {
         await refreshDashboard({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id },
+        });
+      }}
+      onRefreshQuotas={async () => {
+        await refreshQuotas({
           environmentId,
           input: { swarmId: snapshot.swarm.id },
         });

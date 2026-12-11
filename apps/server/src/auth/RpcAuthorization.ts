@@ -276,6 +276,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.swarmUpdateBrief]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmControl]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmRefreshDashboard]: AuthOrchestrationOperateScope,
+  [WS_METHODS.swarmRefreshQuotas]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmRunAdvisor]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmSetAdvisorInterval]: AuthOrchestrationOperateScope,
   [WS_METHODS.swarmListDirtyWorktrees]: AuthOrchestrationReadScope,

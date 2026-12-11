@@ -663,6 +663,11 @@ export const SwarmRefreshDashboardInput = Schema.Struct({
 });
 export type SwarmRefreshDashboardInput = typeof SwarmRefreshDashboardInput.Type;
 
+export const SwarmRefreshQuotasInput = Schema.Struct({
+  swarmId: SwarmId,
+});
+export type SwarmRefreshQuotasInput = typeof SwarmRefreshQuotasInput.Type;
+
 export const SwarmRunAdvisorInput = Schema.Struct({
   swarmId: SwarmId,
 });

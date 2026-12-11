@@ -206,6 +206,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const onAddComment = vi.fn(async () => {});
   const onOpenChat = vi.fn();
   const onRefreshDashboard = vi.fn(async () => {});
+  const onRefreshQuotas = vi.fn(async () => {});
 
   await using screen = await render(
     <div style={{ width: 960, height: 640 }}>
@@ -221,6 +222,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
         onAddComment={onAddComment}
         onOpenChat={onOpenChat}
         onRefreshDashboard={onRefreshDashboard}
+        onRefreshQuotas={onRefreshQuotas}
         modelBuckets={[
           {
             instanceId: ProviderInstanceId.make("codex"),
@@ -314,6 +316,13 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   // Quota tab: SVG chart, relative reset countdown, read-only 5h pacing note, model bucket hints/note, and live limit update callback
   await page.getByRole("button", { name: "Quota" }).click();
   await expect.element(page.getByRole("img", { name: "Quota burn" })).toBeVisible();
+  const refreshQuotasButton = page.getByRole("button", { name: "Refresh", exact: true });
+  const heading = page.getByRole("heading", { name: "Provider Weekly Quotas" });
+  expect(refreshQuotasButton.element().getBoundingClientRect().top).toBeLessThan(
+    heading.element().getBoundingClientRect().bottom,
+  );
+  await refreshQuotasButton.click();
+  expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
   await expect.element(page.getByText("Resets in 2d 5h")).toBeVisible();
   await expect.element(page.getByText("5h session: 42% (pacing only)")).toBeVisible();
   await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();

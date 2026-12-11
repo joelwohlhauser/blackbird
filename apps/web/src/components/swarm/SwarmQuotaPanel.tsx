@@ -17,7 +17,7 @@ import {
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { T, useGT, useMessages } from "gt-react";
-import { BanIcon, EyeIcon, EyeOffIcon, FlameIcon, TimerIcon } from "lucide-react";
+import { BanIcon, EyeIcon, EyeOffIcon, FlameIcon, RefreshCwIcon, TimerIcon } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { noEnvironmentSettingsAtom } from "~/hooks/useSettings";
@@ -841,8 +841,10 @@ export function SwarmQuotaPanel({
   onHiddenBurnProvidersChange,
   hiddenQuotaProviders,
   onHiddenQuotaProvidersChange,
+  onRefresh,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
+  readonly onRefresh?: (() => Promise<void>) | undefined;
   readonly quotas: ReadonlyArray<SwarmProviderLiveQuota>;
   readonly limits: SwarmLimits;
   readonly samples: ReadonlyArray<SwarmMetricSample>;
@@ -881,6 +883,7 @@ export function SwarmQuotaPanel({
   };
 
   const [providerTab, setProviderTab] = useState<"visible" | "hidden">("visible");
+  const [refreshing, setRefreshing] = useState(false);
   const latestSeqRef = useRef(0);
   const [pending, setPending] = useState<{
     readonly seq: number;
@@ -1064,6 +1067,20 @@ export function SwarmQuotaPanel({
             {gt`Caps enforce per-provider weekly windows live. 5-hour session windows are surfaced read-only for orchestrator pacing.`}
           </p>
         </div>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={refreshing || !onRefresh}
+          aria-busy={refreshing}
+          onClick={() => {
+            if (!onRefresh) return;
+            setRefreshing(true);
+            void onRefresh().finally(() => setRefreshing(false));
+          }}
+        >
+          <RefreshCwIcon className={refreshing ? "size-3 animate-spin" : "size-3"} />
+          {refreshing ? gt`Refreshing…` : gt`Refresh`}
+        </Button>
       </div>
 
       <SwarmBurnChart
