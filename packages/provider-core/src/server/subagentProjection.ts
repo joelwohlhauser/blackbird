@@ -23,7 +23,11 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { derive } from "./IdAllocator.ts";
-import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
+import {
+  isOrchestrationV2WorkActive,
+  latestProviderTurnForAttempt,
+  withoutSwarmRootTags,
+} from "@t3tools/contracts";
 
 const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -67,6 +71,7 @@ export function makeSubagentChildThread(input: {
   const { delegatedFrom: _delegatedFrom, ...inherited } = input.parentThread;
   return {
     ...inherited,
+    ...(inherited.tags ? { tags: withoutSwarmRootTags(inherited.tags) } : {}),
     createdBy: input.createdBy,
     creationSource: input.creationSource,
     id: input.childThreadId,

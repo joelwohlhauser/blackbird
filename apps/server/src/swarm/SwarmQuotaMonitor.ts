@@ -29,6 +29,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import {
   accountKeyResolver,
   hubLimitWindows,
+  hubRoutes,
   instanceHubs,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
@@ -347,10 +348,24 @@ function findUsageWindows(
     });
   }
 
-  const weekly = pickFreshestWindow(readings, "weekly");
+  const routedReadings = [...hubReadings, ...matchedHttp];
+  const routes = hubRoutes(hubs, provider.driver, null);
+  const localLoginIsRouted =
+    hubAccountCount === 0 ||
+    (providerKey !== null &&
+      hubs.some((hub) =>
+        hub.accounts.some(
+          (account) => routes(account) && resolveAccountKey(account) === providerKey,
+        ),
+      ));
+  const pickWindow = (kind: "weekly" | "session") =>
+    hubs.length === 0
+      ? pickFreshestWindow(readings, kind)
+      : (pickFreshestWindow(routedReadings, kind) ??
+        (localLoginIsRouted ? pickFreshestWindow(readings, kind) : null));
   return {
-    weekly,
-    session: pickFreshestWindow(readings, "session"),
+    weekly: pickWindow("weekly"),
+    session: pickWindow("session"),
     accounts: pooled ? pooledAccounts(pooled, hubAccountCount, nowMs) : undefined,
     hubAccountCount,
   };

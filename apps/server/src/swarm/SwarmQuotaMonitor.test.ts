@@ -1793,16 +1793,22 @@ it.effect("limits an instance sent to a hub by the pool of accounts the hub rout
       ],
     },
   });
+  const ownLogin = makeProvider({
+    id: "codex-proxy",
+    driver: "codex",
+    label: "Codex",
+    weeklyPercent: 95,
+  });
   const h = makeHarness({
     providers: [
       {
-        ...makeProvider({
-          id: "codex-proxy",
-          driver: "codex",
-          label: "Codex",
-          weeklyPercent: null,
-        }),
-        auth: { status: "authenticated", endpoint: "http://hub.example.test:8317" },
+        ...ownLogin,
+        auth: {
+          status: "authenticated",
+          email: "own@example.com",
+          endpoint: "http://hub.example.test:8317",
+        },
+        usageLimits: { ...ownLogin.usageLimits!, checkedAt: "2026-12-06T12:16:00.000Z" },
       },
     ],
     usageLimitSources: [
@@ -1894,6 +1900,44 @@ it.effect("limits an instance sent to a hub by the pool of accounts the hub rout
     );
     assert.equal(fresher?.weeklyUsedPercent, 20);
     assert.equal(fresher?.sessionUsedPercent, 10);
+
+    const hubWithFailedProbe = (email: string): UsageLimitSourceSnapshot => ({
+      id: UsageLimitSourceId.make("cliproxy-hub"),
+      kind: "cliproxy",
+      label: "Hub",
+      origin: "http://hub.example.test:8317",
+      checkedAt: IsoDateTime.make("2026-12-06T12:25:00.000Z"),
+      accounts: [
+        {
+          id: "codex-own.json",
+          driver: ProviderDriverKind.make("codex"),
+          email,
+          usageLimits: {
+            checkedAt: IsoDateTime.make("2026-12-06T12:25:00.000Z"),
+            unavailable: { reason: "probeFailed", message: "Temporary error" },
+            windows: [],
+          },
+        },
+      ],
+    });
+    const weeklyWith = (source: UsageLimitSourceSnapshot) =>
+      Ref.set(h.usageLimitSourcesRef, [source]).pipe(
+        Effect.andThen(monitor.getProviderQuotas(swarm)),
+        Effect.map(
+          (quotas) => quotas.find((q) => q.providerInstanceId === "codex-proxy")?.weeklyUsedPercent,
+        ),
+      );
+    assert.equal(yield* weeklyWith(hubWithFailedProbe("own@example.com")), 95);
+    assert.equal(yield* weeklyWith(hubWithFailedProbe("other@example.com")), null);
+    assert.equal(yield* weeklyWith({ ...hubWithFailedProbe("own@example.com"), accounts: [] }), 95);
+    const ownWithoutModels = hubWithFailedProbe("own@example.com");
+    assert.equal(
+      yield* weeklyWith({
+        ...ownWithoutModels,
+        accounts: ownWithoutModels.accounts.map((account) => ({ ...account, models: [] })),
+      }),
+      null,
+    );
   }).pipe(Effect.provide(h.layer));
 });
 

@@ -156,7 +156,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       },
       historyOrigin: "v1_import",
       linkOrigin,
-      tags: ["private"],
+      tags: ["private", "swarm:root", "swarm:running", "swarm:swarm-a", "swarm:depth:1"],
     };
     const sourceRun = makeSourceRun("completed");
     const result = yield* planFork(sourceRun, {

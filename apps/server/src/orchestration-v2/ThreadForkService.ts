@@ -11,6 +11,7 @@ import {
   OrchestrationV2ThreadProjection,
   ThreadGroup,
   ThreadId,
+  withoutSwarmTags,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -114,6 +115,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       } = input.sourceProjection.thread;
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
+        ...(inherited.tags ? { tags: withoutSwarmTags(inherited.tags) } : {}),
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watching remains the source thread's responsibility.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(

@@ -33,6 +33,12 @@ export const swarmDepthTag = (depth: number): string =>
 export const swarmWorkerKeyTag = (workerKey: string): string =>
   `${SWARM_WORKER_KEY_TAG_PREFIX}${workerKey.trim().toUpperCase()}`;
 
+export const withoutSwarmRootTags = <T extends string>(tags: ReadonlyArray<T>): Array<T> =>
+  tags.filter((tag) => tag !== SWARM_ROOT_TAG && tag !== SWARM_RUNNING_TAG);
+
+export const withoutSwarmTags = <T extends string>(tags: ReadonlyArray<T>): Array<T> =>
+  tags.filter((tag) => !tag.startsWith(SWARM_TAG_PREFIX));
+
 export const hasRunningSwarmTag = (tags: ReadonlyArray<string> | undefined): boolean =>
   tags?.includes(SWARM_RUNNING_TAG) === true;
 
