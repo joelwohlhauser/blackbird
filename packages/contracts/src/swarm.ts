@@ -155,16 +155,24 @@ const DEFAULT_SWARM_MAX_CPU_PERCENT = 50;
 const DEFAULT_SWARM_MAX_MEMORY_PERCENT = 50;
 export const DEFAULT_SWARM_SOFT_QUOTA_PERCENT = 65;
 export const DEFAULT_SWARM_HARD_QUOTA_PERCENT = 70;
+export const DEFAULT_SWARM_BURN_STOP_PERCENT = 94;
 const DEFAULT_SWARM_AUTO_RESUME_ON_RESET = true;
 export const DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC = 180;
 export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
 export const isSwarmAdvisorEnabled = (intervalSec: number | undefined): boolean =>
   (intervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC) > 0;
 
+export const SwarmQuotaBurnTarget = Schema.Struct({
+  accountKey: Schema.NullOr(TrimmedNonEmptyString),
+  resetsAt: IsoDateTime,
+});
+export type SwarmQuotaBurnTarget = typeof SwarmQuotaBurnTarget.Type;
+
 export const SwarmProviderQuotaPolicy = Schema.Struct({
   enabled: Schema.Boolean,
   softLimitPercent: SwarmPercent,
   hardLimitPercent: SwarmPercent,
+  burnTarget: Schema.optionalKey(Schema.NullOr(SwarmQuotaBurnTarget)),
 });
 export type SwarmProviderQuotaPolicy = typeof SwarmProviderQuotaPolicy.Type;
 
@@ -206,6 +214,9 @@ export const SwarmDefaults = Schema.Struct({
   dashboardModel: Schema.NullOr(SwarmDashboardModelConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  burnStopPercent: SwarmPercent.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SWARM_BURN_STOP_PERCENT)),
+  ),
 });
 export type SwarmDefaults = typeof SwarmDefaults.Type;
 
@@ -213,6 +224,7 @@ export const SwarmDefaultsPatch = Schema.Struct({
   modelBuckets: Schema.optionalKey(Schema.Array(SwarmModelBucketEntry)),
   modelPolicyNote: Schema.optionalKey(Schema.String),
   dashboardModel: Schema.optionalKey(Schema.NullOr(SwarmDashboardModelConfig)),
+  burnStopPercent: Schema.optionalKey(SwarmPercent),
 });
 export type SwarmDefaultsPatch = typeof SwarmDefaultsPatch.Type;
 
@@ -443,6 +455,19 @@ export const SwarmProviderQuotaState = Schema.Literals([
 ]);
 export type SwarmProviderQuotaState = typeof SwarmProviderQuotaState.Type;
 
+export const SwarmProviderQuotaAccount = Schema.Struct({
+  key: TrimmedNonEmptyString,
+  label: Schema.String,
+  email: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  weeklyUsedPercent: Schema.Number,
+  weeklyResetsAt: Schema.NullOr(IsoDateTime),
+  sessionUsedPercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  sessionResetsAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  restoresPercent: Schema.optionalKey(Schema.Number),
+  capacityWeight: Schema.optionalKey(Schema.Number),
+});
+export type SwarmProviderQuotaAccount = typeof SwarmProviderQuotaAccount.Type;
+
 export const SwarmProviderLiveQuota = Schema.Struct({
   providerInstanceId: TrimmedNonEmptyString,
   driver: ProviderDriverKind,
@@ -456,6 +481,10 @@ export const SwarmProviderLiveQuota = Schema.Struct({
   sessionUsedPercent: Schema.NullOr(Schema.Number),
   sessionResetsAt: Schema.NullOr(IsoDateTime),
   state: SwarmProviderQuotaState,
+  accounts: Schema.optionalKey(Schema.Array(SwarmProviderQuotaAccount)),
+  burnTarget: Schema.optionalKey(Schema.NullOr(SwarmQuotaBurnTarget)),
+  burnActive: Schema.optionalKey(Schema.Boolean),
+  burnStopPercent: Schema.optionalKey(SwarmPercent),
 });
 export type SwarmProviderLiveQuota = typeof SwarmProviderLiveQuota.Type;
 

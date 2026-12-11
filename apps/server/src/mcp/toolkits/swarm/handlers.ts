@@ -157,6 +157,58 @@ const resolveTargetSwarmId = Effect.fn("swarmMcp.resolveTargetSwarmId")(function
 
 const DEFAULT_MAX_SETTLED_CHATS = 10;
 
+function sanitizeSwarmForAgent(swarm: SwarmRecord) {
+  const { advisorIntervalSec: _advisorIntervalSec, nextAdvisorAt: _nextAdvisorAt, ...rest } = swarm;
+  const providerQuotas = Object.fromEntries(
+    Object.entries(rest.limits.providerQuotas).map(([providerId, policy]) => [
+      providerId,
+      policy.burnTarget
+        ? {
+            ...policy,
+            burnTarget: {
+              accountKey: policy.burnTarget.accountKey !== null ? "expiring-account" : null,
+              resetsAt: policy.burnTarget.resetsAt,
+            },
+          }
+        : policy,
+    ]),
+  );
+  return {
+    ...rest,
+    limits: { ...rest.limits, providerQuotas },
+  };
+}
+
+function sanitizeQuotasForAgent(
+  quotas: ReadonlyArray<import("@t3tools/contracts").SwarmProviderLiveQuota>,
+) {
+  return quotas.map((q) => {
+    const keyMap = new Map<string, string>();
+    const accounts = q.accounts?.map((account, index) => {
+      const sanitizedKey = `account-${index + 1}`;
+      keyMap.set(account.key, sanitizedKey);
+      const { email: _email, ...rest } = account;
+      const label =
+        account.email && account.label === account.email ? `Account ${index + 1}` : account.label;
+      return { ...rest, key: sanitizedKey, label };
+    });
+    const burnTarget = q.burnTarget
+      ? {
+          accountKey:
+            q.burnTarget.accountKey !== null
+              ? (keyMap.get(q.burnTarget.accountKey) ?? "expiring-account")
+              : null,
+          resetsAt: q.burnTarget.resetsAt,
+        }
+      : undefined;
+    return {
+      ...q,
+      ...(accounts !== undefined ? { accounts } : {}),
+      ...(burnTarget !== undefined ? { burnTarget } : {}),
+    };
+  });
+}
+
 export const layer = McpToolAccess.toLayer(SwarmToolkit, {
   t3_swarm: McpToolAccess.either(
     (input) => isSwarmRead(input.action),
@@ -164,14 +216,6 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
       Effect.gen(function* () {
         const identity = yield* resolveCallerIdentity();
         const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
-        const sanitizeSwarmForAgent = (swarm: SwarmRecord) => {
-          const {
-            advisorIntervalSec: _advisorIntervalSec,
-            nextAdvisorAt: _nextAdvisorAt,
-            ...rest
-          } = swarm;
-          return rest;
-        };
         if (input.action === "list") {
           if (identity.isAdvisor || identity.isDashboard) {
             const boundSwarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
@@ -227,7 +271,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             : undefined;
         return {
           swarm: sanitizeSwarmForAgent(snapshot.swarm),
-          quotas: [...snapshot.quotas],
+          quotas: sanitizeQuotasForAgent(snapshot.quotas),
           compute: snapshot.compute,
           chats,
           totalChatCount: allChats.length,
@@ -291,7 +335,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             const swarm = yield* runtime
               .setHeartbeat({ swarmId, intervalSec })
               .pipe(Effect.mapError(mapSwarmError));
-            return { swarm };
+            return { swarm: sanitizeSwarmForAgent(swarm) };
           }
           case "control": {
             const controlAction = yield* required(input.controlAction, "controlAction");
@@ -307,7 +351,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                   : {}),
               })
               .pipe(Effect.mapError(mapSwarmError));
-            return { swarm: snapshot.swarm };
+            return { swarm: sanitizeSwarmForAgent(snapshot.swarm) };
           }
           case "update_limits": {
             const limits = yield* required(input.limits, "limits");
@@ -315,8 +359,8 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
               .updateLimits({ swarmId, limits })
               .pipe(Effect.mapError(mapSwarmError));
             return {
-              swarm: snapshot.swarm,
-              quotas: [...snapshot.quotas],
+              swarm: sanitizeSwarmForAgent(snapshot.swarm),
+              quotas: sanitizeQuotasForAgent(snapshot.quotas),
               compute: snapshot.compute,
             };
           }
@@ -325,7 +369,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
             const snapshot = yield* runtime
               .updateBrief({ swarmId, brief })
               .pipe(Effect.mapError(mapSwarmError));
-            return { swarm: snapshot.swarm };
+            return { swarm: sanitizeSwarmForAgent(snapshot.swarm) };
           }
           default:
             return yield* invalid(`Unsupported swarm write action: ${input.action}`);

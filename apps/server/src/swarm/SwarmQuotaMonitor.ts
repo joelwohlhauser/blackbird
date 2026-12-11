@@ -1,5 +1,6 @@
 import {
   CommandId,
+  DEFAULT_SWARM_BURN_STOP_PERCENT,
   IsoDateTime,
   MessageId,
   type OrchestrationV2ThreadShell,
@@ -12,8 +13,10 @@ import {
   type SwarmId,
   type SwarmProviderLiveQuota,
   type SwarmProviderPauseState,
+  type SwarmProviderQuotaAccount,
   type SwarmProviderQuotaPolicy,
   type SwarmProviderQuotaState,
+  type SwarmQuotaBurnTarget,
   type SwarmRecord,
   SwarmRequestError,
   ThreadTag,
@@ -36,6 +39,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
@@ -46,6 +50,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import { BoardStore } from "./BoardStore.ts";
 
@@ -55,6 +60,7 @@ const BURN_HISTORY_WINDOW_MS = 2 * 60 * 60 * 1000;
 const MIN_WEEKLY_RESET_ADVANCE_MS = 60 * 60 * 1000;
 const MIN_WEEKLY_RESET_DROP_PERCENT = 15;
 const MAX_POST_RESET_USED_PERCENT = 10;
+const BURN_SESSION_SPILLOVER_PERCENT = 95;
 export const SWARM_CONCLUDE_GRACE_MS = 5 * 60 * 1000;
 
 function hasWeeklyResetTimestampAdvanced(
@@ -127,6 +133,7 @@ export class SwarmQuotaMonitor extends Context.Service<
     readonly checkSpawnAdmission: (
       swarm: SwarmRecord,
       providerInstanceId: ProviderInstanceId,
+      model?: string | null | undefined,
     ) => Effect.Effect<void, SwarmRequestError>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
@@ -216,6 +223,44 @@ function pooledReadings(pooled: ReadonlyArray<LimitPoolWindow>): Array<UsageWind
   });
 }
 
+function pooledAccounts(
+  pooled: ReadonlyArray<LimitPoolWindow>,
+  hubAccountCount: number,
+  nowMs: number,
+): ReadonlyArray<SwarmProviderQuotaAccount> | undefined {
+  const windows = pooled.map(pooledUsageWindow);
+  const selected = selectUsageWindow(windows, "weekly");
+  const pool = selected ? pooled[windows.indexOf(selected)] : undefined;
+  if (!pool || (pool.members.length <= 1 && hubAccountCount <= 1)) return undefined;
+  const accounts = pool.members.map((member): SwarmProviderQuotaAccount => {
+    const sessionWindow = selectUsageWindow(member.account.limits.windows, "session");
+    const resetEntry = pool.resets.find((entry) => entry.member === member);
+    return {
+      key: member.account.key,
+      label: member.account.displayName ?? member.account.email ?? member.account.key,
+      email: member.account.email ?? null,
+      weeklyUsedPercent: member.window.usedPercent ?? 0,
+      weeklyResetsAt: member.window.resetsAt ?? null,
+      sessionUsedPercent: sessionWindow?.usedPercent ?? null,
+      sessionResetsAt: sessionWindow?.resetsAt ?? null,
+      ...(resetEntry !== undefined ? { restoresPercent: resetEntry.restoresPercent } : {}),
+      capacityWeight: member.capacityWeight ?? 1,
+    };
+  });
+  return accounts.toSorted((a, b) => {
+    const aMs = a.weeklyResetsAt ? Date.parse(a.weeklyResetsAt) : Number.NaN;
+    const bMs = b.weeklyResetsAt ? Date.parse(b.weeklyResetsAt) : Number.NaN;
+    const aFuture = Number.isFinite(aMs) && aMs > nowMs;
+    const bFuture = Number.isFinite(bMs) && bMs > nowMs;
+    if (aFuture !== bFuture) return aFuture ? -1 : 1;
+    const aValid = Number.isFinite(aMs);
+    const bValid = Number.isFinite(bMs);
+    if (aValid !== bValid) return aValid ? -1 : 1;
+    if (aValid && bValid && aMs !== bMs) return aMs - bMs;
+    return a.key.localeCompare(b.key);
+  });
+}
+
 function findUsageWindows(
   provider: ServerProvider,
   providers: ReadonlyArray<ServerProvider>,
@@ -225,8 +270,13 @@ function findUsageWindows(
 ): {
   readonly weekly: ServerProviderUsageWindow | null;
   readonly session: ServerProviderUsageWindow | null;
+  readonly accounts: ReadonlyArray<SwarmProviderQuotaAccount> | undefined;
 } {
   const hubs = instanceHubs(provider, sources);
+  const hubAccountCount = hubs.reduce(
+    (sum, hub) => sum + hub.accounts.filter((account) => account.driver === provider.driver).length,
+    0,
+  );
   const pooled =
     hubs.length > 0 ? hubLimitWindows(provider.driver, null, providers, hubs, nowMs) : null;
   const hubReadings = pooled ? pooledReadings(pooled) : [];
@@ -292,16 +342,88 @@ function findUsageWindows(
     });
   }
 
+  const weekly = pickFreshestWindow(readings, "weekly");
   return {
-    weekly: pickFreshestWindow(readings, "weekly"),
+    weekly,
     session: pickFreshestWindow(readings, "session"),
+    accounts: pooled ? pooledAccounts(pooled, hubAccountCount, nowMs) : undefined,
   };
+}
+
+type BurnEvaluation =
+  | { readonly status: "none" }
+  | { readonly status: "active"; readonly spilloverPaused: boolean }
+  | { readonly status: "expired" };
+
+function weightedAverageUsedPercent(
+  accounts: ReadonlyArray<SwarmProviderQuotaAccount>,
+): number | null {
+  if (accounts.length === 0) return null;
+  let totalWeight = 0;
+  let weightedSum = 0;
+  for (const account of accounts) {
+    const weight =
+      account.capacityWeight && account.capacityWeight > 0 ? account.capacityWeight : 1;
+    totalWeight += weight;
+    weightedSum += account.weeklyUsedPercent * weight;
+  }
+  return totalWeight > 0 ? weightedSum / totalWeight : null;
+}
+
+function evaluateBurnTarget(input: {
+  readonly policy: SwarmProviderQuotaPolicy;
+  readonly weeklyUsedPercent: number | null;
+  readonly weeklyResetsAt: string | null;
+  readonly accounts: ReadonlyArray<SwarmProviderQuotaAccount> | undefined;
+  readonly burnStopPercent: number;
+  readonly nowMs: number;
+}): BurnEvaluation {
+  const burnTarget = input.policy.burnTarget;
+  if (!burnTarget || !input.policy.enabled) {
+    return { status: "none" };
+  }
+  const targetResetMs = Date.parse(burnTarget.resetsAt);
+  if (!Number.isFinite(targetResetMs) || targetResetMs <= input.nowMs) {
+    return { status: "expired" };
+  }
+  if (burnTarget.accountKey !== null) {
+    const target = input.accounts?.find((account) => account.key === burnTarget.accountKey);
+    if (!target) {
+      return { status: "expired" };
+    }
+    if (hasWeeklyResetTimestampAdvanced(burnTarget.resetsAt, target.weeklyResetsAt)) {
+      return { status: "expired" };
+    }
+    if (target.weeklyUsedPercent >= input.burnStopPercent) {
+      return { status: "expired" };
+    }
+    const others = (input.accounts ?? []).filter((account) => account.key !== target.key);
+    const otherUsed = weightedAverageUsedPercent(others);
+    const targetSessionFull =
+      target.sessionUsedPercent !== null &&
+      target.sessionUsedPercent !== undefined &&
+      target.sessionUsedPercent >= BURN_SESSION_SPILLOVER_PERCENT;
+    const spilloverPaused =
+      targetSessionFull && (otherUsed === null || otherUsed >= input.policy.hardLimitPercent);
+    return { status: "active", spilloverPaused };
+  }
+  if (input.accounts !== undefined && input.accounts.length > 0) {
+    return { status: "expired" };
+  }
+  if (hasWeeklyResetTimestampAdvanced(burnTarget.resetsAt, input.weeklyResetsAt)) {
+    return { status: "expired" };
+  }
+  if (input.weeklyUsedPercent !== null && input.weeklyUsedPercent >= input.burnStopPercent) {
+    return { status: "expired" };
+  }
+  return { status: "active", spilloverPaused: false };
 }
 
 function classifyProviderQuotaState(input: {
   readonly policy: SwarmProviderQuotaPolicy;
   readonly provider: ServerProvider;
   readonly weeklyUsedPercent: number | null;
+  readonly burn: BurnEvaluation;
 }): SwarmProviderQuotaState {
   if (!input.policy.enabled) {
     return "blocked";
@@ -312,6 +434,9 @@ function classifyProviderQuotaState(input: {
     input.provider.status === "disabled"
   ) {
     return "unavailable";
+  }
+  if (input.burn.status === "active") {
+    return input.burn.spilloverPaused ? "soft_limited" : "ok";
   }
   if (input.weeklyUsedPercent !== null) {
     if (input.weeklyUsedPercent >= input.policy.hardLimitPercent) {
@@ -364,7 +489,16 @@ const make = Effect.gen(function* () {
   const hostResources = yield* HostResources.HostResources;
   const agentScope = yield* AgentScope;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const serverSettingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const random = yield* SecureRandom.SecureRandom;
+
+  const readBurnStopPercent = (): Effect.Effect<number> =>
+    Option.isSome(serverSettingsOpt)
+      ? serverSettingsOpt.value.getSettings.pipe(
+          Effect.map((s) => s.swarmDefaults?.burnStopPercent ?? DEFAULT_SWARM_BURN_STOP_PERCENT),
+          Effect.orElseSucceed(() => DEFAULT_SWARM_BURN_STOP_PERCENT),
+        )
+      : Effect.succeed(DEFAULT_SWARM_BURN_STOP_PERCENT);
 
   const evaluateSemaphore = yield* Semaphore.make(1);
   const burnHistoryRef = yield* Ref.make(
@@ -498,7 +632,12 @@ const make = Effect.gen(function* () {
     recordBurnHistory: boolean,
     nowMs: number,
   ) {
+    const burnStopPercent = yield* readBurnStopPercent();
     const quotas: Array<SwarmProviderLiveQuota> = [];
+    const expiredBurnTargets: Array<{
+      readonly providerInstanceId: string;
+      readonly burnTarget: SwarmQuotaBurnTarget;
+    }> = [];
     const seen = new Set<string>();
     const disabledRegistryIds = new Set<string>();
     // Resolve account keys across every enabled provider login and every CLIProxy account
@@ -522,7 +661,7 @@ const make = Effect.gen(function* () {
       }
       seen.add(provider.instanceId);
       const policy = swarm.limits.providerQuotas[provider.instanceId] ?? DEFAULT_PROVIDER_POLICY;
-      const { weekly, session } = findUsageWindows(
+      const { weekly, session, accounts } = findUsageWindows(
         provider,
         providers,
         sources,
@@ -533,6 +672,20 @@ const make = Effect.gen(function* () {
       const weeklyResetsAt = weekly?.resetsAt ?? null;
       const sessionUsedPercent = session?.usedPercent ?? null;
       const sessionResetsAt = session?.resetsAt ?? null;
+      const burn = evaluateBurnTarget({
+        policy,
+        weeklyUsedPercent,
+        weeklyResetsAt,
+        accounts,
+        burnStopPercent,
+        nowMs,
+      });
+      if (burn.status === "expired" && policy.burnTarget) {
+        expiredBurnTargets.push({
+          providerInstanceId: provider.instanceId,
+          burnTarget: policy.burnTarget,
+        });
+      }
       const weeklyBurnRatePerHour = recordBurnHistory
         ? yield* updateBurnRate(provider.instanceId, weeklyUsedPercent, nowMs)
         : yield* Ref.get(burnHistoryRef).pipe(
@@ -562,7 +715,12 @@ const make = Effect.gen(function* () {
         weeklyBurnRatePerHour,
         sessionUsedPercent,
         sessionResetsAt,
-        state: classifyProviderQuotaState({ policy, provider, weeklyUsedPercent }),
+        state: classifyProviderQuotaState({ policy, provider, weeklyUsedPercent, burn }),
+        ...(accounts !== undefined ? { accounts: [...accounts] } : {}),
+        ...(burn.status === "active" && policy.burnTarget
+          ? { burnTarget: policy.burnTarget, burnActive: true }
+          : {}),
+        burnStopPercent,
       });
     }
 
@@ -582,10 +740,11 @@ const make = Effect.gen(function* () {
         sessionUsedPercent: null,
         sessionResetsAt: null,
         state: policy.enabled ? "unavailable" : "blocked",
+        burnStopPercent,
       });
     }
 
-    return quotas;
+    return { quotas, expiredBurnTargets };
   });
 
   const listSwarmThreads = Effect.fn("SwarmQuotaMonitor.listSwarmThreads")(function* (
@@ -789,7 +948,21 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const quotas = yield* buildQuotasForSwarm(swarm, providers, sources, true, nowMs);
+    const { quotas, expiredBurnTargets } = yield* buildQuotasForSwarm(
+      swarm,
+      providers,
+      sources,
+      true,
+      nowMs,
+    );
+    if (expiredBurnTargets.length > 0) {
+      yield* boardStore
+        .clearExpiredBurnTargets({
+          swarmId: swarm.id,
+          expectedTargets: expiredBurnTargets,
+        })
+        .pipe(Effect.ignore);
+    }
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
 
     const lastSampleMs = (yield* Ref.get(lastSampleMsRef)).get(swarm.id) ?? 0;
@@ -819,7 +992,7 @@ const make = Effect.gen(function* () {
       const nextSet = new Set(prevSet);
       const entered: Array<SwarmProviderLiveQuota> = [];
       for (const quota of quotas) {
-        if (quota.enabled && quota.state === "soft_limited") {
+        if (quota.enabled && quota.state === "soft_limited" && !quota.burnActive) {
           if (!nextSet.has(quota.providerInstanceId)) {
             nextSet.add(quota.providerInstanceId);
             entered.push(quota);
@@ -839,8 +1012,10 @@ const make = Effect.gen(function* () {
 
     if (swarm.status === "running" && newlySoftLimited.length > 0) {
       const details = newlySoftLimited
-        .map(
-          (q) => `${q.label} (${q.weeklyUsedPercent?.toFixed(0) ?? "?"}%/${q.softLimitPercent}%)`,
+        .map((q) =>
+          q.burnActive
+            ? `${q.label} (burn target 5h session limit reached; waiting for 5h reset)`
+            : `${q.label} (${q.weeklyUsedPercent?.toFixed(0) ?? "?"}%/${q.softLimitPercent}%)`,
         )
         .join(", ");
       yield* wakeOrchestrator(
@@ -856,13 +1031,25 @@ const make = Effect.gen(function* () {
     for (const quota of quotas) {
       const existingPause = nextPaused[quota.providerInstanceId];
       if (quota.enabled && quota.state === "hard_limited") {
-        if (!existingPause) {
+        if (!existingPause || existingPause.reason === "rate_limit") {
           nextPaused[quota.providerInstanceId] = {
             reason: "hard_limit",
             resetsAt: quota.weeklyResetsAt,
             pausedAt: nowIso,
           };
           newlyHardLimited.push(quota);
+        }
+      } else if (quota.enabled && quota.burnActive && quota.state === "soft_limited") {
+        if (!existingPause) {
+          const targetAccount =
+            quota.burnTarget?.accountKey != null
+              ? quota.accounts?.find((a) => a.key === quota.burnTarget?.accountKey)
+              : undefined;
+          nextPaused[quota.providerInstanceId] = {
+            reason: "rate_limit",
+            resetsAt: targetAccount?.sessionResetsAt ?? null,
+            pausedAt: nowIso,
+          };
         }
       } else if (existingPause) {
         const resetAdvanced = hasWeeklyResetTimestampAdvanced(
@@ -881,6 +1068,8 @@ const make = Effect.gen(function* () {
           sameResetWindow &&
           quota.weeklyUsedPercent !== null &&
           quota.weeklyUsedPercent < quota.hardLimitPercent;
+        const clearedByBurn = quota.burnActive === true && quota.state === "ok";
+        const clearedRateLimit = existingPause.reason === "rate_limit";
         const clearedByReset =
           (resetAdvanced ||
             (existingPause.resetsAt === null &&
@@ -890,6 +1079,8 @@ const make = Effect.gen(function* () {
         if (
           !quota.enabled ||
           clearedByLimitRaise ||
+          clearedByBurn ||
+          clearedRateLimit ||
           (clearedByReset && swarm.limits.autoResumeOnReset)
         ) {
           delete nextPaused[quota.providerInstanceId];
@@ -1108,7 +1299,8 @@ const make = Effect.gen(function* () {
       usageLimitSources.current,
       Clock.currentTimeMillis,
     ]);
-    return yield* buildQuotasForSwarm(swarm, providers, sources, false, nowMs);
+    const { quotas } = yield* buildQuotasForSwarm(swarm, providers, sources, false, nowMs);
+    return quotas;
   });
 
   const getComputeState = Effect.fn("SwarmQuotaMonitor.getComputeState")(function* (
@@ -1154,8 +1346,15 @@ const make = Effect.gen(function* () {
   const checkSpawnAdmission = Effect.fn("SwarmQuotaMonitor.checkSpawnAdmission")(function* (
     swarm: SwarmRecord,
     providerInstanceId: ProviderInstanceId,
+    model?: string | null | undefined,
   ) {
-    const [quotas, compute] = yield* Effect.all([getProviderQuotas(swarm), getComputeState(swarm)]);
+    const [providers, sources, nowMs, compute] = yield* Effect.all([
+      providerRegistry.getProviders,
+      usageLimitSources.current,
+      Clock.currentTimeMillis,
+      getComputeState(swarm),
+    ]);
+    const { quotas } = yield* buildQuotasForSwarm(swarm, providers, sources, false, nowMs);
     const quota = quotas.find((q) => q.providerInstanceId === providerInstanceId);
     if (!quota) {
       return yield* new SwarmRequestError({
@@ -1175,7 +1374,50 @@ const make = Effect.gen(function* () {
         message: `Provider "${quota.label}" is unavailable on this environment.`,
       });
     }
+    if (model && quota.burnActive && quota.burnTarget?.accountKey != null) {
+      const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
+      if (provider) {
+        const hubs = instanceHubs(provider, sources);
+        const modelPool =
+          hubs.length > 0 ? hubLimitWindows(provider.driver, model, providers, hubs, nowMs) : null;
+        const modelWeekly = modelPool
+          ? (() => {
+              const windows = modelPool.map(pooledUsageWindow);
+              const selected = selectUsageWindow(windows, "weekly");
+              return selected ? modelPool[windows.indexOf(selected)] : undefined;
+            })()
+          : undefined;
+        const targetServesModel =
+          modelWeekly !== undefined &&
+          modelWeekly.members.some((member) => member.account.key === quota.burnTarget?.accountKey);
+        if (!targetServesModel) {
+          const policy =
+            swarm.limits.providerQuotas[provider.instanceId] ?? DEFAULT_PROVIDER_POLICY;
+          const fallbackUsed = modelWeekly?.usedPercent ?? quota.weeklyUsedPercent;
+          const normalState = classifyProviderQuotaState({
+            policy,
+            provider,
+            weeklyUsedPercent: fallbackUsed,
+            burn: { status: "none" },
+          });
+          if (normalState === "hard_limited" || normalState === "soft_limited") {
+            const cap =
+              normalState === "hard_limited" ? quota.hardLimitPercent : quota.softLimitPercent;
+            return yield* new SwarmRequestError({
+              code: "budget_exceeded",
+              message: `Provider "${quota.label}" burn target cannot serve model "${model}", and remaining pool is at ${fallbackUsed?.toFixed(1) ?? "?"}% weekly usage (limit ${cap}%).`,
+            });
+          }
+        }
+      }
+    }
     if (quota.state === "hard_limited" || quota.state === "soft_limited") {
+      if (quota.burnActive && quota.state === "soft_limited") {
+        return yield* new SwarmRequestError({
+          code: "budget_exceeded",
+          message: `Provider "${quota.label}" burn target reached its 5h session limit; waiting for cooldown to protect remaining pool quota.`,
+        });
+      }
       const cap = quota.state === "hard_limited" ? quota.hardLimitPercent : quota.softLimitPercent;
       return yield* new SwarmRequestError({
         code: "budget_exceeded",

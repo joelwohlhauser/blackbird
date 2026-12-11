@@ -1,5 +1,6 @@
 import {
   DEFAULT_MODEL_BY_PROVIDER,
+  DEFAULT_SWARM_BURN_STOP_PERCENT,
   DEFAULT_SWARM_DEFAULTS,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   type ProviderInstanceId,
@@ -321,6 +322,42 @@ export function SwarmsSettingsPanel() {
             />
           </div>
         </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={gt`Quotas`}>
+        <SettingsRow
+          serverScoped
+          settingKeys={["swarmDefaults"]}
+          title={gt`Burn stop threshold (%)`}
+          description={gt`Weekly usage percentage where "Burn until reset" stops on the expiring subscription. Match this to your proxy's remaining-quota buffer so traffic doesn't spill onto other accounts.`}
+          resetAction={
+            swarmDefaults.burnStopPercent !== DEFAULT_SWARM_BURN_STOP_PERCENT ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset burn stop threshold to default`}
+                onClick={() => patchDefaults({ burnStopPercent: DEFAULT_SWARM_BURN_STOP_PERCENT })}
+              />
+            ) : null
+          }
+          control={
+            <DraftInput
+              type="number"
+              size="sm"
+              className="w-20"
+              min={1}
+              max={100}
+              aria-label={gt`Burn stop threshold (%)`}
+              value={String(swarmDefaults.burnStopPercent)}
+              onCommit={(raw) => {
+                const parsed = raw.trim() === "" ? Number.NaN : Number(raw);
+                if (!Number.isFinite(parsed)) return;
+                const clamped = Math.max(1, Math.min(100, Math.round(parsed)));
+                if (clamped !== swarmDefaults.burnStopPercent) {
+                  patchDefaults({ burnStopPercent: clamped });
+                }
+              }}
+            />
+          }
+        />
       </SettingsSection>
 
       <SettingsSection title={gt`Dashboard`}>

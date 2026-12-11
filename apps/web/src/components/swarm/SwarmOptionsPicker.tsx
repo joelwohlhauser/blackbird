@@ -165,6 +165,9 @@ export function SwarmLimitsEditor({
             enabled: patch.enabled ?? existing.enabled,
             softLimitPercent: soft,
             hardLimitPercent: hard,
+            ...(existing.burnTarget !== undefined && (patch.enabled ?? existing.enabled)
+              ? { burnTarget: existing.burnTarget }
+              : {}),
           },
         },
       },

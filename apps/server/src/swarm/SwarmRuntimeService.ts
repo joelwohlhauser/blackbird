@@ -647,6 +647,7 @@ const make = Effect.gen(function* () {
       const activeWorkers = chats.filter(
         (c) => !c.isOrchestrator && (c.status === "running" || c.status === "waiting"),
       ).length;
+      const nowMs = yield* Clock.currentTimeMillis;
       const quotaSummary = quotas
         .filter((q) => q.enabled)
         .map((q) => {
@@ -654,13 +655,17 @@ const make = Effect.gen(function* () {
             q.weeklyUsedPercent === null
               ? "n/a"
               : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
+          const nextReset = q.accounts?.[0]?.weeklyResetsAt ?? q.weeklyResetsAt;
+          const countdown = formatResetCountdown(nextReset, nowMs);
+          const resetSuffix = countdown ? ` (resets in ${countdown})` : "";
+          const burnNote = q.burnActive ? ` [burning->${q.burnStopPercent ?? 94}%]` : "";
           const statusSuffix =
             swarm.pausedProviders[q.providerInstanceId] !== undefined
               ? " [paused]"
               : q.state !== "ok"
                 ? ` [${q.state}]`
                 : "";
-          return `${q.label} ${w}${statusSuffix}`;
+          return `${q.label} ${w}${resetSuffix}${burnNote}${statusSuffix}`;
         })
         .join(", ");
       const cpuStr = compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`;
@@ -1575,10 +1580,28 @@ const make = Effect.gen(function* () {
           q.weeklyUsedPercent === null
             ? "n/a"
             : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
-        const countdown = formatResetCountdown(q.weeklyResetsAt, nowMs);
+        const nextReset = q.accounts?.[0]?.weeklyResetsAt ?? q.weeklyResetsAt;
+        const countdown = formatResetCountdown(nextReset, nowMs);
         const r = countdown ? ` (resets in ${countdown})` : "";
+        const burnNote = q.burnActive
+          ? (() => {
+              const target =
+                q.burnTarget?.accountKey != null
+                  ? q.accounts?.find((a) => a.key === q.burnTarget?.accountKey)
+                  : undefined;
+              const targetUsed = target
+                ? `${target.weeklyUsedPercent.toFixed(0)}%`
+                : q.weeklyUsedPercent !== null
+                  ? `${q.weeklyUsedPercent.toFixed(0)}%`
+                  : "?";
+              const targetCountdown = q.burnTarget
+                ? formatResetCountdown(q.burnTarget.resetsAt, nowMs)
+                : null;
+              return ` [burning ${target ? "expiring account " : ""}${targetUsed}->${q.burnStopPercent ?? 94}%${targetCountdown ? `, resets in ${targetCountdown}` : ""}]`;
+            })()
+          : "";
         const s = q.sessionUsedPercent === null ? "" : ` (5h: ${q.sessionUsedPercent.toFixed(0)}%)`;
-        return `${q.label}: ${q.state} weekly=${w}${r}${s}`;
+        return `${q.label}: ${q.state} weekly=${w}${r}${burnNote}${s}`;
       })
       .join("; ");
     const lines = [
@@ -2056,8 +2079,10 @@ const make = Effect.gen(function* () {
           q.weeklyUsedPercent === null
             ? "n/a"
             : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
-        const countdown = formatResetCountdown(q.weeklyResetsAt, nowMs);
-        return `${q.label}: ${q.state} weekly=${weekly}${countdown ? ` (resets in ${countdown})` : ""}`;
+        const nextReset = q.accounts?.[0]?.weeklyResetsAt ?? q.weeklyResetsAt;
+        const countdown = formatResetCountdown(nextReset, nowMs);
+        const burnNote = q.burnActive ? ` [burning->${q.burnStopPercent ?? 94}%]` : "";
+        return `${q.label}: ${q.state} weekly=${weekly}${countdown ? ` (resets in ${countdown})` : ""}${burnNote}`;
       })
       .join("; ");
 
@@ -2226,7 +2251,11 @@ const make = Effect.gen(function* () {
             providerRegistry.getProviders,
           ]);
           const modelSelection = yield* resolveAdvisorModelSelection(activeSwarm, rootShell);
-          yield* quotaMonitor.checkSpawnAdmission(activeSwarm, modelSelection.instanceId);
+          yield* quotaMonitor.checkSpawnAdmission(
+            activeSwarm,
+            modelSelection.instanceId,
+            modelSelection.model,
+          );
 
           const startedAtNanos = yield* Clock.monotonicTimeNanos;
           yield* Ref.update(advisorStartedAtNanosRef, (m) => {
@@ -2770,7 +2799,7 @@ const make = Effect.gen(function* () {
       });
     }
 
-    yield* quotaMonitor.checkSpawnAdmission(swarm, modelSelection.instanceId);
+    yield* quotaMonitor.checkSpawnAdmission(swarm, modelSelection.instanceId, modelSelection.model);
 
     const task =
       input.taskId !== undefined ? yield* boardStore.getTask(swarm.id, input.taskId) : undefined;
@@ -3045,7 +3074,11 @@ const make = Effect.gen(function* () {
             message: `Provider "${targetProviderId}" is currently paused for this swarm.`,
           });
         }
-        yield* quotaMonitor.checkSpawnAdmission(swarm, targetProviderId);
+        yield* quotaMonitor.checkSpawnAdmission(
+          swarm,
+          targetProviderId,
+          targetShell.modelSelection?.model,
+        );
       }
     }
     const existingTask = yield* boardStore.getTask(swarm.id, input.taskId);

@@ -22,6 +22,7 @@ import {
   type SwarmLimits,
   type SwarmMetricSample,
   type SwarmProviderPauseState,
+  type SwarmQuotaBurnTarget,
   type SwarmRecord,
   SwarmRequestError,
   type SwarmStatus,
@@ -559,6 +560,13 @@ export class BoardStore extends Context.Service<
       readonly swarmId: SwarmId;
       readonly limits: SwarmLimits;
     }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
+    readonly clearExpiredBurnTargets: (input: {
+      readonly swarmId: SwarmId;
+      readonly expectedTargets: ReadonlyArray<{
+        readonly providerInstanceId: string;
+        readonly burnTarget: SwarmQuotaBurnTarget;
+      }>;
+    }) => Effect.Effect<boolean, SwarmRequestError>;
     readonly updateSwarmBrief: (input: {
       readonly swarmId: SwarmId;
       readonly brief: string;
@@ -1460,6 +1468,52 @@ const make = Effect.gen(function* () {
       );
       yield* emit({ swarmId: updated.id, kind: "swarm" });
       return updated;
+    }),
+
+    clearExpiredBurnTargets: Effect.fn("BoardStore.clearExpiredBurnTargets")(function* (input) {
+      if (input.expectedTargets.length === 0) return false;
+      const updatedAt = yield* nowIso();
+      const cleared = yield* mapTxError(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const row = yield* requireSwarmRow(input.swarmId);
+            const current = decodeSwarmRow(row);
+            const nextProviderQuotas = { ...current.limits.providerQuotas };
+            let changed = false;
+            for (const entry of input.expectedTargets) {
+              const policy = nextProviderQuotas[entry.providerInstanceId];
+              const stored = policy?.burnTarget;
+              if (
+                !policy ||
+                !stored ||
+                stored.accountKey !== entry.burnTarget.accountKey ||
+                stored.resetsAt !== entry.burnTarget.resetsAt
+              ) {
+                continue;
+              }
+              const { burnTarget: _cleared, ...rest } = policy;
+              nextProviderQuotas[entry.providerInstanceId] = rest;
+              changed = true;
+            }
+            if (!changed) return false;
+            const limitsJson = encodeUnknownJson({
+              ...current.limits,
+              providerQuotas: nextProviderQuotas,
+            });
+            yield* sql<SwarmRow>`
+              UPDATE swarms
+              SET limits_json = ${limitsJson},
+                  updated_at = ${updatedAt}
+              WHERE swarm_id = ${input.swarmId}
+            `;
+            return true;
+          }),
+        ),
+      );
+      if (cleared) {
+        yield* emit({ swarmId: input.swarmId, kind: "swarm" });
+      }
+      return cleared;
     }),
 
     updateSwarmBrief: Effect.fn("BoardStore.updateSwarmBrief")(function* (input) {

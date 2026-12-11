@@ -1756,3 +1756,319 @@ it.effect("limits an instance sent to a hub by the pool of accounts the hub rout
     assert.equal(fresher?.sessionUsedPercent, 10);
   }).pipe(Effect.provide(h.layer));
 });
+
+it.effect(
+  "burns soonest-resetting hub account to threshold with spillover guard and auto-clear",
+  () => {
+    const checkedAt = IsoDateTime.make("2026-12-10T12:00:00.000Z");
+    const soonReset = IsoDateTime.make("2099-12-11T12:00:00.000Z");
+    const laterReset = IsoDateTime.make("2099-12-14T12:00:00.000Z");
+    const makeHubAccount = (
+      id: string,
+      email: string,
+      weeklyUsed: number,
+      resetsAt: IsoDateTime,
+      sessionUsed?: number,
+    ) => ({
+      id,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      email,
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "seven_day",
+            kind: "weekly" as const,
+            label: "Weekly",
+            usedPercent: weeklyUsed,
+            resetsAt,
+          },
+          ...(sessionUsed !== undefined
+            ? [
+                {
+                  id: "five_hour",
+                  kind: "session" as const,
+                  label: "Session",
+                  usedPercent: sessionUsed,
+                },
+              ]
+            : []),
+        ],
+      },
+    });
+
+    const h = makeHarness({
+      providers: [
+        {
+          ...makeProvider({
+            id: "claude-proxy",
+            driver: "claudeAgent",
+            label: "Claude (Proxy)",
+            weeklyPercent: null,
+          }),
+          auth: { status: "authenticated", endpoint: "http://hub.example.test:8317" },
+        },
+      ],
+      usageLimitSources: [
+        {
+          id: UsageLimitSourceId.make("cliproxy-hub"),
+          kind: "cliproxy",
+          label: "Hub",
+          origin: "http://hub.example.test:8317",
+          checkedAt,
+          accounts: [
+            makeHubAccount("claude-later.json", "later@example.test", 75, laterReset, 10),
+            makeHubAccount("claude-soon.json", "soon@example.test", 65, soonReset, 20),
+          ],
+        },
+      ],
+    });
+
+    return Effect.gen(function* () {
+      const store = yield* BoardStore;
+      const monitor = yield* SwarmQuotaMonitor;
+      const { swarm } = yield* store.createSwarm({
+        rootThreadId: ThreadId.make("root-hub-burn"),
+        projectId: ProjectId.make("proj-hub-burn"),
+        title: "Hub burn",
+        limits: {
+          ...defaultSwarmLimits(),
+          providerQuotas: {
+            "claude-proxy": { enabled: true, softLimitPercent: 65, hardLimitPercent: 70 },
+          },
+        },
+        heartbeatIntervalSec: 180,
+      });
+
+      // Without burn, combined pool is 70% -> hard limited, and accounts sort soonest-reset-first.
+      yield* monitor.evaluateSwarmNow(swarm.id);
+      const initial = (yield* monitor.getProviderQuotas(swarm)).find(
+        (q) => q.providerInstanceId === "claude-proxy",
+      );
+      assert.equal(initial?.state, "hard_limited");
+      assert.equal(initial?.accounts?.length, 2);
+      assert.equal(initial?.accounts?.[0]?.email, "soon@example.test");
+      assert.equal(initial?.accounts?.[1]?.email, "later@example.test");
+      const soonKey = initial!.accounts![0]!.key;
+
+      // Enabling burn on the soonest-resetting account unpauses the provider while protecting later.
+      const burnedSwarm = yield* store.updateSwarmLimits({
+        swarmId: swarm.id,
+        limits: {
+          ...swarm.limits,
+          providerQuotas: {
+            "claude-proxy": {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              burnTarget: { accountKey: soonKey, resetsAt: soonReset },
+            },
+          },
+        },
+      });
+      yield* monitor.evaluateSwarmNow(burnedSwarm.id);
+      const afterBurnOn = yield* store.getSwarm(swarm.id);
+      assert.equal(afterBurnOn._tag, "Some");
+      if (afterBurnOn._tag === "Some") {
+        assert.equal(afterBurnOn.value.pausedProviders["claude-proxy"], undefined);
+        assert.equal(afterBurnOn.value.status, "running");
+        const burningQuota = (yield* monitor.getProviderQuotas(afterBurnOn.value)).find(
+          (q) => q.providerInstanceId === "claude-proxy",
+        );
+        assert.equal(burningQuota?.state, "ok");
+        assert.equal(burningQuota?.burnActive, true);
+        assert.equal(burningQuota?.burnStopPercent, 94);
+      }
+
+      // When the burn target hits its 5h session limit while the rest of the pool is >= hard cap,
+      // new spawns pause without clearing burnTarget.
+      yield* Ref.set(h.usageLimitSourcesRef, [
+        {
+          id: UsageLimitSourceId.make("cliproxy-hub"),
+          kind: "cliproxy",
+          label: "Hub",
+          origin: "http://hub.example.test:8317",
+          checkedAt,
+          accounts: [
+            makeHubAccount("claude-later.json", "later@example.test", 75, laterReset, 10),
+            makeHubAccount("claude-soon.json", "soon@example.test", 80, soonReset, 96),
+          ],
+        },
+      ]);
+      yield* monitor.evaluateSwarmNow(swarm.id);
+      const duringSpillover = yield* store.getSwarm(swarm.id);
+      assert.equal(duringSpillover._tag, "Some");
+      if (duringSpillover._tag === "Some") {
+        assert.isDefined(duringSpillover.value.limits.providerQuotas["claude-proxy"]?.burnTarget);
+        assert.equal(duringSpillover.value.pausedProviders["claude-proxy"]?.reason, "rate_limit");
+        const q = (yield* monitor.getProviderQuotas(duringSpillover.value)).find(
+          (entry) => entry.providerInstanceId === "claude-proxy",
+        );
+        assert.equal(q?.state, "soft_limited");
+        assert.equal(q?.burnActive, true);
+      }
+
+      // Once the burn target reaches 94%, burn clears automatically and normal pool caps resume.
+      yield* Ref.set(h.usageLimitSourcesRef, [
+        {
+          id: UsageLimitSourceId.make("cliproxy-hub"),
+          kind: "cliproxy",
+          label: "Hub",
+          origin: "http://hub.example.test:8317",
+          checkedAt,
+          accounts: [
+            makeHubAccount("claude-later.json", "later@example.test", 75, laterReset, 10),
+            makeHubAccount("claude-soon.json", "soon@example.test", 94, soonReset, 40),
+          ],
+        },
+      ]);
+      yield* monitor.evaluateSwarmNow(swarm.id);
+      const afterBurnDone = yield* store.getSwarm(swarm.id);
+      assert.equal(afterBurnDone._tag, "Some");
+      if (afterBurnDone._tag === "Some") {
+        assert.equal(
+          afterBurnDone.value.limits.providerQuotas["claude-proxy"]?.burnTarget,
+          undefined,
+        );
+        assert.equal(afterBurnDone.value.pausedProviders["claude-proxy"]?.reason, "hard_limit");
+        const q = (yield* monitor.getProviderQuotas(afterBurnDone.value)).find(
+          (entry) => entry.providerInstanceId === "claude-proxy",
+        );
+        assert.equal(q?.state, "hard_limited");
+        assert.equal(q?.burnActive, undefined);
+      }
+
+      const codexSoon = IsoDateTime.make("2099-12-11T12:00:00.000Z");
+      const codexLater = IsoDateTime.make("2099-12-15T12:00:00.000Z");
+      const makeCodexHubAccount = (
+        id: string,
+        email: string,
+        plan: string,
+        weeklyUsed: number,
+        resetsAt: IsoDateTime,
+        sessionUsed: number,
+      ) => ({
+        id,
+        driver: ProviderDriverKind.make("codex"),
+        email,
+        plan,
+        usageLimits: {
+          checkedAt,
+          windows: [
+            {
+              id: "secondary",
+              kind: "weekly" as const,
+              label: "Weekly",
+              usedPercent: weeklyUsed,
+              resetsAt,
+            },
+            { id: "primary", kind: "session" as const, label: "5h", usedPercent: sessionUsed },
+          ],
+        },
+      });
+      yield* Ref.set(h.providersRef, [
+        {
+          ...makeProvider({
+            id: "codex-proxy",
+            driver: "codex",
+            label: "Codex (Proxy)",
+            weeklyPercent: null,
+          }),
+          auth: { status: "authenticated", endpoint: "http://hub.example.test:8317" },
+        },
+      ]);
+      yield* Ref.set(h.usageLimitSourcesRef, [
+        {
+          id: UsageLimitSourceId.make("cliproxy-hub"),
+          kind: "cliproxy",
+          label: "Hub",
+          origin: "http://hub.example.test:8317",
+          checkedAt,
+          accounts: [
+            makeCodexHubAccount(
+              "codex-soon.json",
+              "soon@example.test",
+              "ChatGPT Plus Subscription",
+              60,
+              codexSoon,
+              96,
+            ),
+            makeCodexHubAccount(
+              "codex-pro.json",
+              "pro@example.test",
+              "ChatGPT Pro 200 Subscription",
+              75,
+              codexLater,
+              10,
+            ),
+            makeCodexHubAccount(
+              "codex-plus.json",
+              "plus@example.test",
+              "ChatGPT Plus Subscription",
+              25,
+              codexLater,
+              10,
+            ),
+          ],
+        },
+      ]);
+      const codexProbe = (yield* monitor.getProviderQuotas(swarm)).find(
+        (entry) => entry.providerInstanceId === "codex-proxy",
+      );
+      const codexSoonKey = codexProbe?.accounts?.[0]?.key;
+      assert.isDefined(codexSoonKey);
+      const codexSwarm = yield* store.updateSwarmLimits({
+        swarmId: swarm.id,
+        limits: {
+          ...swarm.limits,
+          providerQuotas: {
+            "codex-proxy": {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              burnTarget: { accountKey: codexSoonKey!, resetsAt: codexSoon },
+            },
+          },
+        },
+      });
+      const weightedSpillover = (yield* monitor.getProviderQuotas(codexSwarm)).find(
+        (entry) => entry.providerInstanceId === "codex-proxy",
+      );
+      assert.equal(weightedSpillover?.state, "soft_limited");
+      assert.equal(weightedSpillover?.burnActive, true);
+
+      const editedSwarm = yield* store.updateSwarmLimits({
+        swarmId: swarm.id,
+        limits: {
+          ...codexSwarm.limits,
+          providerQuotas: {
+            "codex-proxy": {
+              enabled: true,
+              softLimitPercent: 80,
+              hardLimitPercent: 85,
+              burnTarget: { accountKey: codexSoonKey!, resetsAt: codexSoon },
+            },
+          },
+        },
+      });
+      const cleared = yield* store.clearExpiredBurnTargets({
+        swarmId: swarm.id,
+        expectedTargets: [
+          {
+            providerInstanceId: "codex-proxy",
+            burnTarget: { accountKey: codexSoonKey!, resetsAt: codexSoon },
+          },
+        ],
+      });
+      assert.equal(cleared, true);
+      const afterAtomicClear = yield* store.getSwarm(editedSwarm.id);
+      assert.equal(afterAtomicClear._tag, "Some");
+      if (afterAtomicClear._tag === "Some") {
+        const policy = afterAtomicClear.value.limits.providerQuotas["codex-proxy"];
+        assert.equal(policy?.burnTarget, undefined);
+        assert.equal(policy?.softLimitPercent, 80);
+        assert.equal(policy?.hardLimitPercent, 85);
+      }
+    }).pipe(Effect.provide(h.layer));
+  },
+);

@@ -521,6 +521,7 @@ export interface LimitPoolMember {
   readonly account: LimitAccount;
   readonly window: ServerProviderUsageWindow;
   readonly refillPercent: number;
+  readonly capacityWeight?: number;
 }
 
 export interface LimitPoolWindow {
@@ -778,7 +779,6 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
     }
   }
   const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
-    const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
     const id = members[0]!.account.driver === "codex" ? key : first.id;
     // One unknown plan makes the pool incomparable by plan, so every member then counts once.
@@ -786,19 +786,23 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
     const weights = capacities.every((capacity) => capacity !== undefined)
       ? capacities
       : members.map(() => 1);
-    const weightOf = new Map(members.map((m, index) => [m, weights[index]!]));
+    const weightedMembers = members.map((member, index) => ({
+      ...member,
+      capacityWeight: weights[index]!,
+    }));
+    const memberByAccount = new Map(weightedMembers.map((member) => [member.account.key, member]));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
     // Sum in value order so reset order cannot change the rounded result.
     const usedPercent =
       compensatedSum(
-        members.map((m) => m.window.usedPercent * weightOf.get(m)!).sort((a, b) => a - b),
+        weightedMembers.map((m) => m.window.usedPercent * m.capacityWeight).sort((a, b) => a - b),
       ) / totalWeight;
     // Judge pace only for windows with reset clocks; others add spend without elapsed time.
-    const timed = members.flatMap((m) => {
+    const timed = weightedMembers.flatMap((m) => {
       const share = elapsedShare(m.window, now);
       return share === null
         ? []
-        : [{ used: m.window.usedPercent, elapsed: share, weight: weightOf.get(m)! }];
+        : [{ used: m.window.usedPercent, elapsed: share, weight: m.capacityWeight }];
     });
     const timedWeight = timed.reduce((sum, t) => sum + t.weight, 0);
     const timedUsed = timed.reduce((sum, t) => sum + t.used * t.weight, 0) / timedWeight;
@@ -806,7 +810,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       timed.length > 0
         ? timed.reduce((sum, t) => sum + t.elapsed * t.weight, 0) / timedWeight
         : null;
-    const resets = members
+    const resets = weightedMembers
       .flatMap((member) => {
         const at = resetMillis(member.window);
         return at === null
@@ -816,7 +820,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
                 member,
                 at,
                 restoresPercent: Math.round(
-                  (member.refillPercent * weightOf.get(member)!) / totalWeight,
+                  (member.refillPercent * member.capacityWeight) / totalWeight,
                 ),
               },
             ];
@@ -826,7 +830,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       id,
       kind: first.kind,
       label: first.label,
-      members,
+      members: weightedMembers,
       columns: accounts.map(
         (account) => memberByAccount.get(account.key) ?? { account, window: null },
       ),
