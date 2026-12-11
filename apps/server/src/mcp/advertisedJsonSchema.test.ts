@@ -5,6 +5,7 @@ import { Tool } from "effect/ai";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { SwarmToolkit } from "./toolkits/swarm/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 
@@ -112,4 +113,32 @@ it("advertises null for t3_queue beforeRunId, which moves a queued message to th
   expect(schema.properties.beforeRunId).toEqual({
     anyOf: [{ type: "string" }, { type: "null" }],
   });
+});
+
+it("drops Effect non-finite number string unions on raw Schema.Number and swarm tools", () => {
+  const tool = Tool.make("numeric_example", {
+    parameters: Schema.Struct({
+      requiredNum: Schema.Number,
+      optionalNum: Schema.optional(Schema.NullOr(Schema.Number)),
+      nullableNum: Schema.NullOr(Schema.Number),
+      explicitLabel: Schema.Literals(["Infinity", "other"]),
+    }),
+  });
+
+  expect(advertisedJsonSchema(tool)).toEqual({
+    type: "object",
+    properties: {
+      requiredNum: { type: "number" },
+      optionalNum: { type: "number" },
+      nullableNum: { anyOf: [{ type: "number" }, { type: "null" }] },
+      explicitLabel: { type: "string", enum: ["Infinity", "other"] },
+    },
+    required: ["requiredNum", "nullableNum", "explicitLabel"],
+  });
+
+  for (const swarmTool of [SwarmToolkit.tools.t3_board, SwarmToolkit.tools.t3_swarm]) {
+    const serialized = JSON.stringify(advertisedJsonSchema(swarmTool));
+    expect(serialized, swarmTool.name).not.toContain("Infinity");
+    expect(serialized, swarmTool.name).not.toContain("NaN");
+  }
 });

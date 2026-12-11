@@ -26,6 +26,19 @@ const isJsonStringSchema = (value: Json) =>
   value.type === "string" &&
   value.contentMediaType === "application/json";
 
+const NON_FINITE_NUMBER_LITERALS = new Set(["Infinity", "-Infinity", "NaN"]);
+
+const isNumericSchema = (value: Json) =>
+  Predicate.isObject(value) && (value.type === "number" || value.type === "integer");
+
+// Effect serializes Schema.Number as `number | "Infinity" | "-Infinity" | "NaN"` for JSON transport.
+const isNonFiniteNumberStringSchema = (value: Json) =>
+  Predicate.isObject(value) &&
+  value.type === "string" &&
+  Array.isArray(value.enum) &&
+  value.enum.length > 0 &&
+  value.enum.every((item) => typeof item === "string" && NON_FINITE_NUMBER_LITERALS.has(item));
+
 const SAFE_INTEGER_BOUNDS: Record<string, number> = {
   maximum: Number.MAX_SAFE_INTEGER,
   minimum: Number.MIN_SAFE_INTEGER,
@@ -125,9 +138,17 @@ const compact = (
         : compact(value, false);
   }
   if (Array.isArray(result.anyOf)) {
-    const branches = result.anyOf
-      .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
-      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch))
+    const flattened = result.anyOf.flatMap((branch) =>
+      isBareAnyOf(branch) ? branch.anyOf : [branch],
+    );
+    const hasNumericBranch = flattened.some(isNumericSchema);
+    const branches = flattened
+      .filter(
+        (branch) =>
+          !(optional && isNullSchema(branch)) &&
+          !isJsonStringSchema(branch) &&
+          !(hasNumericBranch && isNonFiniteNumberStringSchema(branch)),
+      )
       .filter(
         (branch, index, all) =>
           all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,

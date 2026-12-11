@@ -139,6 +139,7 @@ function makeRuntimeHarness(options?: {
     }>
   >([]);
   const interruptedThreadIdsRef = Ref.makeUnsafe<Array<ThreadId>>([]);
+  const oomKilledThreadIdsRef = Ref.makeUnsafe<Set<string>>(new Set());
   const threadMessagesByThreadRef = Ref.makeUnsafe<
     Map<string, ReadonlyArray<{ readonly role: string; readonly text: string }>>
   >(new Map());
@@ -548,7 +549,8 @@ function makeRuntimeHarness(options?: {
       Layer.succeed(AgentScope, {
         controlGroups: Effect.undefined,
         wrap: ({ command, args }) => Effect.succeed({ command, args }),
-        oomKilled: () => Effect.succeed(false),
+        oomKilled: (threadId) =>
+          Ref.get(oomKilledThreadIdsRef).pipe(Effect.map((set) => set.has(threadId))),
         stop: () => Effect.void,
         kill: () => Effect.succeed(false),
         clear: () => Effect.void,
@@ -663,6 +665,7 @@ function makeRuntimeHarness(options?: {
     launchedInitialMessagesRef,
     launchedInputsRef,
     interruptedThreadIdsRef,
+    oomKilledThreadIdsRef,
     threadMessagesByThreadRef,
     threadTurnItemsByThreadRef,
     threadRuntimeRequestsByThreadRef,
@@ -5264,5 +5267,134 @@ it.effect(
           .pipe(Effect.flip);
         assert.equal(peerSendWhileStopped.code, "conflict");
       }).pipe(Effect.provide(h.layer));
+    }),
+);
+
+it.effect(
+  "includes OOM cause and failure reason in [Swarm Worker Alert] without leaking stale errors on interrupts",
+  () =>
+    Effect.gen(function* () {
+      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const h = makeRuntimeHarness({ domainEventsQueue });
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SwarmRuntimeService;
+          const created = yield* runtime.createSwarm({
+            rootThreadId: h.rootThreadId,
+            projectId: h.projectId,
+            title: "Worker Alert Failure Reason Swarm",
+            limits: defaultSwarmLimits(),
+          });
+          const swarmId = created.swarm.id;
+          const tOom = yield* runtime.createTask({ swarmId, title: "Heavy memory build" });
+          const tErr = yield* runtime.createTask({ swarmId, title: "Provider error task" });
+          const tInt = yield* runtime.createTask({ swarmId, title: "Interrupted task" });
+          const wOom = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "OOM Worker",
+            taskId: tOom.key,
+          });
+          const wErr = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "Error Worker",
+            taskId: tErr.key,
+          });
+          const wInt = yield* runtime.spawnSwarmChat({
+            swarmId,
+            title: "Interrupted Worker",
+            taskId: tInt.key,
+          });
+
+          yield* Ref.set(h.oomKilledThreadIdsRef, new Set([wOom.threadId]));
+          yield* Ref.update(h.threadTurnItemsByThreadRef, (map) => {
+            const next = new Map(map);
+            next.set(wErr.threadId, [
+              {
+                id: "item-err-1",
+                type: "error",
+                runId: RunId.make("run-err-1"),
+                failure: {
+                  class: "provider_error",
+                  code: "BINVALID_ARGUMENT",
+                  message: "Request contains an invalid argument.",
+                },
+              },
+            ]);
+            return next;
+          });
+          yield* Ref.update(h.shellsRef, (list) =>
+            list.map((s) =>
+              s.id === wInt.threadId
+                ? ({
+                    ...s,
+                    latestRunId: RunId.make("run-int-prev"),
+                    lastError: "Stale error from earlier run",
+                    lastErrorClass: "provider_error",
+                    lastErrorCode: "OLD_ERR",
+                  } as unknown as OrchestrationV2ThreadShell)
+                : s,
+            ),
+          );
+
+          yield* Ref.set(h.sendsRef, []);
+          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+
+          yield* Queue.offer(domainEventsQueue, {
+            id: "evt-oom-fail" as never,
+            threadId: wOom.threadId,
+            occurredAt: DateTime.makeUnsafe("2026-01-03T12:10:00.000Z"),
+            type: "run.updated",
+            payload: {
+              id: RunId.make("run-oom-1"),
+              threadId: wOom.threadId,
+              status: "failed",
+            } as never,
+          });
+          yield* Queue.offer(domainEventsQueue, {
+            id: "evt-provider-fail" as never,
+            threadId: wErr.threadId,
+            occurredAt: DateTime.makeUnsafe("2026-01-03T12:10:01.000Z"),
+            type: "run.updated",
+            payload: {
+              id: RunId.make("run-err-1"),
+              threadId: wErr.threadId,
+              status: "failed",
+            } as never,
+          });
+          yield* Queue.offer(domainEventsQueue, {
+            id: "evt-int-only" as never,
+            threadId: wInt.threadId,
+            occurredAt: DateTime.makeUnsafe("2026-01-03T12:10:02.000Z"),
+            type: "run.updated",
+            payload: {
+              id: RunId.make("run-int-2"),
+              threadId: wInt.threadId,
+              status: "interrupted",
+            } as never,
+          });
+
+          yield* h.waitForSends(3);
+          const alerts = (yield* Ref.get(h.sendsRef)).filter((s) => s.threadId === h.rootThreadId);
+          const oomAlert = alerts.find((s) => s.text.includes(wOom.threadId));
+          const errAlert = alerts.find((s) => s.text.includes(wErr.threadId));
+          const intAlert = alerts.find((s) => s.text.includes(wInt.threadId));
+
+          assert.isDefined(oomAlert);
+          assert.include(oomAlert!.text, "W-1");
+          assert.include(oomAlert!.text, "oom_kill");
+          assert.include(oomAlert!.text, "Killed: out of memory.");
+          assert.include(oomAlert!.text, "Do not blindly respawn");
+
+          assert.isDefined(errAlert);
+          assert.include(errAlert!.text, "W-2");
+          assert.include(errAlert!.text, "provider_error/BINVALID_ARGUMENT");
+          assert.include(errAlert!.text, "Request contains an invalid argument.");
+
+          assert.isDefined(intAlert);
+          assert.include(intAlert!.text, 'ended with status "interrupted"');
+          assert.notInclude(intAlert!.text, "Stale error from earlier run");
+          assert.notInclude(intAlert!.text, "OLD_ERR");
+        }),
+      ).pipe(Effect.provide(h.layer));
     }),
 );

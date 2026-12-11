@@ -5083,10 +5083,58 @@ const make = Effect.gen(function* () {
           .getThreadShell(threadId)
           .pipe(Effect.orElseSucceed(() => null));
         const title = shell?.title ?? threadId;
+        const workerKey = extractSwarmWorkerKeyFromTags(shell?.tags);
+        const workerLabel = workerKey ? `${workerKey} "${title}"` : `"${title}"`;
+        const records = yield* threads
+          .getThreadRecords(threadId, ["turnItems"], {
+            turnItemRunIds: [event.payload.id],
+            turnItemTypes: ["error"],
+          })
+          .pipe(
+            Effect.catchCause(() =>
+              Effect.succeed({ turnItems: [] as ReadonlyArray<OrchestrationV2TurnItem> }),
+            ),
+          );
+        const errorItem = [...records.turnItems].toReversed().find((item) => item.type === "error");
+        const errorItemCode =
+          errorItem?.type === "error" ? errorItem.failure.code?.trim() || null : null;
+        const errorItemClass = errorItem?.type === "error" ? errorItem.failure.class : null;
+        const errorItemMessage =
+          errorItem?.type === "error" ? errorItem.failure.message.trim() || null : null;
+        const oomKilled =
+          errorItemCode === "oom_kill"
+            ? true
+            : yield* agentScope
+                .oomKilled(threadId)
+                .pipe(Effect.catchCause(() => Effect.succeed(false)));
+        const useShellFallback = shell?.latestRunId === event.payload.id;
+        const shellCode = useShellFallback ? shell?.lastErrorCode?.trim() || null : null;
+        const shellClass = useShellFallback ? (shell?.lastErrorClass ?? null) : null;
+        const shellMessage = useShellFallback ? shell?.lastError?.trim() || null : null;
+        const failureCode = (oomKilled ? "oom_kill" : null) ?? errorItemCode ?? shellCode;
+        const failureClass = errorItemClass ?? shellClass;
+        const rawMessage =
+          (oomKilled ? "Killed: out of memory." : null) ?? errorItemMessage ?? shellMessage;
+        const compactMessage = rawMessage
+          ? truncatePreviewText(rawMessage.replace(/\s+/g, " ").trim(), 240, "…")
+          : null;
+        const isOom = oomKilled || failureCode === "oom_kill";
+        const reasonTag =
+          failureCode && failureClass && failureCode !== failureClass
+            ? `${failureClass}/${failureCode}`
+            : (failureCode ?? failureClass);
+        const reasonClause = compactMessage
+          ? ` Reason${reasonTag ? ` (${reasonTag})` : ""}: ${compactMessage}`
+          : reasonTag
+            ? ` Reason: ${reasonTag}.`
+            : "";
+        const guidance = isOom
+          ? " Do not blindly respawn with the same memory footprint; lower memory usage, reduce concurrency, or split the workload before retrying."
+          : " Check its chat or board tasks.";
         yield* sendAutoWake(
           swarm.projectId,
           swarm.rootThreadId,
-          `[Swarm Worker Alert] "${title}" (${threadId}) ended with status "${status}". Check its chat or board tasks.`,
+          `[Swarm Worker Alert] ${workerLabel} (${threadId}) ended with status "${status}".${reasonClause}${guidance}`,
         );
       }
       return;

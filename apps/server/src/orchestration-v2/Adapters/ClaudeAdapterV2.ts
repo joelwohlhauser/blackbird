@@ -151,6 +151,7 @@ import {
   type ThreadId,
   resolveIdleCompaction,
   isDelegatedAppThread,
+  extractSwarmIdFromTags,
   hasSwarmAdvisorTag,
 } from "@t3tools/contracts";
 
@@ -2560,7 +2561,7 @@ function claudeLiveSelectionFlagSettings(
 // connect, and Claude Code tells the agent they disconnected. Explicit instance values still win.
 export function claudeQueryEnvironment(
   environment: NodeJS.ProcessEnv,
-  appThread: Pick<OrchestrationV2AppThread, "lineage">,
+  appThread: Pick<OrchestrationV2AppThread, "lineage" | "tags">,
   subagentPromptCacheTtl: "5m" | "1h" | undefined,
   resume = false,
 ): NodeJS.ProcessEnv {
@@ -2571,13 +2572,18 @@ export function claudeQueryEnvironment(
       ? subagentPromptCacheTtl
       : undefined;
   const blockingMcpConnect = resume && environment.MCP_CONNECTION_NONBLOCKING === undefined;
-  if (promptCacheTtl === undefined && !blockingMcpConnect) {
+  // Swarms share cross-provider memory through workspace notes/ and the Living Brief, not per-cwd Claude auto-memory.
+  const disableAutoMemory =
+    extractSwarmIdFromTags(appThread.tags) !== null &&
+    environment.CLAUDE_CODE_DISABLE_AUTO_MEMORY === undefined;
+  if (promptCacheTtl === undefined && !blockingMcpConnect && !disableAutoMemory) {
     return environment;
   }
   return {
     ...environment,
     ...(promptCacheTtl === undefined ? {} : { CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl }),
     ...(blockingMcpConnect ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
+    ...(disableAutoMemory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
   };
 }
 

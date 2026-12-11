@@ -3,6 +3,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  isSwarmChildThreadTags,
   latestProviderTurnForAttempt,
   MessageId,
   type OrchestrationV2Run,
@@ -56,7 +57,9 @@ export function restartContinuationBlocked(
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
     thread.settledOverride === "settled" ||
-    (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now))
+    (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now)) ||
+    // Swarm child threads skip auto-resume and pre-start MCP resends so the Orchestrator stays sole re-dispatcher via [Swarm Restarted] (and Advisor/Dashboard reconcile on their own).
+    isSwarmChildThreadTags(thread.tags)
   )
     return true;
   const turn = latestProviderTurnForAttempt(projection.providerTurns, source.activeAttemptId);

@@ -381,6 +381,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
         relationshipToParent: null,
         rootThreadId: ThreadId.make("t"),
       },
+      tags: [] as ReadonlyArray<string>,
     };
     const nonblocking = (environment: NodeJS.ProcessEnv, resume: boolean) =>
       ClaudeAdapterV2.claudeQueryEnvironment(environment, appThread, undefined, resume)
@@ -388,6 +389,45 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.equal(nonblocking({}, true), "0");
     assert.isUndefined(nonblocking({}, false));
     assert.equal(nonblocking({ MCP_CONNECTION_NONBLOCKING: "1" }, true), "1");
+  });
+
+  it("disables Claude Code auto-memory on swarm threads without overriding explicit env", () => {
+    const lineage = {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: ThreadId.make("t"),
+    };
+    assert.isUndefined(
+      ClaudeAdapterV2.claudeQueryEnvironment({}, { lineage, tags: [] }, undefined, false)
+        .CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+    );
+    assert.equal(
+      ClaudeAdapterV2.claudeQueryEnvironment(
+        {},
+        { lineage, tags: ["swarm:swarm-1", "swarm:worker:W-1"] },
+        undefined,
+        false,
+      ).CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+      "1",
+    );
+    assert.equal(
+      ClaudeAdapterV2.claudeQueryEnvironment(
+        {},
+        { lineage, tags: ["swarm:root", "swarm:swarm-1"] },
+        undefined,
+        false,
+      ).CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+      "1",
+    );
+    assert.equal(
+      ClaudeAdapterV2.claudeQueryEnvironment(
+        { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" },
+        { lineage, tags: ["swarm:swarm-1"] },
+        undefined,
+        false,
+      ).CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+      "0",
+    );
   });
 
   it("maps canonical read-only never policy to Claude dontAsk with read-only tools", () => {

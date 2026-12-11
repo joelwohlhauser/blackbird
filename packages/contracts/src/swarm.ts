@@ -73,8 +73,8 @@ export const extractSwarmDepthFromTags = (tags: ReadonlyArray<string> | undefine
 export const isSwarmThreadTag = (tag: string): boolean =>
   tag === SWARM_ROOT_TAG || tag.startsWith(SWARM_TAG_PREFIX);
 
-export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | null => {
-  for (const tag of tags) {
+export const extractSwarmIdFromTags = (tags: ReadonlyArray<string> | undefined): SwarmId | null => {
+  for (const tag of tags ?? []) {
     if (
       tag !== SWARM_ROOT_TAG &&
       tag !== SWARM_RUNNING_TAG &&
@@ -91,6 +91,10 @@ export const extractSwarmIdFromTags = (tags: ReadonlyArray<string>): SwarmId | n
   }
   return null;
 };
+
+/** Workers, legacy coordinators, Advisor, and Dashboard threads belonging to a swarm (everything except root). */
+export const isSwarmChildThreadTags = (tags: ReadonlyArray<string> | undefined): boolean =>
+  extractSwarmIdFromTags(tags) !== null && !tags?.includes(SWARM_ROOT_TAG);
 
 function isDisallowedSwarmModelOption(option: {
   readonly id: string;
@@ -136,8 +140,8 @@ export const SwarmStatus = Schema.Literals([
 ]);
 export type SwarmStatus = typeof SwarmStatus.Type;
 
-export const SwarmPercent = Schema.Number.check(Schema.isBetween({ minimum: 1, maximum: 100 }));
-export const SwarmComputePercent = Schema.Number.check(
+export const SwarmPercent = Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 100 }));
+export const SwarmComputePercent = Schema.Finite.check(
   Schema.isBetween({ minimum: 5, maximum: 100 }),
 );
 export const SwarmHeartbeatIntervalSec = Schema.Int.check(

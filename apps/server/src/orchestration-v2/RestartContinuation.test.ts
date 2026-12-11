@@ -11,6 +11,12 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  SWARM_ADVISOR_TAG,
+  SWARM_COORDINATOR_TAG,
+  SWARM_DASHBOARD_TAG,
+  SWARM_ROOT_TAG,
+  swarmTagForId,
+  swarmWorkerKeyTag,
   ThreadId,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadProjection,
@@ -50,6 +56,7 @@ function makeProjection() {
       providerInstanceId: instanceId,
       archivedAt: null,
       deletedAt: null,
+      tags: [],
       lineage: { parentThreadId: null, relationshipToParent: null },
       forkedFrom: null,
     },
@@ -134,6 +141,40 @@ it("requires matching saved native state for an unfinished root run", () => {
     ].map((status) => ({ ...projection, runs: [{ ...projection.runs[0]!, status }] })),
   ])
     assert.isUndefined(restartContinuationRun(invalid as OrchestrationV2ThreadProjection, now));
+});
+
+it("blocks restart continuation for swarm child threads while keeping swarm root eligible", () => {
+  const projection = makeProjection();
+  const swarmTag = swarmTagForId("swarm-restart-1");
+
+  assert.equal(
+    restartContinuationRun(
+      {
+        ...projection,
+        thread: { ...projection.thread, tags: [SWARM_ROOT_TAG, swarmTag] },
+      } as OrchestrationV2ThreadProjection,
+      now,
+    )?.id,
+    runId,
+  );
+
+  for (const childTags of [
+    [swarmTag, swarmWorkerKeyTag("W-1")],
+    [swarmTag, SWARM_COORDINATOR_TAG],
+    [swarmTag, SWARM_ADVISOR_TAG],
+    [swarmTag, SWARM_DASHBOARD_TAG],
+  ]) {
+    assert.isUndefined(
+      restartContinuationRun(
+        {
+          ...projection,
+          thread: { ...projection.thread, tags: childTags },
+        } as OrchestrationV2ThreadProjection,
+        now,
+      ),
+      childTags.join(","),
+    );
+  }
 });
 
 it("continues a live turn whose session the adapter never marked running", () => {

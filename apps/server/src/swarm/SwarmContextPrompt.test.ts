@@ -351,6 +351,9 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(workerPrompt, "unverified hypotheses from verified claims");
   assert.include(workerPrompt, "NEVER call interactive user-question tools");
   assert.include(workerPrompt, "Follow the workspace and isolation rules in the brief");
+  assert.include(workerPrompt, "Never escape the swarm's process cgroup or resource limits");
+  assert.include(workerPrompt, "systemd-run");
+  assert.notInclude(workerPrompt, "detached shells/proxies/daemons");
   assert.include(
     workerPrompt,
     "do NOT post separate waking `#general` alerts for routine layout friction",
