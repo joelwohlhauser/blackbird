@@ -1473,13 +1473,13 @@ const make = Effect.gen(function* () {
     clearExpiredBurnTargets: Effect.fn("BoardStore.clearExpiredBurnTargets")(function* (input) {
       if (input.expectedTargets.length === 0) return false;
       const updatedAt = yield* nowIso();
-      const cleared = yield* mapTxError(
+      const { changed, allMatched } = yield* mapTxError(
         sql.withTransaction(
           Effect.gen(function* () {
             const row = yield* requireSwarmRow(input.swarmId);
             const current = decodeSwarmRow(row);
             const nextProviderQuotas = { ...current.limits.providerQuotas };
-            let changed = false;
+            let matchedCount = 0;
             for (const entry of input.expectedTargets) {
               const policy = nextProviderQuotas[entry.providerInstanceId];
               const stored = policy?.burnTarget;
@@ -1487,15 +1487,16 @@ const make = Effect.gen(function* () {
                 !policy ||
                 !stored ||
                 stored.accountKey !== entry.burnTarget.accountKey ||
-                stored.resetsAt !== entry.burnTarget.resetsAt
+                stored.resetsAt !== entry.burnTarget.resetsAt ||
+                (stored.scope ?? "account") !== (entry.burnTarget.scope ?? "account")
               ) {
                 continue;
               }
               const { burnTarget: _cleared, ...rest } = policy;
               nextProviderQuotas[entry.providerInstanceId] = rest;
-              changed = true;
+              matchedCount += 1;
             }
-            if (!changed) return false;
+            if (matchedCount === 0) return { changed: false, allMatched: false };
             const limitsJson = encodeUnknownJson({
               ...current.limits,
               providerQuotas: nextProviderQuotas,
@@ -1506,14 +1507,17 @@ const make = Effect.gen(function* () {
                   updated_at = ${updatedAt}
               WHERE swarm_id = ${input.swarmId}
             `;
-            return true;
+            return {
+              changed: true,
+              allMatched: matchedCount === input.expectedTargets.length,
+            };
           }),
         ),
       );
-      if (cleared) {
+      if (changed) {
         yield* emit({ swarmId: input.swarmId, kind: "swarm" });
       }
-      return cleared;
+      return allMatched;
     }),
 
     updateSwarmBrief: Effect.fn("BoardStore.updateSwarmBrief")(function* (input) {

@@ -124,7 +124,10 @@ export class SwarmQuotaMonitor extends Context.Service<
   SwarmQuotaMonitor,
   {
     readonly evaluateNow: () => Effect.Effect<void>;
-    readonly evaluateSwarmNow: (swarmId: SwarmId) => Effect.Effect<void>;
+    readonly evaluateSwarmNow: (
+      swarmId: SwarmId,
+      options?: { readonly refresh?: boolean | undefined },
+    ) => Effect.Effect<void>;
     readonly getProviderQuotas: (
       swarm: SwarmRecord,
     ) => Effect.Effect<ReadonlyArray<SwarmProviderLiveQuota>>;
@@ -271,6 +274,7 @@ function findUsageWindows(
   readonly weekly: ServerProviderUsageWindow | null;
   readonly session: ServerProviderUsageWindow | null;
   readonly accounts: ReadonlyArray<SwarmProviderQuotaAccount> | undefined;
+  readonly hubAccountCount: number;
 } {
   const hubs = instanceHubs(provider, sources);
   const hubAccountCount = hubs.reduce(
@@ -347,6 +351,7 @@ function findUsageWindows(
     weekly,
     session: pickFreshestWindow(readings, "session"),
     accounts: pooled ? pooledAccounts(pooled, hubAccountCount, nowMs) : undefined,
+    hubAccountCount,
   };
 }
 
@@ -375,6 +380,7 @@ function evaluateBurnTarget(input: {
   readonly weeklyUsedPercent: number | null;
   readonly weeklyResetsAt: string | null;
   readonly accounts: ReadonlyArray<SwarmProviderQuotaAccount> | undefined;
+  readonly hubAccountCount: number;
   readonly burnStopPercent: number;
   readonly nowMs: number;
 }): BurnEvaluation {
@@ -385,6 +391,33 @@ function evaluateBurnTarget(input: {
   const targetResetMs = Date.parse(burnTarget.resetsAt);
   if (!Number.isFinite(targetResetMs) || targetResetMs <= input.nowMs) {
     return { status: "expired" };
+  }
+  if (burnTarget.scope === "provider") {
+    if (
+      burnTarget.accountKey !== null ||
+      !input.accounts ||
+      input.accounts.length <= 1 ||
+      input.accounts.length < input.hubAccountCount
+    ) {
+      return { status: "expired" };
+    }
+    const pooledUsed = weightedAverageUsedPercent(input.accounts);
+    if (pooledUsed === null) {
+      return { status: "expired" };
+    }
+    const soonestReset =
+      input.accounts.find((account) => {
+        if (!account.weeklyResetsAt) return false;
+        const ms = Date.parse(account.weeklyResetsAt);
+        return Number.isFinite(ms) && ms > input.nowMs;
+      })?.weeklyResetsAt ?? input.weeklyResetsAt;
+    if (hasWeeklyResetTimestampAdvanced(burnTarget.resetsAt, soonestReset)) {
+      return { status: "expired" };
+    }
+    if (pooledUsed >= input.burnStopPercent) {
+      return { status: "expired" };
+    }
+    return { status: "active", spilloverPaused: false };
   }
   if (burnTarget.accountKey !== null) {
     const target = input.accounts?.find((account) => account.key === burnTarget.accountKey);
@@ -661,7 +694,7 @@ const make = Effect.gen(function* () {
       }
       seen.add(provider.instanceId);
       const policy = swarm.limits.providerQuotas[provider.instanceId] ?? DEFAULT_PROVIDER_POLICY;
-      const { weekly, session, accounts } = findUsageWindows(
+      const { weekly, session, accounts, hubAccountCount } = findUsageWindows(
         provider,
         providers,
         sources,
@@ -677,6 +710,7 @@ const make = Effect.gen(function* () {
         weeklyUsedPercent,
         weeklyResetsAt,
         accounts,
+        hubAccountCount,
         burnStopPercent,
         nowMs,
       });
@@ -956,12 +990,17 @@ const make = Effect.gen(function* () {
       nowMs,
     );
     if (expiredBurnTargets.length > 0) {
-      yield* boardStore
+      const cleared = yield* boardStore
         .clearExpiredBurnTargets({
           swarmId: swarm.id,
           expectedTargets: expiredBurnTargets,
         })
-        .pipe(Effect.ignore);
+        .pipe(Effect.orElseSucceed(() => false));
+      // If a concurrent limits edit replaced the burn target, abort this stale pass so we do not
+      // apply an outdated hard-limit pause or cancel queued runs before the newer pass runs.
+      if (!cleared) {
+        return;
+      }
     }
     const nowIso = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
 
@@ -1091,6 +1130,33 @@ const make = Effect.gen(function* () {
       }
     }
 
+    // Re-check stored limits right before pausing or halting running chats in case a concurrent
+    // updateSwarmLimits write landed outside the semaphore after reconcileSwarm read the swarm row.
+    if (newlyHardLimited.length > 0) {
+      const freshOpt = yield* boardStore.getSwarm(swarm.id);
+      if (freshOpt._tag !== "Some") return;
+      const clearedProviderIds = new Set(
+        expiredBurnTargets.map((entry) => entry.providerInstanceId),
+      );
+      const limitsChangedConcurrently = newlyHardLimited.some((quota) => {
+        const prevPolicy = swarm.limits.providerQuotas[quota.providerInstanceId];
+        const freshPolicy = freshOpt.value.limits.providerQuotas[quota.providerInstanceId];
+        const expectedBurn = clearedProviderIds.has(quota.providerInstanceId)
+          ? undefined
+          : prevPolicy?.burnTarget;
+        return (
+          freshPolicy?.enabled !== prevPolicy?.enabled ||
+          freshPolicy?.hardLimitPercent !== prevPolicy?.hardLimitPercent ||
+          (freshPolicy?.burnTarget?.accountKey ?? null) !== (expectedBurn?.accountKey ?? null) ||
+          (freshPolicy?.burnTarget?.resetsAt ?? null) !== (expectedBurn?.resetsAt ?? null) ||
+          (freshPolicy?.burnTarget?.scope ?? "account") !== (expectedBurn?.scope ?? "account")
+        );
+      });
+      if (limitsChangedConcurrently) {
+        return;
+      }
+    }
+
     for (const quota of newlyHardLimited) {
       yield* haltProviderThreads(
         swarm,
@@ -1213,6 +1279,15 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const readCachedInputs = Effect.fn("SwarmQuotaMonitor.readCachedInputs")(function* () {
+    return yield* Effect.all({
+      providers: providerRegistry.getProviders,
+      sources: usageLimitSources.current,
+      host: hostResources.read,
+      sliceStatus: readSwarmSliceStatus(),
+    });
+  });
+
   const refreshActiveProviders = Effect.fn("SwarmQuotaMonitor.refreshActiveProviders")(
     function* () {
       const initialProviders = yield* providerRegistry.getProviders;
@@ -1225,53 +1300,63 @@ const make = Effect.gen(function* () {
         );
       }
       yield* usageLimitSources.refresh.pipe(Effect.ignore);
-      return yield* Effect.all({
-        providers: providerRegistry.getProviders,
-        sources: usageLimitSources.current,
-        host: hostResources.read,
-        sliceStatus: readSwarmSliceStatus(),
-      });
     },
   );
 
-  const evaluateAllActive = evaluateSemaphore.withPermits(1)(
-    Effect.gen(function* () {
-      const activeSwarms = yield* boardStore.listSwarms({ includeEnded: false });
-      if (activeSwarms.length === 0) return;
-      const { providers, sources, host, sliceStatus } = yield* refreshActiveProviders();
-      const nowMs = yield* Clock.currentTimeMillis;
-      const cpuCapacityCores =
-        sliceStatus.cpuCapacityCores != null && sliceStatus.cpuCapacityCores > 0
-          ? sliceStatus.cpuCapacityCores
-          : host.cpuCount;
-      const swarmCpuPercent = yield* sampleSwarmCpuPercent(
-        sliceStatus.cpuUsageMicros,
-        cpuCapacityCores,
-      );
-      for (const swarm of activeSwarms) {
-        const compute = computeSnapshotFromHost(
-          swarm,
-          host,
-          sliceStatus,
-          swarmCpuPercent,
-          resolveEffectiveMaxCpuPercent(swarm, activeSwarms, sliceStatus),
+  // Refresh external provider/hub readings outside the semaphore so user limit edits reconcile
+  // immediately against cached readings without waiting behind multi-second network polls.
+  const evaluateAllActive = Effect.gen(function* () {
+    const initialSwarms = yield* boardStore.listSwarms({ includeEnded: false });
+    if (initialSwarms.length === 0) return;
+    yield* refreshActiveProviders();
+    yield* evaluateSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const [activeSwarms, inputs, nowMs] = yield* Effect.all([
+          boardStore.listSwarms({ includeEnded: false }),
+          readCachedInputs(),
+          Clock.currentTimeMillis,
+        ]);
+        if (activeSwarms.length === 0) return;
+        const { providers, sources, host, sliceStatus } = inputs;
+        const cpuCapacityCores =
+          sliceStatus.cpuCapacityCores != null && sliceStatus.cpuCapacityCores > 0
+            ? sliceStatus.cpuCapacityCores
+            : host.cpuCount;
+        const swarmCpuPercent = yield* sampleSwarmCpuPercent(
+          sliceStatus.cpuUsageMicros,
+          cpuCapacityCores,
         );
-        yield* reconcileSwarm(swarm, providers, sources, compute, nowMs);
-      }
-    }),
-  );
+        for (const swarm of activeSwarms) {
+          const compute = computeSnapshotFromHost(
+            swarm,
+            host,
+            sliceStatus,
+            swarmCpuPercent,
+            resolveEffectiveMaxCpuPercent(swarm, activeSwarms, sliceStatus),
+          );
+          yield* reconcileSwarm(swarm, providers, sources, compute, nowMs);
+        }
+      }),
+    );
+  });
 
-  const evaluateOne = (swarmId: SwarmId) =>
-    evaluateSemaphore.withPermits(1)(
+  const evaluateOne = Effect.fn("SwarmQuotaMonitor.evaluateOne")(function* (
+    swarmId: SwarmId,
+    options?: { readonly refresh?: boolean | undefined },
+  ) {
+    if (options?.refresh !== false) {
+      yield* refreshActiveProviders();
+    }
+    yield* evaluateSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const swarmOpt = yield* boardStore.getSwarm(swarmId);
         if (swarmOpt._tag !== "Some") return;
-        const [activeSwarms, refreshed, nowMs] = yield* Effect.all([
+        const [activeSwarms, inputs, nowMs] = yield* Effect.all([
           boardStore.listSwarms({ includeEnded: false }),
-          refreshActiveProviders(),
+          readCachedInputs(),
           Clock.currentTimeMillis,
         ]);
-        const { providers, sources, host, sliceStatus } = refreshed;
+        const { providers, sources, host, sliceStatus } = inputs;
         const cpuCapacityCores =
           sliceStatus.cpuCapacityCores != null && sliceStatus.cpuCapacityCores > 0
             ? sliceStatus.cpuCapacityCores
@@ -1290,6 +1375,7 @@ const make = Effect.gen(function* () {
         yield* reconcileSwarm(swarmOpt.value, providers, sources, compute, nowMs);
       }),
     );
+  });
 
   const getProviderQuotas = Effect.fn("SwarmQuotaMonitor.getProviderQuotas")(function* (
     swarm: SwarmRecord,

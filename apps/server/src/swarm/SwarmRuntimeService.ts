@@ -1411,7 +1411,7 @@ const make = Effect.gen(function* () {
   ) {
     yield* boardStore.updateSwarmLimits(input);
     yield* syncTightestComputeLimits();
-    yield* quotaMonitor.evaluateSwarmNow(input.swarmId);
+    yield* quotaMonitor.evaluateSwarmNow(input.swarmId, { refresh: false });
     return yield* getSnapshot(input.swarmId);
   });
 
@@ -1597,7 +1597,13 @@ const make = Effect.gen(function* () {
               const targetCountdown = q.burnTarget
                 ? formatResetCountdown(q.burnTarget.resetsAt, nowMs)
                 : null;
-              return ` [burning ${target ? "expiring account " : ""}${targetUsed}->${q.burnStopPercent ?? 94}%${targetCountdown ? `, resets in ${targetCountdown}` : ""}]`;
+              const scopePrefix =
+                q.burnTarget?.scope === "provider"
+                  ? "all accounts "
+                  : target
+                    ? "expiring account "
+                    : "";
+              return ` [burning ${scopePrefix}${targetUsed}->${q.burnStopPercent ?? 94}%${targetCountdown ? `, resets in ${targetCountdown}` : ""}]`;
             })()
           : "";
         const s = q.sessionUsedPercent === null ? "" : ` (5h: ${q.sessionUsedPercent.toFixed(0)}%)`;

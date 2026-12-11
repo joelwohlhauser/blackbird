@@ -42,6 +42,10 @@ export function createSwarmEnvironmentAtoms<R, E>(
       label: "environment-data:swarm:update-limits",
       tag: WS_METHODS.swarmUpdateLimits,
       scheduler: mutationScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.swarmId}`,
+      },
     }),
     updateBrief: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:swarm:update-brief",

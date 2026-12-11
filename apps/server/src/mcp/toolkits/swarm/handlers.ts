@@ -168,6 +168,7 @@ function sanitizeSwarmForAgent(swarm: SwarmRecord) {
             burnTarget: {
               accountKey: policy.burnTarget.accountKey !== null ? "expiring-account" : null,
               resetsAt: policy.burnTarget.resetsAt,
+              ...(policy.burnTarget.scope !== undefined ? { scope: policy.burnTarget.scope } : {}),
             },
           }
         : policy,
@@ -199,6 +200,7 @@ function sanitizeQuotasForAgent(
               ? (keyMap.get(q.burnTarget.accountKey) ?? "expiring-account")
               : null,
           resetsAt: q.burnTarget.resetsAt,
+          ...(q.burnTarget.scope !== undefined ? { scope: q.burnTarget.scope } : {}),
         }
       : undefined;
     return {

@@ -2037,6 +2037,28 @@ it.effect(
       assert.equal(weightedSpillover?.state, "soft_limited");
       assert.equal(weightedSpillover?.burnActive, true);
 
+      // Whole-provider Burn ("scope: provider") overrides pooled hard caps without 5h spillover pause.
+      const providerBurnSwarm = yield* store.updateSwarmLimits({
+        swarmId: swarm.id,
+        limits: {
+          ...codexSwarm.limits,
+          providerQuotas: {
+            "codex-proxy": {
+              enabled: true,
+              softLimitPercent: 65,
+              hardLimitPercent: 70,
+              burnTarget: { accountKey: null, resetsAt: codexSoon, scope: "provider" },
+            },
+          },
+        },
+      });
+      const providerBurnQuota = (yield* monitor.getProviderQuotas(providerBurnSwarm)).find(
+        (entry) => entry.providerInstanceId === "codex-proxy",
+      );
+      assert.equal(providerBurnQuota?.state, "ok");
+      assert.equal(providerBurnQuota?.burnActive, true);
+      assert.equal(providerBurnQuota?.burnTarget?.scope, "provider");
+
       const editedSwarm = yield* store.updateSwarmLimits({
         swarmId: swarm.id,
         limits: {

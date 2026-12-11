@@ -162,9 +162,13 @@ export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
 export const isSwarmAdvisorEnabled = (intervalSec: number | undefined): boolean =>
   (intervalSec ?? DEFAULT_SWARM_ADVISOR_INTERVAL_SEC) > 0;
 
+export const SwarmQuotaBurnScope = Schema.Literals(["account", "provider"]);
+export type SwarmQuotaBurnScope = typeof SwarmQuotaBurnScope.Type;
+
 export const SwarmQuotaBurnTarget = Schema.Struct({
   accountKey: Schema.NullOr(TrimmedNonEmptyString),
   resetsAt: IsoDateTime,
+  scope: Schema.optionalKey(SwarmQuotaBurnScope),
 });
 export type SwarmQuotaBurnTarget = typeof SwarmQuotaBurnTarget.Type;
 

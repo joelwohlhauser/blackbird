@@ -107,7 +107,7 @@ function sectionTitle(
 export interface SwarmTabViewContentProps {
   readonly snapshot: SwarmSnapshot;
   readonly onControl: (action: SwarmControlAction) => Promise<void>;
-  readonly onUpdateLimits: (limits: SwarmLimits) => void;
+  readonly onUpdateLimits: (limits: SwarmLimits) => void | Promise<boolean | void>;
   readonly onUpdateBrief: (brief: string) => Promise<void>;
   readonly onCreateChannel: (input: {
     readonly name: string;
@@ -963,8 +963,12 @@ export function SwarmTabView({
       onControl={async (action) => {
         await controlSwarm({ environmentId, input: { swarmId: snapshot.swarm.id, action } });
       }}
-      onUpdateLimits={(limits) => {
-        void updateLimits({ environmentId, input: { swarmId: snapshot.swarm.id, limits } });
+      onUpdateLimits={async (limits) => {
+        const result = await updateLimits({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id, limits },
+        });
+        return result._tag === "Success";
       }}
       onUpdateBrief={async (brief) => {
         await updateBrief({ environmentId, input: { swarmId: snapshot.swarm.id, brief } });
