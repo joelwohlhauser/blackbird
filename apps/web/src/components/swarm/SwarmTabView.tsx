@@ -826,6 +826,12 @@ export function SwarmTabViewContent({
                 samples={samples}
                 timeRange={uiState.chartRange}
                 onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
+                burnBucket={uiState.burnBucket}
+                onBurnBucketChange={(burnBucket) => patchSwarmUiState(storageKey, { burnBucket })}
+                hiddenBurnProviders={uiState.hiddenBurnProviders}
+                onHiddenBurnProvidersChange={(hiddenBurnProviders) =>
+                  patchSwarmUiState(storageKey, { hiddenBurnProviders })
+                }
                 modelBuckets={modelBuckets}
                 modelPolicyNote={modelPolicyNote}
                 pausedProviders={swarm.pausedProviders}

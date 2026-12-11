@@ -313,7 +313,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
 
   // Quota tab: SVG chart, relative reset countdown, read-only 5h pacing note, model bucket hints/note, and live limit update callback
   await page.getByRole("button", { name: "Quota" }).click();
-  await expect.element(page.getByRole("img", { name: "Weekly Quota History" })).toBeVisible();
+  await expect.element(page.getByRole("img", { name: "Quota burn" })).toBeVisible();
   await expect.element(page.getByText("Resets in 2d 5h")).toBeVisible();
   await expect.element(page.getByText("5h session: 42% (pacing only)")).toBeVisible();
   await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();

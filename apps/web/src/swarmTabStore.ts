@@ -31,6 +31,8 @@ export interface SwarmChartTimeRange {
   readonly customTo?: string | undefined;
 }
 
+export type SwarmBurnBucket = "15m" | "1h" | "6h" | "1d";
+
 export interface SwarmTabUiState {
   readonly section: SwarmRailSection;
   readonly taskFilter: BoardTaskStatus | "all";
@@ -38,6 +40,8 @@ export interface SwarmTabUiState {
   readonly openThreadMessageId: string | null;
   readonly agentFilter: SwarmAgentStatusFilter;
   readonly chartRange: SwarmChartTimeRange;
+  readonly burnBucket: SwarmBurnBucket;
+  readonly hiddenBurnProviders: ReadonlyArray<string>;
   readonly sidebarCollapsed: boolean | null;
 }
 
@@ -48,6 +52,8 @@ const DEFAULT_SWARM_TAB_UI_STATE: SwarmTabUiState = {
   openThreadMessageId: null,
   agentFilter: "running",
   chartRange: { preset: "24h" },
+  burnBucket: "1h",
+  hiddenBurnProviders: [],
   sidebarCollapsed: null,
 };
 
@@ -105,6 +111,21 @@ export const useSwarmTabStore = create<SwarmTabStoreState>()(
         byKey: state.byKey,
         order: state.order,
       }),
+      merge: (persisted, current) => {
+        const stored = persisted as
+          | Partial<Pick<SwarmTabStoreState, "byKey" | "order">>
+          | undefined;
+        return {
+          ...current,
+          order: stored?.order ?? current.order,
+          byKey: Object.fromEntries(
+            Object.entries(stored?.byKey ?? {}).map(([key, entry]) => [
+              key,
+              { ...DEFAULT_SWARM_TAB_UI_STATE, ...entry },
+            ]),
+          ),
+        };
+      },
     },
   ),
 );

@@ -32,7 +32,7 @@ function formatLocalDateTimeInput(ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function formatAxisTime(ms: number, includeDate: boolean): string {
+export function formatAxisTime(ms: number, includeDate: boolean): string {
   const date = new Date(ms);
   return includeDate
     ? date.toLocaleString([], {
@@ -65,6 +65,122 @@ function buildDefaultCustomTimeRange(
     customFrom: current?.customFrom ?? formatLocalDateTimeInput(startMs),
     customTo: current?.customTo ?? formatLocalDateTimeInput(endMs),
   };
+}
+
+export function visibleSampleIndices(
+  parsedTimestamps: ReadonlyArray<number>,
+  latestSampleMs: number,
+  timeRange: SwarmChartTimeRange | undefined,
+): Array<number> {
+  const visibleIndices: Array<number> = [];
+  if (!timeRange || timeRange.preset === "all") {
+    for (let i = 0; i < parsedTimestamps.length; i++) {
+      visibleIndices.push(i);
+    }
+  } else if (timeRange.preset === "custom") {
+    const fromMs = timeRange.customFrom
+      ? Date.parse(timeRange.customFrom)
+      : Number.NEGATIVE_INFINITY;
+    const toMs = timeRange.customTo
+      ? parseCustomEndBoundMs(timeRange.customTo)
+      : Number.POSITIVE_INFINITY;
+    const minBound = Number.isFinite(fromMs) ? fromMs : Number.NEGATIVE_INFINITY;
+    const maxBound = Number.isFinite(toMs) ? toMs : Number.POSITIVE_INFINITY;
+    for (let i = 0; i < parsedTimestamps.length; i++) {
+      const ms = parsedTimestamps[i]!;
+      if (Number.isFinite(ms) && ms >= minBound && ms <= maxBound) {
+        visibleIndices.push(i);
+      }
+    }
+  } else if (Number.isFinite(latestSampleMs)) {
+    const cutoff = latestSampleMs - PRESET_MS[timeRange.preset];
+    for (let i = 0; i < parsedTimestamps.length; i++) {
+      const ms = parsedTimestamps[i]!;
+      if (Number.isFinite(ms) && ms >= cutoff) {
+        visibleIndices.push(i);
+      }
+    }
+  }
+  return visibleIndices;
+}
+
+export function latestTimestampMs(parsedTimestamps: ReadonlyArray<number>): number {
+  return parsedTimestamps.reduce(
+    (max, ms) => (Number.isFinite(ms) && ms > max ? ms : max),
+    Number.NEGATIVE_INFINITY,
+  );
+}
+
+export function SwarmChartRangeToggle({
+  timeRange,
+  latestSampleMs,
+  onTimeRangeChange,
+}: {
+  readonly timeRange: SwarmChartTimeRange;
+  readonly latestSampleMs: number;
+  readonly onTimeRangeChange: (next: SwarmChartTimeRange) => void;
+}) {
+  const gt = useGT();
+  return (
+    <ToggleGroup
+      variant="segmented"
+      value={[timeRange.preset]}
+      onValueChange={(nextValues) => {
+        const nextPreset = nextValues[0] as SwarmChartRangePreset | undefined;
+        if (!nextPreset) return;
+        onTimeRangeChange(
+          nextPreset === "custom"
+            ? buildDefaultCustomTimeRange(latestSampleMs, timeRange)
+            : { ...timeRange, preset: nextPreset },
+        );
+      }}
+      aria-label={gt`Chart time range`}
+    >
+      {(["1h", "6h", "24h", "7d", "all", "custom"] as const).map((preset) => (
+        <Toggle key={preset} value={preset}>
+          {preset === "all" ? gt`All` : preset === "custom" ? gt`Custom` : preset}
+        </Toggle>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+export function SwarmChartCustomRange({
+  timeRange,
+  onTimeRangeChange,
+}: {
+  readonly timeRange: SwarmChartTimeRange;
+  readonly onTimeRangeChange: (next: SwarmChartTimeRange) => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+      <label className="inline-flex items-center gap-1.5">
+        <span>{gt`From`}</span>
+        <Input
+          type="datetime-local"
+          size="sm"
+          className="w-44"
+          value={timeRange.customFrom ?? ""}
+          onChange={(event) =>
+            onTimeRangeChange({ ...timeRange, preset: "custom", customFrom: event.target.value })
+          }
+        />
+      </label>
+      <label className="inline-flex items-center gap-1.5">
+        <span>{gt`To`}</span>
+        <Input
+          type="datetime-local"
+          size="sm"
+          className="w-44"
+          value={timeRange.customTo ?? ""}
+          onChange={(event) =>
+            onTimeRangeChange({ ...timeRange, preset: "custom", customTo: event.target.value })
+          }
+        />
+      </label>
+    </div>
+  );
 }
 
 const VIEW_WIDTH = 1000;
@@ -132,40 +248,9 @@ export function SwarmMetricChart({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const parsedTimestamps = timestamps.map((ts) => Date.parse(ts));
-  const latestSampleMs = parsedTimestamps.reduce(
-    (max, ms) => (Number.isFinite(ms) && ms > max ? ms : max),
-    Number.NEGATIVE_INFINITY,
-  );
+  const latestSampleMs = latestTimestampMs(parsedTimestamps);
 
-  const visibleIndices: Array<number> = [];
-  if (!timeRange || timeRange.preset === "all") {
-    for (let i = 0; i < timestamps.length; i++) {
-      visibleIndices.push(i);
-    }
-  } else if (timeRange.preset === "custom") {
-    const fromMs = timeRange.customFrom
-      ? Date.parse(timeRange.customFrom)
-      : Number.NEGATIVE_INFINITY;
-    const toMs = timeRange.customTo
-      ? parseCustomEndBoundMs(timeRange.customTo)
-      : Number.POSITIVE_INFINITY;
-    const minBound = Number.isFinite(fromMs) ? fromMs : Number.NEGATIVE_INFINITY;
-    const maxBound = Number.isFinite(toMs) ? toMs : Number.POSITIVE_INFINITY;
-    for (let i = 0; i < timestamps.length; i++) {
-      const ms = parsedTimestamps[i]!;
-      if (Number.isFinite(ms) && ms >= minBound && ms <= maxBound) {
-        visibleIndices.push(i);
-      }
-    }
-  } else if (Number.isFinite(latestSampleMs)) {
-    const cutoff = latestSampleMs - PRESET_MS[timeRange.preset];
-    for (let i = 0; i < timestamps.length; i++) {
-      const ms = parsedTimestamps[i]!;
-      if (Number.isFinite(ms) && ms >= cutoff) {
-        visibleIndices.push(i);
-      }
-    }
-  }
+  const visibleIndices = visibleSampleIndices(parsedTimestamps, latestSampleMs, timeRange);
 
   const visibleMs = visibleIndices.map((idx) => parsedTimestamps[idx]!);
   const firstVisibleMs = visibleMs[0];
@@ -289,20 +374,6 @@ export function SwarmMetricChart({
       ? formatAxisTime(activeHoverMs, includeDateOnAxis)
       : null;
 
-  const handlePresetChange = (nextValues: ReadonlyArray<string>) => {
-    if (!onTimeRangeChange) return;
-    const nextPreset = nextValues[0] as SwarmChartRangePreset | undefined;
-    if (!nextPreset) return;
-    if (nextPreset === "custom") {
-      onTimeRangeChange(buildDefaultCustomTimeRange(latestSampleMs, timeRange));
-      return;
-    }
-    onTimeRangeChange({
-      ...timeRange,
-      preset: nextPreset,
-    });
-  };
-
   const handlePlotMove = (event: React.MouseEvent<HTMLDivElement>) => {
     if (visibleIndices.length === 0) return;
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -328,56 +399,16 @@ export function SwarmMetricChart({
           {subtitle ? <p className="text-2xs text-muted-foreground">{subtitle}</p> : null}
         </div>
         {timeRange && onTimeRangeChange ? (
-          <ToggleGroup
-            variant="segmented"
-            value={[timeRange.preset]}
-            onValueChange={handlePresetChange}
-            aria-label={gt`Chart time range`}
-          >
-            {(["1h", "6h", "24h", "7d", "all", "custom"] as const).map((preset) => (
-              <Toggle key={preset} value={preset}>
-                {preset === "all" ? gt`All` : preset === "custom" ? gt`Custom` : preset}
-              </Toggle>
-            ))}
-          </ToggleGroup>
+          <SwarmChartRangeToggle
+            timeRange={timeRange}
+            latestSampleMs={latestSampleMs}
+            onTimeRangeChange={onTimeRangeChange}
+          />
         ) : null}
       </div>
 
       {timeRange?.preset === "custom" && onTimeRangeChange ? (
-        <div className="mb-3 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-          <label className="inline-flex items-center gap-1.5">
-            <span>{gt`From`}</span>
-            <Input
-              type="datetime-local"
-              size="sm"
-              className="w-44"
-              value={timeRange.customFrom ?? ""}
-              onChange={(event) =>
-                onTimeRangeChange({
-                  ...timeRange,
-                  preset: "custom",
-                  customFrom: event.target.value,
-                })
-              }
-            />
-          </label>
-          <label className="inline-flex items-center gap-1.5">
-            <span>{gt`To`}</span>
-            <Input
-              type="datetime-local"
-              size="sm"
-              className="w-44"
-              value={timeRange.customTo ?? ""}
-              onChange={(event) =>
-                onTimeRangeChange({
-                  ...timeRange,
-                  preset: "custom",
-                  customTo: event.target.value,
-                })
-              }
-            />
-          </label>
-        </div>
+        <SwarmChartCustomRange timeRange={timeRange} onTimeRangeChange={onTimeRangeChange} />
       ) : null}
 
       {!hasPoints ? (

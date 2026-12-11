@@ -46,7 +46,7 @@ export function SwarmComputePanel({
   const hostCpuColor = showSwarmCpu ? "var(--chart-4, #c084fc)" : "var(--info, #38bdf8)";
 
   return (
-    <div className="min-w-0 space-y-4">
+    <div className="min-w-0 space-y-4 pb-12">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-foreground">{gt`Host Compute Resources`}</h3>

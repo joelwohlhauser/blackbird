@@ -16,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { BanIcon, FlameIcon, TimerIcon } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
@@ -24,26 +24,28 @@ import { noEnvironmentSettingsAtom } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { orderProviderInstanceSettingsSlots } from "~/providerInstances";
 import { serverEnvironment } from "~/state/server";
-import type { SwarmChartTimeRange } from "~/swarmTabStore";
+import type { SwarmBurnBucket, SwarmChartTimeRange } from "~/swarmTabStore";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { barColor } from "../usage/UsageLimits";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
-import { SwarmMetricChart } from "./SwarmMetricChart";
+import { SwarmBurnChart } from "./SwarmBurnChart";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
 const SERIES_COLORS = [
-  "var(--chart-1, #60a5fa)",
-  "var(--chart-2, #34d399)",
-  "var(--chart-3, #f59e0b)",
-  "var(--chart-4, #c084fc)",
-  "var(--chart-5, #fb7185)",
+  "#60a5fa",
+  "#34d399",
+  "#f59e0b",
+  "#f472b6",
+  "#a78bfa",
+  "#22d3ee",
+  "#a3e635",
+  "#fb7185",
 ];
 
 // Expiring-quota-first routers skip accounts under 5% left, so burning one would not drain it.
@@ -250,65 +252,15 @@ function resolveProviderBurnOption(
     : null;
 }
 
-function nextPoolReset(accounts: ReadonlyArray<SwarmProviderQuotaAccount>, nowMs: number) {
-  const next = accounts.find((account) => futureReset(account.weeklyResetsAt, nowMs));
-  if (!next?.weeklyResetsAt) return null;
-  const resetMs = Date.parse(next.weeklyResetsAt);
-  const restoresPercent = accounts.reduce((sum, account) => {
-    const ms = account.weeklyResetsAt ? Date.parse(account.weeklyResetsAt) : Number.NaN;
-    return Number.isFinite(ms) && Math.abs(ms - resetMs) <= 60_000
-      ? sum + (account.restoresPercent ?? 0)
-      : sum;
-  }, 0);
-  return { resetMs, restoresPercent };
-}
-
 function ResetLine({
   quota,
-  accounts,
   nowMs,
 }: {
   readonly quota: SwarmProviderLiveQuota;
-  readonly accounts: ReadonlyArray<SwarmProviderQuotaAccount> | null;
   readonly nowMs: number;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const next = accounts ? nextPoolReset(accounts, nowMs) : null;
-  if (accounts && next) {
-    const duration = formatDuration(next.resetMs - nowMs, m);
-    return (
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex items-center gap-1 tabular-nums" />}>
-          {next.restoresPercent > 0 ? (
-            <span>
-              <T context="usage limit refill">
-                <span className="font-medium text-foreground">
-                  ↻ +<Var>{next.restoresPercent}</Var>%
-                </span>{" "}
-                in <Var>{duration}</Var>
-              </T>
-            </span>
-          ) : (
-            <>
-              <TimerIcon className="size-3" />
-              <span>{gt`Next reset in ${{ duration }}`}</span>
-            </>
-          )}
-        </TooltipTrigger>
-        <TooltipPopup>
-          <div className="space-y-0.5 text-xs">
-            {accounts.map((account) => (
-              <div key={account.key}>
-                {account.label}:{" "}
-                {account.weeklyResetsAt ? formatResetAt(account.weeklyResetsAt) : gt`Unknown`}
-              </div>
-            ))}
-          </div>
-        </TooltipPopup>
-      </Tooltip>
-    );
-  }
   const resetsAt = quota.weeklyResetsAt;
   const resetMs = resetsAt ? Date.parse(resetsAt) : Number.NaN;
   if (!resetsAt || !Number.isFinite(resetMs)) {
@@ -421,325 +373,140 @@ function WeeklyDrainBar({
   );
 }
 
-function AccountPill({
+interface SubscriptionBurn {
+  readonly burning: boolean;
+  readonly covered: boolean;
+  readonly eligible: boolean;
+}
+
+function SubscriptionRow({
   account,
   color,
-  isBurnTarget,
+  burn,
+  burnStop,
   nowMs,
+  disabled,
+  onBurnChange,
 }: {
   readonly account: SwarmProviderQuotaAccount;
   readonly color: string;
-  readonly isBurnTarget: boolean;
+  readonly burn: SubscriptionBurn;
+  readonly burnStop: number;
   readonly nowMs: number;
+  readonly disabled: boolean;
+  readonly onBurnChange: (burnTarget: SwarmQuotaBurnTarget | null) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const remaining = remainingOf(account.weeklyUsedPercent);
-  const countdown = account.weeklyResetsAt
-    ? formatShortCountdown(account.weeklyResetsAt, nowMs, m)
-    : null;
+  const resetsAt = futureReset(account.weeklyResetsAt, nowMs);
+  const countdown = resetsAt ? formatShortCountdown(resetsAt, nowMs, m) : null;
+  const name = accountShortLabel(account);
+  const burning = burn.burning;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <div
-            className={cn(
-              "@container relative flex h-7 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted px-2 text-2xs tabular-nums",
-              isBurnTarget && "ring-1 ring-warning ring-inset",
-            )}
-            style={{
-              flexGrow:
-                account.capacityWeight && account.capacityWeight > 0 ? account.capacityWeight : 1,
-              flexBasis: 0,
-            }}
-          />
-        }
-      >
-        {remaining < 100 ? (
-          <span
-            aria-hidden
-            className="absolute inset-y-0 right-0 opacity-20"
-            style={{ width: `${100 - remaining}%`, ...hatchStyle(color) }}
-          />
-        ) : null}
-        <span
-          aria-hidden
-          className="absolute inset-y-0 left-0 rounded-md opacity-35"
-          style={{ width: `${remaining}%`, backgroundColor: color }}
-        />
-        <span className="relative flex min-w-0 items-center gap-1.5">
-          {isBurnTarget ? <FlameIcon className="size-3 shrink-0 text-warning" /> : null}
+    <div
+      className={cn(
+        "-mx-2 flex min-w-0 items-center gap-3 rounded-md px-2 py-1 text-2xs tabular-nums",
+        burning && "bg-warning/8",
+      )}
+    >
+      <Tooltip>
+        <TooltipTrigger render={<span className="inline-flex w-9 shrink-0 items-center gap-1" />}>
           {account.email ? (
             <AccountChip email={account.email} />
           ) : (
             <span className="truncate font-medium text-foreground">{account.label}</span>
           )}
-          <span className="shrink-0 font-semibold text-foreground">{remaining}%</span>
-        </span>
-        {countdown ? (
-          <span className="relative ms-auto shrink-0 rounded-sm bg-background/85 px-1 py-0.5 text-3xs whitespace-nowrap text-foreground @max-[7rem]:hidden">
-            {countdown}
-          </span>
-        ) : null}
-      </TooltipTrigger>
-      <TooltipPopup>
-        <div className="space-y-0.5 text-xs tabular-nums">
-          <div className="font-medium">{account.label}</div>
-          <div>
-            {gt`${{ remaining }}% left (${{ used: Math.round(account.weeklyUsedPercent) }}% used)`}
+          {burn.burning || burn.covered ? (
+            <FlameIcon className="size-3 shrink-0 text-warning" />
+          ) : null}
+        </TooltipTrigger>
+        <TooltipPopup>
+          <div className="space-y-0.5 text-xs tabular-nums">
+            <div className="font-medium">{name}</div>
+            <div>
+              {gt`${{ remaining }}% left (${{ used: Math.round(account.weeklyUsedPercent) }}% used)`}
+            </div>
+            {account.weeklyResetsAt ? (
+              <div>{gt`Resets ${{ at: formatResetAt(account.weeklyResetsAt) }}`}</div>
+            ) : null}
+            {account.restoresPercent ? (
+              <div>{gt`Restores +${{ pct: account.restoresPercent }}% of pool`}</div>
+            ) : null}
+            {account.sessionUsedPercent !== null && account.sessionUsedPercent !== undefined ? (
+              <div>{gt`5h session: ${{ pct: Math.round(account.sessionUsedPercent) }}% used`}</div>
+            ) : null}
           </div>
-          {account.weeklyResetsAt ? (
-            <div>{gt`Resets ${{ at: formatResetAt(account.weeklyResetsAt) }}`}</div>
-          ) : null}
-          {account.restoresPercent ? (
-            <div>{gt`Restores +${{ pct: account.restoresPercent }}% of pool`}</div>
-          ) : null}
-          {account.sessionUsedPercent !== null && account.sessionUsedPercent !== undefined ? (
-            <div>{gt`5h session: ${{ pct: Math.round(account.sessionUsedPercent) }}% used`}</div>
-          ) : null}
-          {isBurnTarget ? <div className="text-warning">{gt`Burning until reset`}</div> : null}
-        </div>
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-function BurnRow({
-  quota,
-  burnOption,
-  providerBurnOption,
-  burnStop,
-  nowMs,
-  disabled,
-  onChange,
-}: {
-  readonly quota: SwarmProviderLiveQuota;
-  readonly burnOption: BurnOption | null;
-  readonly providerBurnOption: ProviderBurnOption | null;
-  readonly burnStop: number;
-  readonly nowMs: number;
-  readonly disabled: boolean;
-  readonly onChange: (burnTarget: SwarmQuotaBurnTarget | null) => void;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const isBurning = quota.burnActive === true;
-  const activeTarget = isBurning ? (quota.burnTarget ?? null) : null;
-  const isProviderBurn = isBurning && activeTarget?.scope === "provider";
-  const isPooled = (quota.accounts?.length ?? 0) > 1;
-  const accountReady = burnOption?.kind === "ready";
-  const providerReady = providerBurnOption?.kind === "ready";
-  const anyReady = accountReady || providerReady;
-  const unavailable = !isBurning && !anyReady;
-  const account = isBurning
-    ? activeTarget?.accountKey != null
-      ? (quota.accounts?.find((candidate) => candidate.key === activeTarget.accountKey) ?? null)
-      : null
-    : (burnOption?.account ?? null);
-  const resetsAt = isBurning
-    ? (activeTarget?.resetsAt ?? null)
-    : accountReady
-      ? burnOption.target.resetsAt
-      : providerReady
-        ? providerBurnOption.target.resetsAt
-        : (burnOption?.resetsAt ??
-          (providerBurnOption?.kind === "disabled" ? providerBurnOption.resetsAt : null));
-  const countdown = resetsAt ? formatShortCountdown(resetsAt, nowMs, m) : null;
-
-  const title = isProviderBurn
-    ? gt`Burning all accounts to ${{ pct: burnStop }}%`
-    : isBurning
-      ? account
-        ? gt`Burning ${{ account: accountShortLabel(account) }} to ${{ pct: burnStop }}%`
-        : gt`Burning to ${{ pct: burnStop }}%`
-      : isPooled
-        ? gt`Burn until reset`
-        : account
-          ? gt`Burn ${{ account: accountShortLabel(account) }} until reset`
-          : gt`Burn until reset`;
-
-  const detail = (() => {
-    if (isBurning) {
-      if (!isProviderBurn && quota.state === "soft_limited") {
-        return gt`Paused during 5h cooldown to protect remaining pool`;
-      }
-      return countdown
-        ? gt`Stops at ${{ pct: burnStop }}% or reset (${{ duration: countdown }})`
-        : gt`Stops at ${{ pct: burnStop }}% or next reset`;
-    }
-    if (!anyReady) {
-      if (burnOption?.kind === "disabled" && burnOption.reason === "partial_hub") {
-        return gt`Waiting for all subscription quotas`;
-      }
-      return countdown
-        ? gt`Already at ${{ pct: burnStop }}%+ · resets in ${{ duration: countdown }}`
-        : gt`Already at ${{ pct: burnStop }}%+ until next reset`;
-    }
-    return countdown
-      ? gt`Up to ${{ pct: burnStop }}% · resets in ${{ duration: countdown }}`
-      : gt`Up to ${{ pct: burnStop }}% until next reset`;
-  })();
-
-  if (isPooled) {
-    const burnAccounts = (quota.accounts ?? []).filter(
-      (candidate) =>
-        (isBurning && !isProviderBurn && candidate.key === activeTarget?.accountKey) ||
-        (futureReset(candidate.weeklyResetsAt, nowMs) !== null &&
-          candidate.weeklyUsedPercent < burnStop &&
-          candidate.weeklyUsedPercent <= ROUTER_SKIP_ABOVE_USED_PERCENT),
-    );
-    const choices = [
-      {
-        value: "off",
-        label: gt`Off`,
-        optionLabel: gt`Off`,
-        countdown: null,
-        target: null,
-        disabled: false,
-      },
-      ...burnAccounts.map((candidate) => {
-        const candidateResetsAt = futureReset(candidate.weeklyResetsAt, nowMs);
-        return {
-          value: `account:${candidate.key}`,
-          label: accountShortLabel(candidate),
-          optionLabel: candidate.email ?? candidate.label,
-          countdown: candidateResetsAt ? formatShortCountdown(candidateResetsAt, nowMs, m) : null,
-          target: candidateResetsAt
-            ? { accountKey: candidate.key, resetsAt: candidateResetsAt }
-            : null,
-          disabled: false,
-        };
-      }),
-      {
-        value: "provider",
-        label: gt`All`,
-        optionLabel: gt`All`,
-        countdown: null,
-        target: providerReady ? providerBurnOption.target : null,
-        disabled: !providerReady && !isProviderBurn,
-      },
-    ];
-    const selectedValue = !isBurning
-      ? "off"
-      : isProviderBurn
-        ? "provider"
-        : `account:${activeTarget?.accountKey ?? ""}`;
-    return (
+        </TooltipPopup>
+      </Tooltip>
       <div
-        className={cn(
-          "flex select-none items-center justify-between gap-2 rounded-md border px-2.5 py-1.5",
-          isBurning ? "border-warning/40 bg-warning/5" : "border-border/50 bg-background/40",
-        )}
+        role="img"
+        aria-label={gt`${{ account: name }}: ${{ remaining }}% left`}
+        className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
       >
-        <div className={cn("min-w-0 flex-1", unavailable && "opacity-60")}>
-          <div className="flex items-center gap-1.5 text-2xs font-medium text-foreground">
-            <FlameIcon
-              className={cn(
-                "size-3 shrink-0",
-                isBurning ? "text-warning" : "text-muted-foreground",
-              )}
-            />
-            <span className="truncate">{title}</span>
-          </div>
-          <p className="text-3xs text-muted-foreground tabular-nums">{detail}</p>
-        </div>
-        <Select
-          value={selectedValue}
-          disabled={disabled || (unavailable && burnAccounts.length === 0)}
-          onValueChange={(next) => {
-            const choice = choices.find((candidate) => candidate.value === next);
-            if (!choice || choice.value === selectedValue) return;
-            if (choice.value === "off" || choice.target) onChange(choice.target);
-          }}
-        >
-          <SelectTrigger
-            size="xs"
-            aria-label={gt`Burn mode for ${{ provider: quota.label }}`}
-            className="w-24 min-w-0 shrink-0"
-          >
-            <SelectValue>
-              {(value: string | null) =>
-                choices.find((choice) => choice.value === value)?.label ?? gt`Off`
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup>
-            {choices.map((choice) => (
-              <SelectItem key={choice.value} value={choice.value} disabled={choice.disabled}>
-                <span className="flex w-full items-center justify-between gap-3">
-                  <span className="truncate">{choice.optionLabel}</span>
-                  {choice.countdown ? (
-                    <span className="text-muted-foreground tabular-nums">{choice.countdown}</span>
-                  ) : null}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <div
+          className="h-full rounded-full transition-[width]"
+          style={{ width: `${remaining}%`, backgroundColor: color }}
+        />
       </div>
-    );
-  }
-
-  return (
-    <label
-      data-slot="label"
-      className={cn(
-        "flex select-none items-center justify-between gap-2 rounded-md border px-2.5 py-1.5",
-        isBurning ? "border-warning/40 bg-warning/5" : "border-border/50 bg-background/40",
-        unavailable ? "cursor-not-allowed" : "cursor-pointer",
-      )}
-    >
-      <div className={cn("min-w-0 flex-1", unavailable && "opacity-60")}>
-        <div className="flex items-center gap-1.5 text-2xs font-medium text-foreground">
-          <FlameIcon
-            className={cn("size-3 shrink-0", isBurning ? "text-warning" : "text-muted-foreground")}
-          />
-          <span className="truncate">{title}</span>
-        </div>
-        <p className="text-3xs text-muted-foreground tabular-nums">{detail}</p>
-      </div>
-      <Switch
-        checked={isBurning}
-        disabled={disabled || unavailable}
-        onCheckedChange={(checked) =>
-          onChange(checked && burnOption?.kind === "ready" ? burnOption.target : null)
+      <span className="w-9 shrink-0 text-right font-medium text-foreground">{remaining}%</span>
+      <span className="w-16 shrink-0 text-muted-foreground">{countdown ?? "–"}</span>
+      <Button
+        type="button"
+        size="xs"
+        variant={burning ? "outline" : "ghost-muted"}
+        className="w-20 shrink-0"
+        disabled={disabled || (!burning && (!burn.eligible || resetsAt === null))}
+        aria-label={
+          burning
+            ? gt`Stop burning ${{ account: name }}`
+            : gt`Burn ${{ account: name }} until reset`
         }
-        aria-label={gt`Burn expiring quota until reset for ${{ provider: quota.label }}`}
-      />
-    </label>
+        title={burning ? undefined : gt`Up to ${{ pct: burnStop }}% until next reset`}
+        onClick={() =>
+          onBurnChange(burning || resetsAt === null ? null : { accountKey: account.key, resetsAt })
+        }
+      >
+        <FlameIcon className={cn("size-3", burning && "text-warning")} />
+        {burning ? gt`Stop` : gt`Burn`}
+      </Button>
+    </div>
   );
 }
 
 function CapInput({
   label,
+  ariaLabel,
   markerClassName,
   value,
   disabled,
   onCommit,
 }: {
   readonly label: string;
+  readonly ariaLabel: string;
   readonly markerClassName: string;
   readonly value: number;
   readonly disabled: boolean;
   readonly onCommit: (next: number) => void;
 }) {
   return (
-    <label className="space-y-1 text-2xs text-muted-foreground">
-      <span className="inline-flex items-center gap-1.5">
-        <span aria-hidden className={cn("h-2.5 w-0.5 rounded-full", markerClassName)} />
-        {label}
-      </span>
+    <label className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
+      <span aria-hidden className={cn("h-2.5 w-0.5 rounded-full", markerClassName)} />
+      {label}
       <DraftInput
         type="number"
         size="sm"
         min={1}
         max={100}
+        className="w-16"
+        aria-label={ariaLabel}
         disabled={disabled}
         value={String(value)}
         onCommit={(raw) =>
           onCommit(clampPercent(raw.trim() === "" ? Number.NaN : Number(raw), value))
         }
       />
+      <span>%</span>
     </label>
   );
 }
@@ -764,6 +531,7 @@ function QuotaCard({
   readonly onUpdatePolicy: (patch: Partial<SwarmProviderQuotaPolicy>) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const recovered =
     quota.weeklyUsedPercent !== null && (quota.state === "ok" || quota.state === "soft_limited");
   const badge =
@@ -774,11 +542,15 @@ function QuotaCard({
   const remaining = weekly === null ? null : remainingOf(weekly);
   const burnStop = quota.burnStopPercent ?? DEFAULT_SWARM_BURN_STOP_PERCENT;
   const isBurning = quota.enabled && quota.burnActive === true;
-  const isProviderBurn = isBurning && quota.burnTarget?.scope === "provider";
+  const activeTarget = isBurning ? (quota.burnTarget ?? null) : null;
+  const isProviderBurn = activeTarget?.scope === "provider";
   const burnOption = resolveBurnOption(quota, burnStop, nowMs);
   const providerBurnOption = resolveProviderBurnOption(quota, burnStop, nowMs);
-  const burnAccountKey = isBurning ? (quota.burnTarget?.accountKey ?? null) : null;
   const accounts = quota.accounts && quota.accounts.length > 1 ? quota.accounts : null;
+  const burningAccount =
+    activeTarget?.accountKey != null
+      ? (accounts?.find((account) => account.key === activeTarget.accountKey) ?? null)
+      : null;
   const providerColor = barColor(quota.driver);
   const weeklyColor =
     quota.state === "hard_limited"
@@ -787,179 +559,238 @@ function QuotaCard({
         ? "var(--color-warning)"
         : providerColor;
 
+  const subscriptionBurn = (account: SwarmProviderQuotaAccount): SubscriptionBurn => ({
+    burning: isBurning && !isProviderBurn && activeTarget?.accountKey === account.key,
+    covered: isProviderBurn && account.weeklyUsedPercent < burnStop,
+    eligible:
+      quota.enabled &&
+      futureReset(account.weeklyResetsAt, nowMs) !== null &&
+      account.weeklyUsedPercent < burnStop &&
+      account.weeklyUsedPercent <= ROUTER_SKIP_ABOVE_USED_PERCENT,
+  });
+
+  const burnResetsAt = isBurning
+    ? (activeTarget?.resetsAt ?? null)
+    : accounts
+      ? providerBurnOption?.kind === "ready"
+        ? providerBurnOption.target.resetsAt
+        : (providerBurnOption?.resetsAt ?? null)
+      : burnOption?.kind === "ready"
+        ? burnOption.target.resetsAt
+        : (burnOption?.resetsAt ?? null);
+  const burnCountdown = burnResetsAt ? formatShortCountdown(burnResetsAt, nowMs, m) : null;
+  const burnTitle = isProviderBurn
+    ? gt`Burning all accounts to ${{ pct: burnStop }}%`
+    : burningAccount
+      ? gt`Burning ${{ account: accountShortLabel(burningAccount) }} to ${{ pct: burnStop }}%`
+      : gt`Burning to ${{ pct: burnStop }}%`;
+  const burnDetail = isBurning
+    ? !isProviderBurn && quota.state === "soft_limited"
+      ? gt`Paused during 5h cooldown to protect remaining pool`
+      : burnCountdown
+        ? gt`Stops at ${{ pct: burnStop }}% or reset (${{ duration: burnCountdown }})`
+        : gt`Stops at ${{ pct: burnStop }}% or next reset`
+    : burnOption?.kind === "disabled" && burnOption.reason === "partial_hub"
+      ? gt`Waiting for all subscription quotas`
+      : (accounts ? providerBurnOption?.kind : burnOption?.kind) === "ready"
+        ? burnCountdown
+          ? gt`Up to ${{ pct: burnStop }}% · resets in ${{ duration: burnCountdown }}`
+          : gt`Up to ${{ pct: burnStop }}% until next reset`
+        : burnCountdown
+          ? gt`Already at ${{ pct: burnStop }}%+ · resets in ${{ duration: burnCountdown }}`
+          : gt`Already at ${{ pct: burnStop }}%+ until next reset`;
+  const wholeBurnActive = accounts ? isProviderBurn : isBurning;
+  const wholeBurnReady = accounts
+    ? providerBurnOption?.kind === "ready"
+    : burnOption?.kind === "ready";
+  const showWholeBurn = isBurning || (accounts ? providerBurnOption : burnOption) !== null;
+
   return (
-    <div className="@container/quota-card min-w-0 rounded-lg border border-border/60 bg-card/50 p-4">
-      <div className="grid min-w-0 gap-4 @xl/quota-card:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @xl/quota-card:gap-6">
-        <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <ProviderInstanceIcon
-                  driverKind={quota.driver}
-                  displayName={quota.label}
-                  indicatorBackground="var(--card)"
-                  className="size-5"
-                  iconClassName="size-4 text-foreground/80"
-                />
-                <span className="text-sm font-medium wrap-anywhere text-foreground">
-                  {quota.label}
-                </span>
-                <Badge variant={badge.variant} size="sm" className="shrink-0">
-                  {badge.label}
-                </Badge>
-                {pause?.reason === "hard_limit" && recovered && onResume ? (
+    <div className="min-w-0 rounded-lg border border-border/60 bg-card/50 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ProviderInstanceIcon
+              driverKind={quota.driver}
+              displayName={quota.label}
+              indicatorBackground="var(--card)"
+              className="size-5"
+              iconClassName="size-4 text-foreground/80"
+            />
+            <span className="text-sm font-medium wrap-anywhere text-foreground">{quota.label}</span>
+            <Badge variant={badge.variant} size="sm" className="shrink-0">
+              {badge.label}
+            </Badge>
+            {pause?.reason === "hard_limit" && recovered && onResume ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={disabled}
+                onClick={onResume}
+              >
+                {gt`Resume`}
+              </Button>
+            ) : null}
+            {isBurning ? (
+              <Badge variant="warning" size="sm" className="shrink-0">
+                <FlameIcon className="size-3" />
+                {gt`Burning`}
+              </Badge>
+            ) : null}
+          </div>
+          {bucketSummary ? (
+            <p className="mt-1 text-3xs text-muted-foreground">{bucketSummary}</p>
+          ) : null}
+        </div>
+        <label data-slot="label" className="flex cursor-pointer select-none items-center gap-2">
+          <span className="text-2xs text-muted-foreground">
+            {quota.enabled ? gt`Enabled` : gt`Blocked`}
+          </span>
+          <Switch
+            checked={quota.enabled}
+            disabled={disabled}
+            onCheckedChange={(checked) => onUpdatePolicy({ enabled: Boolean(checked) })}
+            aria-label={gt`Allow ${{ provider: quota.label }} in swarm`}
+          />
+        </label>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        {remaining === null ? (
+          <span className="text-sm text-muted-foreground">{gt`Weekly reading unavailable`}</span>
+        ) : (
+          <span className="flex items-baseline gap-1.5">
+            <span className="text-2xl font-semibold text-foreground tabular-nums">
+              {remaining}%
+            </span>
+            <span className="text-sm text-muted-foreground">
+              <T context="remaining usage percentage">left</T>
+            </span>
+          </span>
+        )}
+        <span className="flex flex-wrap items-baseline gap-x-3 text-2xs text-muted-foreground tabular-nums">
+          {weekly !== null ? (
+            <span>
+              {gt`${{ pct: weekly.toFixed(1) }}% used`}
+              {quota.weeklyBurnRatePerHour !== null
+                ? ` · ${gt`${{ rate: quota.weeklyBurnRatePerHour.toFixed(1) }}%/hr`}`
+                : ""}
+            </span>
+          ) : null}
+          {quota.sessionUsedPercent !== null ? (
+            <span>
+              {gt`5h session: ${{ pct: quota.sessionUsedPercent.toFixed(0) }}% (pacing only)`}
+            </span>
+          ) : null}
+          {accounts ? null : <ResetLine quota={quota} nowMs={nowMs} />}
+        </span>
+      </div>
+
+      <div className="mt-2">
+        <WeeklyDrainBar quota={quota} color={weeklyColor} />
+      </div>
+
+      {isBurning ? (
+        <p className="mt-1 flex items-center gap-1.5 text-2xs text-muted-foreground tabular-nums">
+          <FlameIcon className="size-3 shrink-0 text-warning" />
+          <span className="font-medium text-foreground">{burnTitle}</span>
+          <span>· {burnDetail}</span>
+        </p>
+      ) : null}
+
+      {accounts ? (
+        <div className="mt-3 space-y-0.5">
+          {accounts.map((account) => (
+            <SubscriptionRow
+              key={account.key}
+              account={account}
+              color={providerColor}
+              burn={subscriptionBurn(account)}
+              burnStop={burnStop}
+              nowMs={nowMs}
+              disabled={disabled}
+              onBurnChange={(burnTarget) => onUpdatePolicy({ burnTarget })}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {quota.enabled ? (
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/50 pt-3">
+          <CapInput
+            label={gt`Soft`}
+            ariaLabel={gt`Soft cap (%)`}
+            markerClassName="bg-warning"
+            value={quota.softLimitPercent}
+            disabled={disabled}
+            onCommit={(softLimitPercent) => onUpdatePolicy({ softLimitPercent })}
+          />
+          <CapInput
+            label={gt`Hard`}
+            ariaLabel={gt`Hard cap (%)`}
+            markerClassName="bg-error"
+            value={quota.hardLimitPercent}
+            disabled={disabled}
+            onCommit={(hardLimitPercent) => onUpdatePolicy({ hardLimitPercent })}
+          />
+          <label
+            data-slot="label"
+            className="flex cursor-pointer select-none items-center gap-2 text-2xs text-muted-foreground"
+          >
+            <span>{gt`Auto-resume on reset`}</span>
+            <Switch
+              checked={autoResumeOnReset}
+              disabled={disabled}
+              onCheckedChange={(checked) => onUpdatePolicy({ autoResumeOnReset: Boolean(checked) })}
+              aria-label={gt`Auto-resume ${{ provider: quota.label }} on reset`}
+            />
+          </label>
+          {showWholeBurn ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
                   <Button
                     type="button"
                     size="xs"
                     variant="outline"
-                    disabled={disabled}
-                    onClick={onResume}
-                  >
-                    {gt`Resume`}
-                  </Button>
-                ) : null}
-                {isBurning ? (
-                  <Badge variant="warning" size="sm" className="shrink-0">
-                    <FlameIcon className="size-3" />
-                    {gt`Burning`}
-                  </Badge>
-                ) : null}
-              </div>
-              {bucketSummary ? (
-                <p className="mt-1 text-3xs text-muted-foreground">{bucketSummary}</p>
-              ) : null}
-            </div>
-            <label data-slot="label" className="flex cursor-pointer select-none items-center gap-2">
-              <span className="text-2xs text-muted-foreground">
-                {quota.enabled ? gt`Enabled` : gt`Blocked`}
-              </span>
-              <Switch
-                checked={quota.enabled}
-                disabled={disabled}
-                onCheckedChange={(checked) => onUpdatePolicy({ enabled: Boolean(checked) })}
-                aria-label={gt`Allow ${{ provider: quota.label }} in swarm`}
-              />
-            </label>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-              {remaining === null ? (
-                <span className="text-sm text-muted-foreground">
-                  {gt`Weekly reading unavailable`}
-                </span>
-              ) : (
-                <span className="flex items-baseline gap-1.5">
-                  <span className="text-2xl font-semibold text-foreground tabular-nums">
-                    {remaining}%
-                  </span>
-                  <span className="text-sm text-muted-foreground">
-                    <T context="remaining usage percentage">left</T>
-                  </span>
-                </span>
-              )}
-              {weekly !== null ? (
-                <span className="text-2xs text-muted-foreground tabular-nums">
-                  {gt`${{ pct: weekly.toFixed(1) }}% used`}
-                  {quota.weeklyBurnRatePerHour !== null
-                    ? ` · ${gt`${{ rate: quota.weeklyBurnRatePerHour.toFixed(1) }}%/hr`}`
-                    : ""}
-                </span>
-              ) : null}
-            </div>
-            <div className="text-2xs text-muted-foreground">
-              <ResetLine quota={quota} accounts={accounts} nowMs={nowMs} />
-            </div>
-          </div>
-
-          {quota.enabled ? (
-            <div className="space-y-2.5 border-t border-border/50 pt-3">
-              <div className="grid grid-cols-2 gap-2">
-                <CapInput
-                  label={gt`Soft cap (%)`}
-                  markerClassName="bg-warning"
-                  value={quota.softLimitPercent}
-                  disabled={disabled}
-                  onCommit={(softLimitPercent) => onUpdatePolicy({ softLimitPercent })}
-                />
-                <CapInput
-                  label={gt`Hard cap (%)`}
-                  markerClassName="bg-error"
-                  value={quota.hardLimitPercent}
-                  disabled={disabled}
-                  onCommit={(hardLimitPercent) => onUpdatePolicy({ hardLimitPercent })}
-                />
-              </div>
-              <label
-                data-slot="label"
-                className="flex cursor-pointer select-none items-center justify-between gap-2 text-2xs text-muted-foreground"
+                    className="ms-auto"
+                    disabled={disabled || (!wholeBurnActive && !wholeBurnReady)}
+                    onClick={() =>
+                      onUpdatePolicy({
+                        burnTarget: wholeBurnActive
+                          ? null
+                          : accounts
+                            ? providerBurnOption?.kind === "ready"
+                              ? providerBurnOption.target
+                              : null
+                            : burnOption?.kind === "ready"
+                              ? burnOption.target
+                              : null,
+                      })
+                    }
+                  />
+                }
               >
-                <span>{gt`Auto-resume on reset`}</span>
-                <Switch
-                  checked={autoResumeOnReset}
-                  disabled={disabled}
-                  onCheckedChange={(checked) =>
-                    onUpdatePolicy({ autoResumeOnReset: Boolean(checked) })
-                  }
-                  aria-label={gt`Auto-resume ${{ provider: quota.label }} on reset`}
-                />
-              </label>
-              {isBurning || burnOption !== null || providerBurnOption !== null ? (
-                <BurnRow
-                  quota={quota}
-                  burnOption={burnOption}
-                  providerBurnOption={providerBurnOption}
-                  burnStop={burnStop}
-                  nowMs={nowMs}
-                  disabled={disabled}
-                  onChange={(burnTarget) => onUpdatePolicy({ burnTarget })}
-                />
-              ) : null}
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 border-t border-border/50 pt-3 text-2xs text-muted-foreground">
-              <BanIcon className="size-3.5 shrink-0" />
-              <span>{gt`Blocked: orchestrator cannot spawn chats on this provider.`}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-col justify-center gap-3">
-          <WeeklyDrainBar quota={quota} color={weeklyColor} />
-
-          {accounts ? (
-            <div className="flex min-w-0 gap-1">
-              {accounts.map((account) => (
-                <AccountPill
-                  key={account.key}
-                  account={account}
-                  color={providerColor}
-                  isBurnTarget={
-                    isProviderBurn
-                      ? account.weeklyUsedPercent < burnStop
-                      : burnAccountKey === account.key
-                  }
-                  nowMs={nowMs}
-                />
-              ))}
-            </div>
-          ) : null}
-
-          {quota.sessionUsedPercent !== null ? (
-            <div className="space-y-1">
-              <div className="text-2xs text-muted-foreground tabular-nums">
-                {gt`5h session: ${{ pct: quota.sessionUsedPercent.toFixed(0) }}% (pacing only)`}
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-muted-foreground/50"
-                  style={{ width: `${clampPercent(quota.sessionUsedPercent, 0)}%` }}
-                />
-              </div>
-            </div>
+                <FlameIcon className={cn("size-3", wholeBurnActive && "text-warning")} />
+                {wholeBurnActive
+                  ? accounts
+                    ? gt`Stop burning all`
+                    : gt`Stop burning`
+                  : accounts
+                    ? gt`Burn all subscriptions`
+                    : gt`Burn until reset`}
+              </TooltipTrigger>
+              <TooltipPopup>{burnDetail}</TooltipPopup>
+            </Tooltip>
           ) : null}
         </div>
-      </div>
+      ) : (
+        <div className="mt-3 flex items-center gap-1.5 border-t border-border/50 pt-3 text-2xs text-muted-foreground">
+          <BanIcon className="size-3.5 shrink-0" />
+          <span>{gt`Blocked: orchestrator cannot spawn chats on this provider.`}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -977,6 +808,10 @@ export function SwarmQuotaPanel({
   onUpdateLimits,
   timeRange,
   onTimeRangeChange,
+  burnBucket,
+  onBurnBucketChange,
+  hiddenBurnProviders,
+  onHiddenBurnProvidersChange,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly quotas: ReadonlyArray<SwarmProviderLiveQuota>;
@@ -990,6 +825,10 @@ export function SwarmQuotaPanel({
   readonly onUpdateLimits: (next: SwarmLimits) => void | Promise<boolean | void>;
   readonly timeRange?: SwarmChartTimeRange | undefined;
   readonly onTimeRangeChange?: ((next: SwarmChartTimeRange) => void) | undefined;
+  readonly burnBucket: SwarmBurnBucket;
+  readonly onBurnBucketChange: (next: SwarmBurnBucket) => void;
+  readonly hiddenBurnProviders: ReadonlyArray<string>;
+  readonly onHiddenBurnProvidersChange: (next: ReadonlyArray<string>) => void;
 }) {
   const gt = useGT();
   const providerInstances = useAtomValue(
@@ -1165,31 +1004,9 @@ export function SwarmQuotaPanel({
   const enabledQuotas = sortedQuotas.filter((q) => q.enabled);
   const disabledQuotas = sortedQuotas.filter((q) => !q.enabled);
   const visibleQuotas = providerTab === "enabled" ? enabledQuotas : disabledQuotas;
-  const firstSoft = enabledQuotas[0]?.softLimitPercent;
-  const firstHard = enabledQuotas[0]?.hardLimitPercent;
-  const thresholds = [
-    ...(firstSoft !== undefined
-      ? [
-          {
-            label: gt`Soft ${{ pct: firstSoft }}%`,
-            value: firstSoft,
-            color: "var(--warning, #f59e0b)",
-          },
-        ]
-      : []),
-    ...(firstHard !== undefined
-      ? [
-          {
-            label: gt`Hard ${{ pct: firstHard }}%`,
-            value: firstHard,
-            color: "var(--destructive, #ef4444)",
-          },
-        ]
-      : []),
-  ];
 
   return (
-    <div className="min-w-0 space-y-4">
+    <div className="min-w-0 space-y-4 pb-12">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-foreground">{gt`Provider Weekly Quotas`}</h3>
@@ -1199,12 +1016,15 @@ export function SwarmQuotaPanel({
         </div>
       </div>
 
-      <SwarmMetricChart
-        title={gt`Weekly Quota History`}
-        subtitle={gt`Utilization per provider over time`}
+      <SwarmBurnChart
+        title={gt`Quota burn`}
+        subtitle={gt`Weekly quota used per bar, by provider`}
         timestamps={samples.map((s) => s.sampledAt)}
         series={chartSeries}
-        thresholds={thresholds}
+        hiddenIds={hiddenBurnProviders}
+        onHiddenIdsChange={onHiddenBurnProvidersChange}
+        bucket={burnBucket}
+        onBucketChange={onBurnBucketChange}
         timeRange={timeRange}
         onTimeRangeChange={onTimeRangeChange}
         emptyLabel={gt`Waiting for first quota telemetry sample (polls every 30s)…`}
