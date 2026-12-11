@@ -5111,12 +5111,13 @@ export default function ChatView(props: ChatViewProps) {
           )}
 
           {/* Main content area with optional plan sidebar. The chat stays
-            mounted (hidden) while a main-area tab is active so its state
-            survives tab switches. */}
+            mounted while a main-area tab is active so its state survives tab
+            switches. It keeps its layout because a long timeline measured under
+            display: none never settles and exceeds React's update depth. */}
           <div
             className={cn(
               "relative flex min-h-0 min-w-0 flex-1",
-              activeMainSurface && !embedded && "hidden",
+              activeMainSurface && !embedded && "invisible absolute inset-0",
             )}
           >
             <ThreadFindCanvas
