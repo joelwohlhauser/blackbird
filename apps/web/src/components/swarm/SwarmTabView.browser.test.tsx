@@ -302,7 +302,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await page.getByRole("button", { name: "Save" }).click();
   expect(onUpdateBrief).toHaveBeenCalledWith("Ship release telemetry and stabilize CI.");
 
-  // Quota tab: SVG chart, relative reset countdown, read-only 5h pacing badge, model bucket hints/note, and live limit update callback
+  // Quota tab: SVG chart, relative reset countdown, read-only 5h pacing note, model bucket hints/note, and live limit update callback
   await page.getByRole("button", { name: "Quota" }).click();
   await expect.element(page.getByRole("img", { name: "Weekly Quota History" })).toBeVisible();
   await expect.element(page.getByText("Resets in 2d 5h")).toBeVisible();

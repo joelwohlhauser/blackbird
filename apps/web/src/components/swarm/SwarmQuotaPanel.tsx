@@ -527,9 +527,9 @@ export function SwarmQuotaPanel({
                       );
                     })()}
                     {quota.sessionUsedPercent !== null ? (
-                      <Badge variant="outline" size="sm">
+                      <span>
                         {gt`5h session: ${{ pct: quota.sessionUsedPercent.toFixed(0) }}% (pacing only)`}
-                      </Badge>
+                      </span>
                     ) : null}
                   </div>
                 </div>

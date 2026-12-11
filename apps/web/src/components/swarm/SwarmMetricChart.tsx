@@ -215,6 +215,30 @@ export function SwarmMetricChart({
   const activeHoverX = activeHoverPos !== null ? xForVisibleIndex(activeHoverPos) : null;
   const activeHoverMs = activeHoverPos !== null ? visibleMs[activeHoverPos]! : null;
 
+  const isFiniteValue = (value: number | null | undefined): value is number =>
+    value !== null && value !== undefined && Number.isFinite(value);
+
+  const legendValue = (entry: SwarmChartSeries): number | null => {
+    if (activeHoverOriginalIdx !== null) {
+      const value = entry.values[activeHoverOriginalIdx];
+      return isFiniteValue(value) ? value : null;
+    }
+    for (let pos = visibleIndices.length - 1; pos >= 0; pos--) {
+      const value = entry.values[visibleIndices[pos]!];
+      if (isFiniteValue(value)) return value;
+    }
+    return null;
+  };
+
+  const hoverTimeLabel =
+    activeHoverX !== null && activeHoverMs !== null && Number.isFinite(activeHoverMs)
+      ? formatAxisTime(activeHoverMs, includeDateOnAxis)
+      : null;
+  const hoverTimeLabelX =
+    activeHoverX !== null
+      ? Math.max(padLeft + 48, Math.min(width - padRight - 48, activeHoverX))
+      : 0;
+
   const handlePresetChange = (nextValues: ReadonlyArray<string>) => {
     if (!onTimeRangeChange) return;
     const nextPreset = nextValues[0] as SwarmChartRangePreset | undefined;
@@ -252,15 +276,23 @@ export function SwarmMetricChart({
             </ToggleGroup>
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
-            {series.map((s) => (
-              <span
-                key={s.id}
-                className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground"
-              >
-                <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
-                {s.label}
-              </span>
-            ))}
+            {series.map((s) => {
+              const value = legendValue(s);
+              return (
+                <span
+                  key={s.id}
+                  className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground"
+                >
+                  <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
+                  <span>{s.label}</span>
+                  {value !== null ? (
+                    <span className="min-w-[6ch] tabular-nums text-foreground">
+                      {value.toFixed(1)}%
+                    </span>
+                  ) : null}
+                </span>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -313,24 +345,6 @@ export function SwarmMetricChart({
         </div>
       ) : (
         <div className="relative">
-          {activeHoverOriginalIdx !== null &&
-          activeHoverMs !== null &&
-          Number.isFinite(activeHoverMs) ? (
-            <div className="pointer-events-none mb-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
-              <span className="text-foreground">{formatAxisTime(activeHoverMs, true)}</span>
-              {series.map((s) => {
-                const value = s.values[activeHoverOriginalIdx];
-                if (value === null || value === undefined || !Number.isFinite(value)) return null;
-                return (
-                  <span key={s.id} className="inline-flex items-center gap-1">
-                    <span className="size-1.5 rounded-full" style={{ backgroundColor: s.color }} />
-                    <span>{s.label}:</span>
-                    <span className="text-foreground">{value.toFixed(1)}%</span>
-                  </span>
-                );
-              })}
-            </div>
-          ) : null}
           <svg
             viewBox={`0 0 ${width} ${height}`}
             className="w-full overflow-visible select-none"
@@ -496,7 +510,19 @@ export function SwarmMetricChart({
               </g>
             ) : null}
 
-            {firstTime ? (
+            {hoverTimeLabel ? (
+              <text
+                x={hoverTimeLabelX}
+                y={height - 5}
+                textAnchor="middle"
+                fill="currentColor"
+                fillOpacity={0.85}
+                fontSize={10}
+              >
+                {hoverTimeLabel}
+              </text>
+            ) : null}
+            {firstTime && !hoverTimeLabel ? (
               <text
                 x={padLeft}
                 y={height - 5}
@@ -508,7 +534,7 @@ export function SwarmMetricChart({
                 {firstTime}
               </text>
             ) : null}
-            {midTime ? (
+            {midTime && !hoverTimeLabel ? (
               <text
                 x={padLeft + plotWidth / 2}
                 y={height - 5}
@@ -520,7 +546,7 @@ export function SwarmMetricChart({
                 {midTime}
               </text>
             ) : null}
-            {lastTime ? (
+            {lastTime && !hoverTimeLabel ? (
               <text
                 x={width - padRight}
                 y={height - 5}
