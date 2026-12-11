@@ -17,14 +17,14 @@ import {
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { T, useGT, useMessages } from "gt-react";
-import { BanIcon, FlameIcon, TimerIcon } from "lucide-react";
+import { BanIcon, EyeIcon, EyeOffIcon, FlameIcon, TimerIcon } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { noEnvironmentSettingsAtom } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { orderProviderInstanceSettingsSlots } from "~/providerInstances";
 import { serverEnvironment } from "~/state/server";
-import type { SwarmBurnBucket, SwarmChartTimeRange } from "~/swarmTabStore";
+import type { SwarmBurnBucket, SwarmBurnChartKind, SwarmChartTimeRange } from "~/swarmTabStore";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -513,6 +513,8 @@ function CapInput({
 
 function QuotaCard({
   quota,
+  hidden,
+  onHiddenChange,
   autoResumeOnReset,
   bucketSummary,
   nowMs,
@@ -522,6 +524,8 @@ function QuotaCard({
   onUpdatePolicy,
 }: {
   readonly quota: SwarmProviderLiveQuota;
+  readonly hidden: boolean;
+  readonly onHiddenChange: (hidden: boolean) => void;
   readonly autoResumeOnReset: boolean;
   readonly bucketSummary: string | null;
   readonly nowMs: number;
@@ -643,17 +647,38 @@ function QuotaCard({
             <p className="mt-1 text-3xs text-muted-foreground">{bucketSummary}</p>
           ) : null}
         </div>
-        <label data-slot="label" className="flex cursor-pointer select-none items-center gap-2">
-          <span className="text-2xs text-muted-foreground">
-            {quota.enabled ? gt`Enabled` : gt`Blocked`}
-          </span>
-          <Switch
-            checked={quota.enabled}
-            disabled={disabled}
-            onCheckedChange={(checked) => onUpdatePolicy({ enabled: Boolean(checked) })}
-            aria-label={gt`Allow ${{ provider: quota.label }} in swarm`}
-          />
-        </label>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            disabled={quota.enabled}
+            aria-label={
+              hidden ? gt`Show ${{ provider: quota.label }}` : gt`Hide ${{ provider: quota.label }}`
+            }
+            title={
+              quota.enabled
+                ? gt`Disable this provider to hide it`
+                : hidden
+                  ? gt`Show provider`
+                  : gt`Hide provider`
+            }
+            onClick={() => onHiddenChange(!hidden)}
+          >
+            {hidden ? <EyeOffIcon /> : <EyeIcon />}
+          </Button>
+          <label data-slot="label" className="flex cursor-pointer select-none items-center gap-2">
+            <span className="text-2xs text-muted-foreground">
+              {quota.enabled ? gt`Enabled` : gt`Blocked`}
+            </span>
+            <Switch
+              checked={quota.enabled}
+              disabled={disabled}
+              onCheckedChange={(checked) => onUpdatePolicy({ enabled: Boolean(checked) })}
+              aria-label={gt`Allow ${{ provider: quota.label }} in swarm`}
+            />
+          </label>
+        </div>
       </div>
 
       <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -810,8 +835,12 @@ export function SwarmQuotaPanel({
   onTimeRangeChange,
   burnBucket,
   onBurnBucketChange,
+  burnChartKind,
+  onBurnChartKindChange,
   hiddenBurnProviders,
   onHiddenBurnProvidersChange,
+  hiddenQuotaProviders,
+  onHiddenQuotaProvidersChange,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly quotas: ReadonlyArray<SwarmProviderLiveQuota>;
@@ -827,8 +856,12 @@ export function SwarmQuotaPanel({
   readonly onTimeRangeChange?: ((next: SwarmChartTimeRange) => void) | undefined;
   readonly burnBucket: SwarmBurnBucket;
   readonly onBurnBucketChange: (next: SwarmBurnBucket) => void;
+  readonly burnChartKind: SwarmBurnChartKind;
+  readonly onBurnChartKindChange: (next: SwarmBurnChartKind) => void;
   readonly hiddenBurnProviders: ReadonlyArray<string>;
   readonly onHiddenBurnProvidersChange: (next: ReadonlyArray<string>) => void;
+  readonly hiddenQuotaProviders: ReadonlyArray<string>;
+  readonly onHiddenQuotaProvidersChange: (next: ReadonlyArray<string>) => void;
 }) {
   const gt = useGT();
   const providerInstances = useAtomValue(
@@ -847,7 +880,7 @@ export function SwarmQuotaPanel({
     specialized: gt`Specialized`,
   };
 
-  const [providerTab, setProviderTab] = useState<"enabled" | "disabled">("enabled");
+  const [providerTab, setProviderTab] = useState<"visible" | "hidden">("visible");
   const latestSeqRef = useRef(0);
   const [pending, setPending] = useState<{
     readonly seq: number;
@@ -1001,9 +1034,26 @@ export function SwarmQuotaPanel({
       : [];
   });
 
-  const enabledQuotas = sortedQuotas.filter((q) => q.enabled);
-  const disabledQuotas = sortedQuotas.filter((q) => !q.enabled);
-  const visibleQuotas = providerTab === "enabled" ? enabledQuotas : disabledQuotas;
+  const enabledHiddenIds = hiddenQuotaProviders.filter((id) =>
+    quotas.some((quota) => quota.enabled && quota.providerInstanceId === id),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- providers can be enabled on the server, which must unhide them for good
+  useEffect(() => {
+    if (enabledHiddenIds.length === 0) return;
+    onHiddenQuotaProvidersChange(
+      hiddenQuotaProviders.filter((id) => !enabledHiddenIds.includes(id)),
+    );
+  }, [enabledHiddenIds, hiddenQuotaProviders, onHiddenQuotaProvidersChange]);
+
+  const isHidden = (quota: SwarmProviderLiveQuota) =>
+    !quota.enabled && hiddenQuotaProviders.includes(quota.providerInstanceId);
+  const shownQuotas = sortedQuotas.filter((q) => !isHidden(q));
+  const hiddenQuotas = sortedQuotas.filter(isHidden);
+  const tabQuotas = providerTab === "visible" ? shownQuotas : hiddenQuotas;
+  const setQuotaHidden = (providerId: string, hidden: boolean) => {
+    const rest = hiddenQuotaProviders.filter((id) => id !== providerId);
+    onHiddenQuotaProvidersChange(hidden ? [...rest, providerId] : rest);
+  };
 
   return (
     <div className="min-w-0 space-y-4 pb-12">
@@ -1025,6 +1075,8 @@ export function SwarmQuotaPanel({
         onHiddenIdsChange={onHiddenBurnProvidersChange}
         bucket={burnBucket}
         onBucketChange={onBurnBucketChange}
+        kind={burnChartKind}
+        onKindChange={onBurnChartKindChange}
         timeRange={timeRange}
         onTimeRangeChange={onTimeRangeChange}
         emptyLabel={gt`Waiting for first quota telemetry sample (polls every 30s)…`}
@@ -1048,34 +1100,36 @@ export function SwarmQuotaPanel({
             value={[providerTab]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value === "enabled" || value === "disabled") setProviderTab(value);
+              if (value === "visible" || value === "hidden") setProviderTab(value);
             }}
             data-swarm-quota-tabs
           >
-            <Toggle value="enabled">
+            <Toggle value="visible">
               <span className="inline-flex items-baseline gap-1.5">
-                <span>{gt`Enabled`}</span>
-                <span className="text-2xs tabular-nums opacity-60">{enabledQuotas.length}</span>
+                <span>{gt`Visible`}</span>
+                <span className="text-2xs tabular-nums opacity-60">{shownQuotas.length}</span>
               </span>
             </Toggle>
-            <Toggle value="disabled">
+            <Toggle value="hidden">
               <span className="inline-flex items-baseline gap-1.5">
-                <span>{gt`Disabled`}</span>
-                <span className="text-2xs tabular-nums opacity-60">{disabledQuotas.length}</span>
+                <span>{gt`Hidden`}</span>
+                <span className="text-2xs tabular-nums opacity-60">{hiddenQuotas.length}</span>
               </span>
             </Toggle>
           </ToggleGroup>
-          {visibleQuotas.length === 0 ? (
+          {tabQuotas.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-              {providerTab === "enabled"
-                ? gt`No providers are enabled for this swarm.`
-                : gt`Every provider is enabled for this swarm.`}
+              {providerTab === "visible"
+                ? gt`Every provider is hidden.`
+                : gt`No hidden providers. Disabled providers can be hidden with their eye button.`}
             </div>
           ) : null}
-          {visibleQuotas.map((quota) => (
+          {tabQuotas.map((quota) => (
             <QuotaCard
               key={quota.providerInstanceId}
               quota={quota}
+              hidden={isHidden(quota)}
+              onHiddenChange={(hidden) => setQuotaHidden(quota.providerInstanceId, hidden)}
               autoResumeOnReset={
                 effectiveLimits.providerQuotas[quota.providerInstanceId]?.autoResumeOnReset ??
                 DEFAULT_SWARM_AUTO_RESUME_ON_RESET

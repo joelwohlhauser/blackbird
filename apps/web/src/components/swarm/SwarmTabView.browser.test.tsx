@@ -329,10 +329,21 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
       }),
     }),
   );
-  await page.getByRole("button", { name: /^Disabled/ }).click();
   await expect
     .element(page.getByText("Blocked: orchestrator cannot spawn chats on this provider."))
     .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Hide Codex" })).toBeDisabled();
+  await page.getByRole("button", { name: "Hide Claude" }).click();
+  await expect
+    .element(page.getByText("Blocked: orchestrator cannot spawn chats on this provider."))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: /^Hidden/ }).click();
+  await page.getByRole("button", { name: "Show Claude" }).click();
+  await expect.element(page.getByText("No hidden providers.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Area chart" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Area chart" }))
+    .toHaveAttribute("aria-pressed", "true");
 
   // Compute tab: SVG chart and live gauges
   await page.getByRole("button", { name: "Compute" }).click();

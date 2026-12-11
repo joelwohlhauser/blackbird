@@ -1,9 +1,11 @@
 import { useGT } from "gt-react";
+import { ChartAreaIcon, ChartColumnIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import type { SwarmBurnBucket, SwarmChartTimeRange } from "~/swarmTabStore";
+import type { SwarmBurnBucket, SwarmBurnChartKind, SwarmChartTimeRange } from "~/swarmTabStore";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   formatAxisTime,
   latestTimestampMs,
@@ -73,6 +75,46 @@ function fitScale(max: number) {
   };
 }
 
+function stackLayers<T extends { readonly values: ReadonlyArray<number> }>(
+  layers: ReadonlyArray<T>,
+): ReadonlyArray<
+  T & { readonly lower: ReadonlyArray<number>; readonly upper: ReadonlyArray<number> }
+> {
+  const stacked = [];
+  let base = layers[0]?.values.map(() => 0) ?? [];
+  for (const layer of layers) {
+    const upper = base.map((value, index) => value + (layer.values[index] ?? 0));
+    stacked.push({ ...layer, lower: base, upper });
+    base = upper;
+  }
+  return stacked;
+}
+
+function outlinePath(
+  xs: ReadonlyArray<number>,
+  ys: ReadonlyArray<number>,
+  values: ReadonlyArray<number>,
+) {
+  return xs
+    .slice(1)
+    .flatMap((x, index) =>
+      (values[index] ?? 0) > 0 || (values[index + 1] ?? 0) > 0
+        ? [`M${xs[index]},${ys[index]}L${x},${ys[index + 1]}`]
+        : [],
+    )
+    .join("");
+}
+
+function areaPath(
+  xs: ReadonlyArray<number>,
+  lower: ReadonlyArray<number>,
+  upper: ReadonlyArray<number>,
+) {
+  const top = xs.map((x, index) => `${x},${upper[index]}`);
+  const bottom = xs.map((x, index) => `${x},${lower[index]}`).toReversed();
+  return `M${top.join("L")}L${bottom.join("L")}Z`;
+}
+
 function formatPercent(value: number): string {
   return value >= 10 || value === 0 ? value.toFixed(0) : value.toFixed(1);
 }
@@ -86,6 +128,8 @@ export function SwarmBurnChart({
   onHiddenIdsChange,
   bucket,
   onBucketChange,
+  kind,
+  onKindChange,
   emptyLabel,
   height = 168,
   timeRange,
@@ -99,6 +143,8 @@ export function SwarmBurnChart({
   readonly onHiddenIdsChange: (next: ReadonlyArray<string>) => void;
   readonly bucket: SwarmBurnBucket;
   readonly onBucketChange: (next: SwarmBurnBucket) => void;
+  readonly kind: SwarmBurnChartKind;
+  readonly onKindChange: (next: SwarmBurnChartKind) => void;
   readonly emptyLabel: string;
   readonly height?: number | undefined;
   readonly timeRange?: SwarmChartTimeRange | undefined;
@@ -158,6 +204,16 @@ export function SwarmBurnChart({
     (barStarts.at(-1) ?? 0) - (barStarts[0] ?? 0) > 20 * HOUR_MS;
   const barStartLabel = (bar: number) => formatAxisTime(barStarts[bar] ?? 0, includeDate);
 
+  const areaXs =
+    barCount === 1 ? [0, 100] : barStarts.map((_, bar) => ((bar + 0.5) / barCount) * 100);
+  const areaY = (value: number) => 100 - (value / scale.hi) * 100;
+  const areaLayers = stackLayers(
+    shownSeries.map((entry) => {
+      const bars = burnBySeries.get(entry.id) ?? [];
+      return { ...entry, values: areaXs.map((_, index) => bars[barCount === 1 ? 0 : index] ?? 0) };
+    }),
+  );
+
   const toggleSeries = (id: string) =>
     onHiddenIdsChange(
       hidden.has(id) ? hiddenIds.filter((hiddenId) => hiddenId !== id) : [...hiddenIds, id],
@@ -171,6 +227,21 @@ export function SwarmBurnChart({
           <p className="text-2xs text-muted-foreground">{subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <ToggleGroup
+            variant="segmented"
+            value={[kind]}
+            onValueChange={(next) => {
+              if (next[0] === "bars" || next[0] === "area") onKindChange(next[0]);
+            }}
+            aria-label={gt`Chart type`}
+          >
+            <Toggle value="bars" aria-label={gt`Bar chart`}>
+              <ChartColumnIcon className="size-3.5" />
+            </Toggle>
+            <Toggle value="area" aria-label={gt`Area chart`}>
+              <ChartAreaIcon className="size-3.5" />
+            </Toggle>
+          </ToggleGroup>
           <Select
             value={effectiveBucket}
             onValueChange={(next) => {
@@ -246,6 +317,32 @@ export function SwarmBurnChart({
                     style={{ bottom: `${(tick / scale.hi) * 100}%` }}
                   />
                 ))}
+                {kind === "area" ? (
+                  <svg
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 size-full overflow-visible"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                  >
+                    {areaLayers.map((layer) => (
+                      <g key={layer.id}>
+                        <path
+                          d={areaPath(areaXs, layer.lower.map(areaY), layer.upper.map(areaY))}
+                          fill={layer.color}
+                          fillOpacity={0.35}
+                        />
+                        <path
+                          d={outlinePath(areaXs, layer.upper.map(areaY), layer.values)}
+                          fill="none"
+                          stroke={layer.color}
+                          strokeWidth={1.5}
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </g>
+                    ))}
+                  </svg>
+                ) : null}
                 <div className={cn("absolute inset-0 flex", barCount > 60 ? "gap-px" : "gap-0.5")}>
                   {barStarts.map((startMs, bar) => (
                     <div
@@ -256,19 +353,20 @@ export function SwarmBurnChart({
                       )}
                       onMouseEnter={() => setHoveredBar(bar)}
                     >
-                      {shownSeries.map((entry) => {
-                        const value = burnBySeries.get(entry.id)?.[bar] ?? 0;
-                        return value > 0 ? (
-                          <div
-                            key={entry.id}
-                            className="shrink-0 first:rounded-b-none last:rounded-t-sm"
-                            style={{
-                              height: `${(value / scale.hi) * 100}%`,
-                              backgroundColor: entry.color,
-                            }}
-                          />
-                        ) : null;
-                      })}
+                      {kind === "bars" &&
+                        shownSeries.map((entry) => {
+                          const value = burnBySeries.get(entry.id)?.[bar] ?? 0;
+                          return value > 0 ? (
+                            <div
+                              key={entry.id}
+                              className="shrink-0 first:rounded-b-none last:rounded-t-sm"
+                              style={{
+                                height: `${(value / scale.hi) * 100}%`,
+                                backgroundColor: entry.color,
+                              }}
+                            />
+                          ) : null;
+                        })}
                     </div>
                   ))}
                 </div>

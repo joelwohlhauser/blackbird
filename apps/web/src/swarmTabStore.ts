@@ -33,6 +33,8 @@ export interface SwarmChartTimeRange {
 
 export type SwarmBurnBucket = "15m" | "1h" | "6h" | "1d";
 
+export type SwarmBurnChartKind = "bars" | "area";
+
 export interface SwarmTabUiState {
   readonly section: SwarmRailSection;
   readonly taskFilter: BoardTaskStatus | "all";
@@ -41,7 +43,9 @@ export interface SwarmTabUiState {
   readonly agentFilter: SwarmAgentStatusFilter;
   readonly chartRange: SwarmChartTimeRange;
   readonly burnBucket: SwarmBurnBucket;
+  readonly burnChartKind: SwarmBurnChartKind;
   readonly hiddenBurnProviders: ReadonlyArray<string>;
+  readonly hiddenQuotaProviders: ReadonlyArray<string>;
   readonly sidebarCollapsed: boolean | null;
 }
 
@@ -53,7 +57,9 @@ const DEFAULT_SWARM_TAB_UI_STATE: SwarmTabUiState = {
   agentFilter: "running",
   chartRange: { preset: "24h" },
   burnBucket: "1h",
+  burnChartKind: "bars",
   hiddenBurnProviders: [],
+  hiddenQuotaProviders: [],
   sidebarCollapsed: null,
 };
 

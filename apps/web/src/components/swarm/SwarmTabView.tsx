@@ -828,6 +828,14 @@ export function SwarmTabViewContent({
                 onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
                 burnBucket={uiState.burnBucket}
                 onBurnBucketChange={(burnBucket) => patchSwarmUiState(storageKey, { burnBucket })}
+                burnChartKind={uiState.burnChartKind}
+                onBurnChartKindChange={(burnChartKind) =>
+                  patchSwarmUiState(storageKey, { burnChartKind })
+                }
+                hiddenQuotaProviders={uiState.hiddenQuotaProviders}
+                onHiddenQuotaProvidersChange={(hiddenQuotaProviders) =>
+                  patchSwarmUiState(storageKey, { hiddenQuotaProviders })
+                }
                 hiddenBurnProviders={uiState.hiddenBurnProviders}
                 onHiddenBurnProvidersChange={(hiddenBurnProviders) =>
                   patchSwarmUiState(storageKey, { hiddenBurnProviders })
