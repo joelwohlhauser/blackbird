@@ -4327,6 +4327,8 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.swarmUpdateBrief]: (input) =>
           withSwarmRuntime((runtime) => runtime.updateBrief(input)),
+        [WS_METHODS.swarmUpdateContext]: (input) =>
+          withSwarmRuntime((runtime) => runtime.updateContext(input)),
         [WS_METHODS.swarmRefreshDashboard]: (input) =>
           withSwarmRuntime((runtime) => runtime.refreshDashboard(input.swarmId)),
         [WS_METHODS.swarmRefreshQuotas]: (input) =>

@@ -7,6 +7,7 @@ import {
   type EnvironmentId,
   type IsoDateTime,
   type ScopedThreadRef,
+  type SwarmContext,
   type SwarmControlAction,
   type SwarmLimits,
   type SwarmModelBucketEntry,
@@ -16,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import {
   BotIcon,
   CompassIcon,
@@ -33,6 +34,7 @@ import {
   PlayIcon,
   PlusIcon,
   RotateCcwIcon,
+  SlidersHorizontalIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -42,6 +44,7 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { formatEnvironmentQueryError } from "~/state/query";
 import { swarmEnvironment } from "~/state/swarm";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { selectSwarmTabUiState, type SwarmRailSection, useSwarmTabStore } from "~/swarmTabStore";
@@ -55,6 +58,7 @@ import { SwarmBriefPanel } from "./SwarmBriefPanel";
 import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
 import { SwarmChatsPanel, agentStatusBucket } from "./SwarmChatsPanel";
 import { SwarmComputePanel } from "./SwarmComputePanel";
+import { SwarmContextPanel } from "./SwarmContextPanel";
 import { SwarmDashboardPanel } from "./SwarmDashboardPanel";
 import { SwarmQuotaPanel } from "./SwarmQuotaPanel";
 import { SwarmTasksPanel } from "./SwarmTasksPanel";
@@ -90,6 +94,8 @@ function sectionTitle(
       return gt`Dashboard`;
     case "brief":
       return gt`Brief`;
+    case "context":
+      return gt`Context`;
     case "tasks":
       return gt`Tasks`;
     case "chats":
@@ -109,6 +115,9 @@ export interface SwarmTabViewContentProps {
   readonly snapshot: SwarmSnapshot;
   readonly onControl: (action: SwarmControlAction) => Promise<void>;
   readonly onUpdateLimits: (limits: SwarmLimits) => void | Promise<boolean | void>;
+  readonly onUpdateContext?:
+    | ((context: SwarmContext) => Promise<SwarmSnapshot["swarm"] | null>)
+    | undefined;
   readonly onUpdateBrief: (brief: string) => Promise<void>;
   readonly onCreateChannel: (input: {
     readonly name: string;
@@ -157,6 +166,7 @@ export function SwarmTabViewContent({
   onControl,
   onUpdateLimits,
   onUpdateBrief,
+  onUpdateContext,
   onCreateChannel,
   onPostMessage,
   onLoadThread,
@@ -188,7 +198,7 @@ export function SwarmTabViewContent({
   const [containerWidth, setContainerWidth] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
-  const confirmQuotaLeave = useRef<(() => boolean) | null>(null);
+  const confirmSectionLeave = useRef<(() => boolean) | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -251,7 +261,7 @@ export function SwarmTabViewContent({
     next: SwarmRailSection,
     options?: { readonly openThreadMessageId?: string | null | undefined },
   ) => {
-    if (next.kind !== "quota" && confirmQuotaLeave.current?.() === false) return;
+    if (next.kind !== section.kind && confirmSectionLeave.current?.() === false) return;
     const wasDrawerOpen = drawerOpen;
     const channelChanged =
       next.kind === "channel" && section.kind === "channel" && next.channelId !== section.channelId;
@@ -431,20 +441,27 @@ export function SwarmTabViewContent({
               <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-warning" />
             ) : null}
           </button>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "brief" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "brief"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <FileTextIcon className="size-3.5" />
-              {gt`Brief`}
-            </span>
-          </button>
+          {(
+            [
+              ["brief", FileTextIcon],
+              ["context", SlidersHorizontalIcon],
+            ] as const
+          ).map(([kind, Icon]) => (
+            <button
+              key={kind}
+              type="button"
+              onClick={() => setSection({ kind })}
+              className={cn(
+                "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                section.kind === kind
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+              )}
+            >
+              <Icon className="size-3.5" />
+              {sectionTitle({ kind }, null, gt)}
+            </button>
+          ))}
           <button
             type="button"
             onClick={() => setSection({ kind: "tasks" })}
@@ -829,7 +846,7 @@ export function SwarmTabViewContent({
             {section.kind === "quota" ? (
               <SwarmQuotaPanel
                 key={storageKey}
-                confirmLeaveRef={confirmQuotaLeave}
+                confirmLeaveRef={confirmSectionLeave}
                 threadKey={storageKey}
                 surfaceId={`swarm:${swarm.id}`}
                 environmentId={environmentId}
@@ -883,6 +900,15 @@ export function SwarmTabViewContent({
                 cwd={cwd}
                 environmentId={environmentId}
                 threadRef={threadRef}
+              />
+            ) : section.kind === "context" && environmentId ? (
+              <SwarmContextPanel
+                key={storageKey}
+                confirmLeaveRef={confirmSectionLeave}
+                threadKey={storageKey}
+                environmentId={environmentId}
+                swarm={swarm}
+                onSave={onUpdateContext}
               />
             ) : section.kind === "tasks" ? (
               <SwarmTasksPanel
@@ -963,11 +989,16 @@ export function SwarmTabView({
   readonly cwd?: string | undefined;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const snapshotResult = useAtomValue(
     swarmEnvironment.byRootThread({ environmentId, input: { rootThreadId } }),
   );
   const updateLimits = useAtomCommand(swarmEnvironment.updateLimits);
   const updateBrief = useAtomCommand(swarmEnvironment.updateBrief);
+  const updateContext = useAtomCommand(swarmEnvironment.updateContext);
+  const canUpdateContext = useAtomValue(
+    swarmEnvironment.updateContext.permissionAtom(environmentId),
+  );
   const controlSwarm = useAtomCommand(swarmEnvironment.control);
   const createChannel = useAtomCommand(swarmEnvironment.createChannel);
   const postMessage = useAtomCommand(swarmEnvironment.postMessage);
@@ -1012,6 +1043,23 @@ export function SwarmTabView({
         }
         return result._tag === "Success";
       }}
+      onUpdateContext={
+        canUpdateContext
+          ? async (context) => {
+              const result = await updateContext({
+                environmentId,
+                input: { swarmId: snapshot.swarm.id, context },
+              });
+              if (result._tag === "Failure") {
+                toastManager.add({
+                  type: "error",
+                  title: formatEnvironmentQueryError(result.cause, messages),
+                });
+              }
+              return result._tag === "Success" ? result.value.swarm : null;
+            }
+          : undefined
+      }
       onUpdateBrief={async (brief) => {
         await updateBrief({ environmentId, input: { swarmId: snapshot.swarm.id, brief } });
       }}

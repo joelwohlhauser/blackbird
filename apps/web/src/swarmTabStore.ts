@@ -8,6 +8,7 @@ import { resolveStorage } from "./lib/storage";
 export type SwarmRailSection =
   | { readonly kind: "dashboard" }
   | { readonly kind: "brief" }
+  | { readonly kind: "context" }
   | { readonly kind: "tasks" }
   | { readonly kind: "chats" }
   | { readonly kind: "advisor" }

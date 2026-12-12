@@ -1,9 +1,11 @@
 import {
   DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
+  DEFAULT_SWARM_CONTEXT,
   DEFAULT_SWARM_DEFAULTS,
   DEFAULT_SWARM_HARD_QUOTA_PERCENT,
   DEFAULT_SWARM_SOFT_QUOTA_PERCENT,
   type EnvironmentId,
+  type ProjectId,
   type ProviderInstanceId,
   SWARM_ROOT_TAG,
   type ScopedThreadRef,
@@ -20,7 +22,11 @@ import { useGT } from "gt-react";
 import { PauseIcon, PlayIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
-import { resolveDraftSwarmLimits, useComposerDraftStore } from "~/composerDraftStore";
+import {
+  type ComposerSwarmDraft,
+  resolveDraftSwarmLimits,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "~/providerInstances";
@@ -34,6 +40,8 @@ import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { SwarmContextEditor } from "./SwarmContextPanel";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
 import { GraphStarIcon } from "../Icons";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
@@ -411,18 +419,21 @@ export function SwarmLimitsEditor({
 function DraftSwarmOptionsPicker({
   environmentId,
   draftKey,
+  projectId,
   selectedInstanceId,
   providerInstanceEntries,
   size = "sm",
 }: {
   readonly environmentId: EnvironmentId;
   readonly draftKey: string;
+  readonly projectId: ProjectId | null;
   readonly selectedInstanceId: ProviderInstanceId;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly size?: "sm" | "xs" | undefined;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
+  const [editingContext, setEditingContext] = useState(false);
   const swarmDefaults = useEnvironmentSettings(
     environmentId,
     (s) => s.swarmDefaults ?? DEFAULT_SWARM_DEFAULTS,
@@ -432,6 +443,8 @@ function DraftSwarmOptionsPicker({
 
   const enabled = swarmDraft?.enabled === true;
   const activeLimits = resolveDraftSwarmLimits(swarmDraft, selectedInstanceId);
+  const updateDraft = (patch: Partial<ComposerSwarmDraft>) =>
+    setSwarmDraft(draftKey, { ...swarmDraft, enabled, limits: activeLimits, ...patch });
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -452,7 +465,7 @@ function DraftSwarmOptionsPicker({
         <span data-composer-control-label="">{gt`Swarm`}</span>
         {enabled ? <span className="size-1.5 rounded-full bg-warning" /> : null}
       </PopoverTrigger>
-      <PopoverPopup side="top" align="start" className="w-96">
+      <PopoverPopup side="top" align="start" width="lg">
         <div className="space-y-3">
           {open ? (
             <OtherRunningSwarmsNotice
@@ -473,37 +486,49 @@ function DraftSwarmOptionsPicker({
               </div>
               <Switch
                 checked={enabled}
-                onCheckedChange={(checked) =>
-                  setSwarmDraft(draftKey, {
-                    enabled: Boolean(checked),
-                    limits: activeLimits,
-                    customizedProviders: swarmDraft?.customizedProviders ?? false,
-                  })
-                }
+                onCheckedChange={(checked) => updateDraft({ enabled: checked })}
                 aria-label={gt`Enable Agent Swarm`}
               />
             </label>
           </div>
 
           {enabled ? (
-            <SwarmLimitsEditor
-              limits={activeLimits}
-              providerInstanceEntries={providerInstanceEntries}
-              orchestratorInstanceId={selectedInstanceId}
-              modelBuckets={swarmDefaults.modelBuckets}
-              onChange={(nextLimits, { providersChanged }) =>
-                setSwarmDraft(draftKey, {
-                  enabled: true,
-                  limits: nextLimits,
-                  customizedProviders: providersChanged
-                    ? true
-                    : (swarmDraft?.customizedProviders ?? false),
-                })
-              }
-            />
+            <>
+              <ToggleGroup
+                aria-label={gt`Agent Swarm`}
+                value={[editingContext ? "context" : "limits"]}
+                onValueChange={([value]) => {
+                  if (value) setEditingContext(value === "context");
+                }}
+              >
+                <Toggle value="limits">{gt`Limits`}</Toggle>
+                <Toggle value="context">{gt`Context`}</Toggle>
+              </ToggleGroup>
+              {editingContext ? (
+                <SwarmContextEditor
+                  environmentId={environmentId}
+                  scope={{ projectId: projectId ?? undefined }}
+                  context={swarmDraft?.context ?? DEFAULT_SWARM_CONTEXT}
+                  onChange={(context) => updateDraft({ context })}
+                />
+              ) : (
+                <SwarmLimitsEditor
+                  limits={activeLimits}
+                  providerInstanceEntries={providerInstanceEntries}
+                  orchestratorInstanceId={selectedInstanceId}
+                  modelBuckets={swarmDefaults.modelBuckets}
+                  onChange={(limits, { providersChanged }) =>
+                    updateDraft({
+                      limits,
+                      ...(providersChanged ? { customizedProviders: true } : {}),
+                    })
+                  }
+                />
+              )}
+            </>
           ) : (
             <p className="text-2xs text-muted-foreground">
-              {gt`Turn on to configure compute & per-provider weekly limits before starting.`}
+              {gt`Turn on to configure limits and context before starting.`}
             </p>
           )}
         </div>
@@ -682,6 +707,7 @@ function LiveSwarmOptionsPicker({
 }
 
 export function SwarmOptionsPicker({
+  projectId,
   environmentId,
   routeKind,
   routeThreadRef,
@@ -694,6 +720,7 @@ export function SwarmOptionsPicker({
   readonly routeKind: "draft" | "server";
   readonly routeThreadRef: ScopedThreadRef;
   readonly draftId: string | null;
+  readonly projectId: ProjectId | null;
   readonly selectedInstanceId: ProviderInstanceId;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly size?: "sm" | "xs" | undefined;
@@ -703,6 +730,7 @@ export function SwarmOptionsPicker({
       <DraftSwarmOptionsPicker
         environmentId={environmentId}
         draftKey={draftId}
+        projectId={projectId}
         selectedInstanceId={selectedInstanceId}
         providerInstanceEntries={providerInstanceEntries}
         size={size}

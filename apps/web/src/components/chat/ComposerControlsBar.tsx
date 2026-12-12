@@ -44,6 +44,7 @@ const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-for
 export function ComposerControlsBar(props: {
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
+  projectId: ChatComposerProps["activeProjectId"];
   routeKind: ChatComposerProps["routeKind"];
   routeThreadRef: ChatComposerProps["routeThreadRef"];
   draftId: ChatComposerProps["draftId"];
@@ -270,6 +271,7 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       <SwarmOptionsPicker
+        projectId={props.projectId}
         environmentId={environmentId}
         routeKind={routeKind}
         routeThreadRef={routeThreadRef}

@@ -23,6 +23,7 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  type SwarmContext,
   type SwarmLimits,
   defaultSwarmLimits,
   ThreadContextRecord,
@@ -575,6 +576,7 @@ export type ComposerThreadTarget = ScopedThreadRef | DraftId;
 export interface ComposerSwarmDraft {
   readonly enabled: boolean;
   readonly limits: SwarmLimits;
+  readonly context?: SwarmContext;
   readonly customizedProviders?: boolean | undefined;
 }
 

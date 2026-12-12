@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useBlocker } from "@tanstack/react-router";
 import {
   DEFAULT_SWARM_AUTO_RESUME_ON_RESET,
   DEFAULT_SWARM_BURN_STOP_PERCENT,
@@ -19,12 +18,11 @@ import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { T, useGT, useMessages } from "gt-react";
 import { BanIcon, EyeIcon, EyeOffIcon, FlameIcon, RefreshCwIcon, TimerIcon } from "lucide-react";
-import { type CSSProperties, type Ref, useEffect, useImperativeHandle, useState } from "react";
+import { type CSSProperties, type Ref, useEffect, useState } from "react";
 
 import { noEnvironmentSettingsAtom } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { orderProviderInstanceSettingsSlots } from "~/providerInstances";
-import { registerSurfaceLeaveGuard } from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
 import type { SwarmBurnBucket, SwarmBurnChartKind, SwarmChartTimeRange } from "~/swarmTabStore";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -37,6 +35,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { barColor } from "../usage/UsageLimits";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
+import { useSwarmLeaveGuard } from "./useSwarmLeaveGuard";
 import { SwarmBurnChart } from "./SwarmBurnChart";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
@@ -1058,17 +1057,13 @@ export function SwarmQuotaPanel({
   };
 
   const { dirty, displayQuotas, providerQuotas } = quotaDraft(quotas, savedPolicies, edits, nowMs);
-  const confirmLeave = () => !dirty || window.confirm(gt`Discard unsaved quota changes?`);
-  useImperativeHandle(confirmLeaveRef, () => confirmLeave, [confirmLeave]);
-  useBlocker({
-    disabled: !dirty,
-    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && !confirmLeave(),
-    enableBeforeUnload: dirty,
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- workspace tabs can unmount this page without router navigation
-  useEffect(() => {
-    if (dirty) return registerSurfaceLeaveGuard(threadKey, surfaceId, confirmLeave);
-  }, [dirty, threadKey, surfaceId, confirmLeave]);
+  useSwarmLeaveGuard(
+    confirmLeaveRef,
+    threadKey,
+    surfaceId,
+    dirty,
+    gt`Discard unsaved quota changes?`,
+  );
 
   const discard = () => {
     setEdits({});

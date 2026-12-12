@@ -1,6 +1,7 @@
 import "~/index.css";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  DEFAULT_SWARM_CONTEXT,
   EnvironmentId,
   IsoDateTime,
   ProjectId,
@@ -202,6 +203,13 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const onControl = vi.fn(async () => {});
   const onUpdateLimits = vi.fn();
   const onUpdateBrief = vi.fn(async () => {});
+  const onUpdateContext = vi
+    .fn(async (context: typeof DEFAULT_SWARM_CONTEXT): Promise<SwarmSnapshot["swarm"] | null> => ({
+      ...snapshot.swarm,
+      context,
+      updatedAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+    }))
+    .mockResolvedValueOnce(null);
   const onCreateChannel = vi.fn(async () => {});
   const onPostMessage = vi.fn(async () => {});
   const onCreateTask = vi.fn(async () => {});
@@ -217,6 +225,8 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
         snapshot={snapshot}
         onControl={onControl}
         onUpdateLimits={onUpdateLimits}
+        environmentId={EnvironmentId.make("env-test")}
+        onUpdateContext={onUpdateContext}
         onUpdateBrief={onUpdateBrief}
         onCreateChannel={onCreateChannel}
         onPostMessage={onPostMessage}
@@ -248,8 +258,6 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  // Strict rail section order: RESOURCES -> BOARD -> CHANNELS,
-  // with Dashboard, Brief, Tasks, and Agents (showing total spawned agents count).
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
     (el) => el.getAttribute("data-swarm-rail-section"),
@@ -261,8 +269,9 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   ).filter((label) => Boolean(label));
   expect(boardButtons[0]).toBe("Dashboard");
   expect(boardButtons[1]).toBe("Brief");
-  expect(boardButtons[2]?.startsWith("Tasks")).toBe(true);
-  expect(boardButtons[3]).toBe("Agents1");
+  expect(boardButtons[2]).toBe("Context");
+  expect(boardButtons[3]?.startsWith("Tasks")).toBe(true);
+  expect(boardButtons[4]).toBe("Agents1");
 
   // Channel descriptions are hidden in the left sidebar rail.
   const channelsSection = screen.container.querySelector('[data-swarm-rail-section="CHANNELS"]');
@@ -315,6 +324,22 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await briefTextarea.fill("Ship release telemetry and stabilize CI.");
   await page.getByRole("button", { name: "Save" }).click();
   expect(onUpdateBrief).toHaveBeenCalledWith("Ship release telemetry and stabilize CI.");
+
+  await page.getByRole("button", { name: "Context", exact: true }).click();
+  await expect.element(page.getByText(/keeps its original context/)).toBeVisible();
+  expect(onUpdateContext).not.toHaveBeenCalled();
+  const instructions = page.getByRole("textbox", { name: "Standing instructions" });
+  await instructions.fill("Check every result.");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.element(instructions).toHaveValue("Check every result.");
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect.element(instructions).toHaveValue("");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  expect(onUpdateContext).toHaveBeenLastCalledWith(DEFAULT_SWARM_CONTEXT);
+  await instructions.fill("Keep this while the subscription catches up.");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.element(instructions).toHaveValue("Keep this while the subscription catches up.");
+  await expect.element(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
 
   // Quota tab: readings and changes across providers share one draft.
   await page.getByRole("button", { name: "Quota" }).click();

@@ -26,9 +26,7 @@ import {
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
   DEFAULT_MODEL,
-  SWARM_ROOT_TAG,
-  SWARM_RUNNING_TAG,
-  swarmTagForId,
+  DEFAULT_SWARM_CONTEXT,
   truncateSwarmBrief,
   type EnvironmentId,
   type ModelSelection,
@@ -417,9 +415,6 @@ export function useComposerSend(input: ComposerSendInput) {
   const clientSettingsHydrated = useClientSettingsHydrated();
   const markThreadVisited = useUiStateStore((store) => store.markThreadVisited);
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
-    reportFailure: false,
-  });
-  const setThreadTag = useOrchestrationCommand(threadEnvironment.setTag, {
     reportFailure: false,
   });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
@@ -1693,7 +1688,6 @@ export function useComposerSend(input: ComposerSendInput) {
           ? useComposerDraftStore.getState().getSwarmDraft(draftId)
           : null;
       let createdSwarmId: SwarmId | null = null;
-      let createdSwarmRunning = false;
       if (swarmDraft?.enabled === true) {
         const resolvedLimits = resolveDraftSwarmLimits(
           swarmDraft,
@@ -1707,13 +1701,13 @@ export function useComposerSend(input: ComposerSendInput) {
             title,
             ...(trimmed ? { brief: truncateSwarmBrief(trimmed) } : {}),
             limits: resolvedLimits,
+            context: swarmDraft.context ?? DEFAULT_SWARM_CONTEXT,
           },
         });
         if (createdSwarm._tag === "Failure") {
           failure = createdSwarm;
         } else {
           createdSwarmId = createdSwarm.value.swarm.id;
-          createdSwarmRunning = createdSwarm.value.swarm.status === "running";
           useRightPanelStore
             .getState()
             .ensureSwarmSurface(
@@ -1806,24 +1800,6 @@ export function useComposerSend(input: ComposerSendInput) {
           }
           if (createdSwarmId !== null && draftId !== null) {
             useComposerDraftStore.getState().clearSwarmDraft(draftId);
-            void setThreadTag({
-              environmentId,
-              input: { threadId: threadIdForSend, tag: SWARM_ROOT_TAG, tagged: true },
-            });
-            if (createdSwarmRunning) {
-              void setThreadTag({
-                environmentId,
-                input: { threadId: threadIdForSend, tag: SWARM_RUNNING_TAG, tagged: true },
-              });
-            }
-            void setThreadTag({
-              environmentId,
-              input: {
-                threadId: threadIdForSend,
-                tag: swarmTagForId(createdSwarmId),
-                tagged: true,
-              },
-            });
           }
           if (checkoutPullRequestUrl) {
             linkCheckoutPullRequest(

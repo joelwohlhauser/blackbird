@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SWARM_CONTEXT,
   DEFAULT_SWARM_DEFAULTS,
   IsoDateTime,
   type ModelSelection,
@@ -23,6 +24,7 @@ import {
   type SwarmDefaults,
   SwarmRequestError,
   ThreadId,
+  ThreadTag,
   TurnItemId,
   type VcsStatusRemoteResult,
   defaultSwarmLimits,
@@ -57,6 +59,7 @@ import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as BoardSqlite from "./BoardSqlite.ts";
+import { makeSwarmContextReader } from "./SwarmThreadContext.ts";
 import { BoardStore, layer as boardStoreLayer } from "./BoardStore.ts";
 import { SWARM_CONCLUDE_GRACE_MS, layer as quotaMonitorLayer } from "./SwarmQuotaMonitor.ts";
 import { SwarmRuntimeService, layer as swarmRuntimeLayer } from "./SwarmRuntimeService.ts";
@@ -672,6 +675,46 @@ function makeRuntimeHarness(options?: {
     threadRunsByThreadRef,
   };
 }
+
+it.effect(
+  "resolves the saved context for root and worker turns without letting brief edits change it",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const read = yield* makeSwarmContextReader;
+      const root = { id: h.rootThreadId, tags: [] };
+      assert.isUndefined(yield* read(root));
+      const context = {
+        shared: { ...DEFAULT_SWARM_CONTEXT.shared, instructions: "Use examples." },
+        orchestrator: { mcpServers: ["notes"] },
+      };
+      const { swarm } = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        context,
+      });
+      const tags = [ThreadTag.make(swarmTagForId(swarm.id))];
+      const worker = { id: h.childThreadId, tags };
+      assert.deepEqual((yield* read(root))?.mcpServers, ["notes"]);
+      assert.deepEqual((yield* read(worker))?.mcpServers, []);
+      yield* runtime.updateContext({
+        swarmId: swarm.id,
+        context: { ...context, worker: { instructions: "Report evidence." } },
+      });
+      yield* runtime.updateBrief({ swarmId: swarm.id, brief: "Updated objective" });
+      assert.equal((yield* read(worker))?.instructions, "Use examples.\n\nReport evidence.");
+      assert.equal(
+        (yield* read({ ...worker, tags: [...tags, ThreadTag.make(SWARM_ADVISOR_TAG)] }))?.role,
+        "advisor",
+      );
+      assert.equal(
+        (yield* read({ ...worker, tags: [...tags, ThreadTag.make(SWARM_DASHBOARD_TAG)] }))?.role,
+        "dashboard",
+      );
+    }).pipe(Effect.provide(h.layer));
+  },
+);
 
 it.effect(
   "creates swarms, spawns subagent chats, skips quiet heartbeats, and wakes reactively with mode=auto",

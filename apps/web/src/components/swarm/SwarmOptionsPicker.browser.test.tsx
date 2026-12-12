@@ -1,16 +1,21 @@
+import "~/index.css";
 import {
+  DEFAULT_SWARM_CONTEXT,
   EnvironmentId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { resolveDraftSwarmLimits, useComposerDraftStore } from "~/composerDraftStore";
 import type { ProviderInstanceEntry } from "~/providerInstances";
+import { serverEnvironment } from "~/state/server";
 import { render } from "../../../test/render";
 import { SwarmLimitsEditor, SwarmOptionsPicker } from "./SwarmOptionsPicker";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
@@ -67,9 +72,31 @@ it("toggles swarm by clicking label, defaults only orchestrator provider enabled
     makeEntry({ id: "pi", driver: "pi", name: "Pi", enabled: false }),
   ];
 
+  using _tools = vi.spyOn(serverEnvironment, "toolsList").mockReturnValue(
+    Atom.make(
+      AsyncResult.success({
+        skills: ["review", "autopilot-build", "disabled"].map((name) => ({
+          name,
+          providers: [ProviderInstanceId.make("codex")],
+          settingsEnabled: name !== "disabled",
+          enabled: name !== "disabled",
+        })),
+        mcpServers: [
+          {
+            name: "docs",
+            definedBy: "project" as const,
+            enabled: true,
+            settingsEnabled: true,
+            summary: "",
+          },
+        ],
+      }),
+    ),
+  );
   await using _screen = await render(
     <SwarmOptionsPicker
       environmentId={envId}
+      projectId={ProjectId.make("proj-1")}
       routeKind="draft"
       routeThreadRef={threadRef}
       draftId={draftId}
@@ -87,6 +114,39 @@ it("toggles swarm by clicking label, defaults only orchestrator provider enabled
   await expect.element(page.getByText("Orchestrator", { exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "+ Add provider (2 more)" })).toBeVisible();
 
+  await page.getByRole("button", { name: "Context" }).click();
+  await expect.element(page.getByRole("switch", { name: "Project instructions" })).toBeChecked();
+  await page
+    .getByRole("textbox", { name: "Standing instructions" })
+    .fill("Keep changes small.\nRun tests.");
+  await page.getByRole("switch", { name: "Team instructions" }).click();
+  await page.getByRole("combobox", { name: "Skills" }).click();
+  await expect
+    .element(page.getByRole("option", { name: "autopilot-build" }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("option", { name: "disabled" })).not.toBeInTheDocument();
+  await page.getByRole("option", { name: "review" }).click();
+  await userEvent.keyboard("{Escape}");
+  await page.getByRole("combobox", { name: "External MCP servers" }).click();
+  await page.getByRole("option", { name: "docs" }).click();
+  await userEvent.keyboard("{Escape}");
+  await page.getByRole("tab", { name: "Workers" }).click();
+  await page.getByRole("textbox", { name: "Additional instructions" }).fill("Report failures.");
+  await page
+    .getByRole("group", { name: "Team instructions" })
+    .getByRole("button", { name: "Off", exact: true })
+    .click();
+  await page.getByRole("group", { name: "Skills" }).getByRole("button", { name: "Custom" }).click();
+  const servers = page.getByRole("group", { name: "External MCP servers" });
+  await servers.getByRole("button", { name: "Custom" }).click();
+  await servers.getByRole("button", { name: "Shared" }).click();
+  await page.getByRole("tab", { name: "Advisor" }).click();
+  await expect.element(page.getByRole("group", { name: "Skills" })).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("group", { name: "External MCP servers" }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Limits" }).click();
+
   // Disabled provider Pi never appears, even inside + Add provider list
   await page.getByRole("button", { name: "+ Add provider (2 more)" }).click();
   await page.getByPlaceholder("Search configured providers…").fill("cod");
@@ -103,7 +163,18 @@ it("toggles swarm by clicking label, defaults only orchestrator provider enabled
   // Clicking label again turns Agent Swarm OFF cleanly
   await page.getByText("Agent Swarm", { exact: true }).click();
   await expect.element(page.getByText("Allowed Providers (1)")).not.toBeInTheDocument();
-  expect(useComposerDraftStore.getState().getSwarmDraft(draftId)?.enabled).toBe(false);
+  const draft = useComposerDraftStore.getState().getSwarmDraft(draftId);
+  expect(draft?.enabled).toBe(false);
+  expect(draft?.context).toStrictEqual({
+    shared: {
+      ...DEFAULT_SWARM_CONTEXT.shared,
+      instructions: "Keep changes small.\nRun tests.",
+      teamInstructions: true,
+      skills: ["review"],
+      mcpServers: ["docs"],
+    },
+    worker: { instructions: "Report failures.", teamInstructions: false, skills: [] },
+  });
 });
 
 it("tracks orchestrator model selection changes until providers are manually customized", () => {

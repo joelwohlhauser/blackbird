@@ -52,6 +52,7 @@ import {
   type SwarmSetAdvisorIntervalInput,
   type SwarmSnapshot,
   type SwarmUpdateBriefInput,
+  type SwarmUpdateContextInput,
   type SwarmUpdateLimitsInput,
   ThreadId,
   ThreadTag,
@@ -242,6 +243,9 @@ export class SwarmRuntimeService extends Context.Service<
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly updateBrief: (
       input: SwarmUpdateBriefInput,
+    ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
+    readonly updateContext: (
+      input: SwarmUpdateContextInput,
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly refreshDashboard: (
       swarmId: SwarmId,
@@ -1348,6 +1352,7 @@ const make = Effect.gen(function* () {
           }
         : baseLimits;
     const created = yield* boardStore.createSwarm({
+      context: input.context,
       rootThreadId: input.rootThreadId,
       projectId: input.projectId,
       title,
@@ -1391,6 +1396,13 @@ const make = Effect.gen(function* () {
     input: SwarmUpdateBriefInput,
   ) {
     yield* boardStore.updateSwarmBrief(input);
+    return yield* getSnapshot(input.swarmId);
+  });
+
+  const updateContext = Effect.fn("SwarmRuntimeService.updateContext")(function* (
+    input: SwarmUpdateContextInput,
+  ) {
+    yield* boardStore.updateSwarmState(input);
     return yield* getSnapshot(input.swarmId);
   });
 
@@ -5267,6 +5279,7 @@ const make = Effect.gen(function* () {
     },
     updateLimits,
     updateBrief,
+    updateContext,
     refreshDashboard,
     refreshQuotas,
     runAdvisor,
