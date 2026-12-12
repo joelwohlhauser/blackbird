@@ -8,6 +8,7 @@ import {
 } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+import { reportedModel, type ServerTurnInput } from "./ServerTurnInput.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import {
   mcpToolPresentation,
@@ -957,6 +958,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
+    readonly requestModel?: string | undefined;
     readonly models?: ReadonlyArray<ServerProviderModel>;
     readonly hasT3Mcp?: boolean;
     readonly agentFeedback?: AgentFeedbackMode;
@@ -1041,12 +1043,13 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       Object.keys(appContext).length === 0
         ? undefined
         : { ...agentContext, ...t3Context, ...workspaceContext, ...appContext };
+    const model = input.requestModel ?? input.modelSelection.model;
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
       ...(additionalContext ? { additionalContext } : {}),
       cwd: input.runtimePolicy.cwd,
-      model: input.modelSelection.model,
+      model,
       // Catalogues can default summaries to "none", and turn/start overrides the user's config,
       // so pass theirs through or `auto`: some providers (Amazon Bedrock) reject `detailed`.
       summary: input.configuredReasoningSummary ?? "auto",
@@ -1062,7 +1065,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       collaborationMode: {
         mode: input.runtimePolicy.interactionMode,
         settings: {
-          model: input.modelSelection.model,
+          model,
           ...(effort === undefined ? {} : { reasoning_effort: effort }),
         },
       },
@@ -4025,8 +4028,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           effort?: string | null,
           tier?: string | null,
         ) {
-          const model = value?.trim();
-          if (!model) return;
+          const rawModel = value?.trim();
+          if (!rawModel) return;
+          const subagent = (yield* Ref.get(subagentThreads)).get(nativeThreadId);
+          const turn =
+            subagent?.parentContext.input ??
+            (yield* Ref.get(pendingRootTurns)).get(nativeThreadId)?.turnInput ??
+            (yield* findActiveTurnByNativeThreadId(nativeThreadId))?.input;
+          const model = turn ? reportedModel(turn, rawModel) : rawModel;
           const previous = subagentSelections.get(nativeThreadId);
           const previousOptions = previous?.options;
           const options =
@@ -4050,7 +4059,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ...(options === undefined ? {} : { options }),
           };
           subagentSelections.set(nativeThreadId, selection);
-          const subagent = (yield* Ref.get(subagentThreads)).get(nativeThreadId);
           if (subagent === undefined) return;
           const modelSelection = { instanceId: subagent.task.providerInstanceId, ...selection };
           if (
@@ -4140,6 +4148,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               updatedAt: now,
             } satisfies OrchestrationV2ProviderThread;
             const reportedSelection = subagentSelections.get(input.nativeThreadId);
+            const rawModel = reportedSelection?.model ?? input.model;
+            const model = rawModel === null ? null : reportedModel(input.context.input, rawModel);
             const task = {
               id: subagentNodeId,
               threadId: input.context.projectionThreadId,
@@ -4154,13 +4164,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeTaskRef: codexNativeItemRef(input.nativeItemId),
               prompt: input.prompt,
               title: input.title,
-              model: reportedSelection?.model ?? input.model,
-              modelSelection: reportedSelection
-                ? {
-                    instanceId: input.context.input.modelSelection.instanceId,
-                    ...reportedSelection,
-                  }
-                : undefined,
+              model,
+              modelSelection:
+                reportedSelection && model
+                  ? {
+                      instanceId: input.context.input.modelSelection.instanceId,
+                      ...reportedSelection,
+                      model,
+                    }
+                  : undefined,
               status: "running",
               result: null,
               startedAt: now,
@@ -7921,7 +7933,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 nativeThreadId != null &&
                 (goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
                   (activation !== undefined && !activation.stopped));
-              const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
+              const reported = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
+              const executedModel =
+                reported === undefined ? undefined : reportedModel(input.context.input, reported);
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
                 providerThreadId: input.context.providerThread.id,
@@ -8660,7 +8674,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(
           function* (
-            turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+            turnInput: ServerTurnInput,
             codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
           ) {
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
@@ -8717,6 +8731,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               codexInput,
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
+              requestModel: turnInput.requestModel,
               hasT3Mcp: mcpSession !== undefined,
               agentFeedback: turnInput.agentFeedback ?? "off",
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
@@ -9312,7 +9327,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
           ),
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
-            function* (turnInput) {
+            function* (turnInput: ServerTurnInput) {
+              // thread/compact/start cannot override the model saved on the native thread.
+              if (turnInput.requestModel) {
+                return yield* new ProviderSetupError({
+                  instanceId: turnInput.modelSelection.instanceId,
+                  operation: "runtime",
+                  detail: "Codex cannot compact on a targeted Swarm subscription.",
+                });
+              }
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),

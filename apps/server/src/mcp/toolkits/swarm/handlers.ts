@@ -166,9 +166,8 @@ function sanitizeSwarmForAgent(swarm: SwarmRecord) {
         ? {
             ...policy,
             burnTarget: {
+              ...policy.burnTarget,
               accountKey: policy.burnTarget.accountKey !== null ? "expiring-account" : null,
-              resetsAt: policy.burnTarget.resetsAt,
-              ...(policy.burnTarget.scope !== undefined ? { scope: policy.burnTarget.scope } : {}),
             },
           }
         : policy,
@@ -189,18 +188,15 @@ function sanitizeQuotasForAgent(
       const sanitizedKey = `account-${index + 1}`;
       keyMap.set(account.key, sanitizedKey);
       const { email: _email, ...rest } = account;
-      const label =
-        account.email && account.label === account.email ? `Account ${index + 1}` : account.label;
-      return { ...rest, key: sanitizedKey, label };
+      return { ...rest, key: sanitizedKey, label: `Account ${index + 1}` };
     });
     const burnTarget = q.burnTarget
       ? {
+          ...q.burnTarget,
           accountKey:
             q.burnTarget.accountKey !== null
               ? (keyMap.get(q.burnTarget.accountKey) ?? "expiring-account")
               : null,
-          resetsAt: q.burnTarget.resetsAt,
-          ...(q.burnTarget.scope !== undefined ? { scope: q.burnTarget.scope } : {}),
         }
       : undefined;
     return {
@@ -357,8 +353,31 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
           }
           case "update_limits": {
             const limits = yield* required(input.limits, "limits");
+            const providerQuotas = { ...limits.providerQuotas };
+            if (Object.values(providerQuotas).some((policy) => policy.burnTarget?.accountKey)) {
+              const current = yield* runtime
+                .getSnapshot(swarmId)
+                .pipe(Effect.mapError(mapSwarmError));
+              for (const [id, policy] of Object.entries(providerQuotas)) {
+                const target = policy.burnTarget;
+                if (!target?.accountKey) continue;
+                const saved = current.swarm.limits.providerQuotas[id]?.burnTarget;
+                const accounts = current.quotas.find((q) => q.providerInstanceId === id)?.accounts;
+                const accountKey =
+                  target.accountKey === "expiring-account" && saved?.resetsAt === target.resetsAt
+                    ? saved.accountKey
+                    : accounts?.find(
+                        (a, i) =>
+                          target.accountKey === `account-${i + 1}` &&
+                          a.weeklyResetsAt === target.resetsAt,
+                      )?.key;
+                if (!accountKey)
+                  return yield* invalid("Subscription changed. Read swarm status again.");
+                providerQuotas[id] = { ...policy, burnTarget: { ...target, accountKey } };
+              }
+            }
             const snapshot = yield* runtime
-              .updateLimits({ swarmId, limits })
+              .updateLimits({ swarmId, limits: { ...limits, providerQuotas } })
               .pipe(Effect.mapError(mapSwarmError));
             return {
               swarm: sanitizeSwarmForAgent(snapshot.swarm),

@@ -4322,7 +4322,9 @@ export const layerWsRpc = (
             runtime.listSwarms(input).pipe(Effect.map((swarms) => ({ swarms }))),
           ),
         [WS_METHODS.swarmUpdateLimits]: (input) =>
-          withSwarmRuntime((runtime) => runtime.updateLimits(input)),
+          withSwarmRuntime((runtime) =>
+            runtime.updateLimits(input, currentSession.scopes.includes(AuthProvidersManageScope)),
+          ),
         [WS_METHODS.swarmUpdateBrief]: (input) =>
           withSwarmRuntime((runtime) => runtime.updateBrief(input)),
         [WS_METHODS.swarmRefreshDashboard]: (input) =>

@@ -8,7 +8,7 @@ import {
   type ServerSettings,
   UsageLimitSourceConfig,
   settingsSecretLiteral,
-  type UsageLimitSourceId,
+  UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
@@ -32,7 +32,7 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
-import { makeCliproxyApi } from "./cliproxyApi.ts";
+import { burnRoutes, makeCliproxyApi } from "./cliproxyApi.ts";
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -67,6 +67,10 @@ export class UsageLimitSources extends Context.Service<
     readonly current: Effect.Effect<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly streamChanges: Stream.Stream<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly refresh: Effect.Effect<void>;
+    readonly ensureBurnRoute: (
+      sourceId: string,
+      accountId: string,
+    ) => Effect.Effect<void, UsageLimitSourceError>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
@@ -251,10 +255,10 @@ export const make = Effect.gen(function* () {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
       return { ...base, accounts: [], error: accounts.failure.detail };
     }
-    const { unreadProviders } = accounts.success;
+    const { unreadProviders, ...catalog } = accounts.success;
     return {
       ...base,
-      accounts: accounts.success.accounts,
+      ...catalog,
       ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
     };
   });
@@ -285,14 +289,13 @@ export const make = Effect.gen(function* () {
     yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
-  // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
-  const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
-    input: UsageLimitSourceConsumeResetCreditInput,
+  const configuredHub = Effect.fn("UsageLimitSources.configuredHub")(function* (
+    id: UsageLimitSourceId,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
       Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
     );
-    const config = settings.usageLimitSources[input.sourceId];
+    const config = settings.usageLimitSources[id];
     if (!config?.enabled || config.kind !== "cliproxy") {
       return yield* new UsageLimitSourceError({
         detail: "The usage limit source is missing or disabled.",
@@ -302,15 +305,53 @@ export const make = Effect.gen(function* () {
     if (managementKey.length === 0) {
       return yield* new UsageLimitSourceError({ detail: missingManagementKey(config) });
     }
-    const result = yield* api.consume(
-      { url: config.url, managementKey },
-      input.accountId,
-      input.creditId,
-    );
-    // A redemption changes the reading, so a refused re-read must not bring back the one before it.
-    const snapshot = yield* readSource(input.sourceId, config);
+    return { ...config, managementKey };
+  });
+
+  const refreshHub = Effect.fn("UsageLimitSources.refreshHub")(function* (
+    id: UsageLimitSourceId,
+    config: UsageLimitSourceConfig,
+  ) {
+    const snapshot = yield* readSource(id, config);
     const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    yield* publish(
+      previous.some((source) => source.id === id)
+        ? previous.map((source) => (source.id === id ? snapshot : source))
+        : [...previous, snapshot],
+    );
+    return snapshot;
+  });
+
+  const ensureBurnRoute = Effect.fn("UsageLimitSources.ensureBurnRoute")(function* (
+    sourceId: string,
+    accountId: string,
+  ) {
+    const id = UsageLimitSourceId.make(sourceId);
+    const hub = yield* configuredHub(id);
+    const setup = yield* api.prepareBurnRoute(hub, accountId).pipe(Effect.result);
+    // Even a failed PATCH can have changed routing. Replace stale routes before returning.
+    const snapshot = yield* refreshHub(id, hub);
+    if (setup._tag === "Failure") return yield* setup.failure;
+    const routes = burnRoutes(snapshot, accountId);
+    const prefix = setup.success;
+    if (
+      !routes.size ||
+      (prefix && ![...routes.values()].every((route) => route.startsWith(`${prefix}/`)))
+    ) {
+      return yield* new UsageLimitSourceError({
+        detail: "The hub could not verify a unique model prefix for this account.",
+      });
+    }
+  }, refreshLock.withPermits(1));
+
+  // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
+  const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
+    input: UsageLimitSourceConsumeResetCreditInput,
+  ) {
+    const hub = yield* configuredHub(input.sourceId);
+    const result = yield* api.consume(hub, input.accountId, input.creditId);
+    // A redemption changes the reading, so a refused re-read must not bring back the one before it.
+    yield* refreshHub(input.sourceId, hub);
     return result;
   }, refreshLock.withPermits(1));
 
@@ -357,6 +398,7 @@ export const make = Effect.gen(function* () {
 
   return {
     current: Ref.get(stateRef),
+    ensureBurnRoute,
     consumeResetCredit,
     refresh,
     get streamChanges() {

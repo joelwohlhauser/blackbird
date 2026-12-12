@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   IsoDateTime,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -31,6 +32,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SwarmTurnQuota from "./SwarmTurnQuota.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as BoardSqlite from "./BoardSqlite.ts";
 import { BoardStore, layer as boardStoreLayer } from "./BoardStore.ts";
@@ -136,7 +139,12 @@ function makeHarness(initial: {
   >([]);
   const swarmTagByIdRef = Ref.makeUnsafe<string>("");
 
-  const layer = quotaMonitorLayer.pipe(
+  const layer = Layer.merge(quotaMonitorLayer, SwarmTurnQuota.layer).pipe(
+    Layer.provide(
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      }),
+    ),
     Layer.provideMerge(boardStoreLayer),
     Layer.provideMerge(BoardSqlite.layerMemory),
     Layer.provide(NodeCrypto.layer),
@@ -151,6 +159,17 @@ function makeHarness(initial: {
     Layer.provide(
       Layer.mock(UsageLimitSources.UsageLimitSources)({
         current: Ref.get(usageLimitSourcesRef),
+        ensureBurnRoute: (_sourceId, accountId) =>
+          Ref.update(usageLimitSourcesRef, (sources) =>
+            sources.map((source) => ({
+              ...source,
+              accounts: source.accounts.map((a) =>
+                a.id === accountId
+                  ? { ...a, models: ["example-model", "chosen/example-model"] }
+                  : a,
+              ),
+            })),
+          ),
         streamChanges: Stream.empty,
         refresh: Effect.void,
       }),
@@ -564,6 +583,33 @@ it.effect(
           .find((e): e is SwarmRequestError => isSwarmRequestError(e));
         assert.equal(err?.code, "provider_blocked");
       }
+
+      const edited = {
+        swarmId: swarm.id,
+        limits: {
+          ...limits,
+          providerQuotas: {
+            codex: {
+              enabled: true,
+              softLimitPercent: 10,
+              hardLimitPercent: 70,
+              autoResumeOnReset: true,
+            },
+            claudeAgent: {
+              enabled: true,
+              softLimitPercent: 15,
+              hardLimitPercent: 80,
+              autoResumeOnReset: true,
+            },
+          },
+        },
+      };
+      yield* monitor.saveLimits(edited, false);
+      yield* monitor.saveLimits(edited, false);
+      const updates = yield* Ref.get(h.sendsRef);
+      assert.lengthOf(updates, 1);
+      assert.include(updates[0]!.text, "Updated quotas for codex, claudeAgent");
+      assert.include(updates[0]!.text, "Soft quota threshold reached for Codex, Claude");
     }).pipe(Effect.provide(h.layer));
   },
 );
@@ -1942,7 +1988,7 @@ it.effect("limits an instance sent to a hub by the pool of accounts the hub rout
 });
 
 it.effect(
-  "burns soonest-resetting hub account to threshold with spillover guard and auto-clear",
+  "pins new and resumed turns, waits on cooldown, then restores or disables the provider",
   () => {
     const checkedAt = IsoDateTime.make("2026-12-10T12:00:00.000Z");
     const soonReset = IsoDateTime.make("2099-12-11T12:00:00.000Z");
@@ -1957,6 +2003,7 @@ it.effect(
       id,
       driver: ProviderDriverKind.make("claudeAgent"),
       email,
+      models: ["example-model"],
       usageLimits: {
         checkedAt,
         windows: [
@@ -2041,7 +2088,7 @@ it.effect(
       const soonKey = initial!.accounts![0]!.key;
 
       // Enabling burn on the soonest-resetting account unpauses the provider while protecting later.
-      const burnedSwarm = yield* store.updateSwarmLimits({
+      const burnInput = {
         swarmId: swarm.id,
         limits: {
           ...swarm.limits,
@@ -2055,8 +2102,67 @@ it.effect(
             },
           },
         },
-      });
-      yield* monitor.evaluateSwarmNow(burnedSwarm.id);
+      };
+      const denied = yield* monitor.saveLimits(burnInput, false).pipe(Effect.flip);
+      assert.equal(denied.code, "provider_blocked");
+      yield* monitor.saveLimits(burnInput, true);
+      const turns = yield* SwarmTurnQuota.SwarmTurnQuota;
+      const selection = {
+        instanceId: ProviderInstanceId.make("claude-proxy"),
+        model: "example-model",
+      };
+      const routed = yield* turns.resolve(swarm.id, selection, false);
+      assert.equal(routed.model, "chosen/example-model");
+      assert.include(routed.summary, "no fallback");
+      assert.notInclude(routed.summary, "example.test");
+      const updates = yield* Ref.get(h.sendsRef);
+      assert.lengthOf(updates, 1);
+      assert.include(updates[0]!.text, "Updated quotas");
+      assert.include(updates[0]!.text, "no fallback");
+      const unsupported = yield* turns
+        .resolve(swarm.id, { ...selection, model: "unsupported" }, false)
+        .pipe(Effect.flip);
+      assert.equal(unsupported.code, "provider_blocked");
+      const routedSnapshot = yield* Ref.get(h.usageLimitSourcesRef);
+      yield* Ref.set(
+        h.usageLimitSourcesRef,
+        routedSnapshot.map((source) => ({
+          ...source,
+          accounts: source.accounts
+            .filter((a) => a.id === "claude-soon.json")
+            .map((a) => ({
+              ...a,
+              models: [...a.models!, "claude-sonnet-4-6", "chosen/claude-sonnet-4-6"],
+              usageLimits: {
+                ...a.usageLimits,
+                windows: [
+                  ...a.usageLimits.windows,
+                  { id: "seven_day_sonnet", label: "Sonnet", kind: "weekly", usedPercent: 100 },
+                ],
+              },
+            })),
+        })),
+      );
+      assert.equal((yield* turns.resolve(swarm.id, selection, true)).model, "chosen/example-model");
+      const exhausted = yield* turns
+        .resolve(swarm.id, { ...selection, model: "claude-sonnet-4-6" }, false)
+        .pipe(Effect.flip);
+      assert.equal(exhausted.code, "provider_blocked");
+      yield* Ref.set(h.usageLimitSourcesRef, routedSnapshot);
+      yield* Ref.update(h.usageLimitSourcesRef, (sources) =>
+        sources.map((source) => ({
+          ...source,
+          accounts: source.accounts.map((a) => ({
+            ...a,
+            models: ["example-model", "chosen/example-model"],
+          })),
+        })),
+      );
+      assert.equal(
+        (yield* turns.resolve(swarm.id, selection, false).pipe(Effect.flip)).code,
+        "budget_exceeded",
+      );
+      yield* Ref.set(h.usageLimitSourcesRef, routedSnapshot);
       const afterBurnOn = yield* store.getSwarm(swarm.id);
       assert.equal(afterBurnOn._tag, "Some");
       if (afterBurnOn._tag === "Some") {
@@ -2067,11 +2173,10 @@ it.effect(
         );
         assert.equal(burningQuota?.state, "ok");
         assert.equal(burningQuota?.burnActive, true);
-        assert.equal(burningQuota?.burnStopPercent, 94);
+        assert.equal(burningQuota?.burnStopPercent, 99);
       }
 
-      // When the burn target hits its 5h session limit while the rest of the pool is >= hard cap,
-      // new spawns pause without clearing burnTarget.
+      // A cheap fallback account must not receive work when the target is cooling down.
       yield* Ref.set(h.usageLimitSourcesRef, [
         {
           id: UsageLimitSourceId.make("cliproxy-hub"),
@@ -2080,8 +2185,11 @@ it.effect(
           origin: "http://hub.example.test:8317",
           checkedAt,
           accounts: [
-            makeHubAccount("claude-later.json", "later@example.test", 75, laterReset, 10),
-            makeHubAccount("claude-soon.json", "soon@example.test", 80, soonReset, 96),
+            makeHubAccount("claude-later.json", "later@example.test", 5, laterReset, 10),
+            {
+              ...makeHubAccount("claude-soon.json", "soon@example.test", 80, soonReset, 100),
+              models: ["example-model", "chosen/example-model"],
+            },
           ],
         },
       ]);
@@ -2096,9 +2204,10 @@ it.effect(
         );
         assert.equal(q?.state, "soft_limited");
         assert.equal(q?.burnActive, true);
+        assert.equal(q?.burnPaused, "session");
       }
 
-      // Once the burn target reaches 94%, burn clears automatically and normal pool caps resume.
+      // Once the burn target reaches 99%, burn clears automatically and normal pool caps resume.
       yield* Ref.set(h.usageLimitSourcesRef, [
         {
           id: UsageLimitSourceId.make("cliproxy-hub"),
@@ -2108,7 +2217,7 @@ it.effect(
           checkedAt,
           accounts: [
             makeHubAccount("claude-later.json", "later@example.test", 75, laterReset, 10),
-            makeHubAccount("claude-soon.json", "soon@example.test", 94, soonReset, 40),
+            makeHubAccount("claude-soon.json", "soon@example.test", 99, soonReset, 40),
           ],
         },
       ]);
@@ -2128,6 +2237,64 @@ it.effect(
         assert.equal(q?.burnActive, undefined);
       }
 
+      assert.equal((yield* turns.resolve(swarm.id, selection, true)).model, "example-model");
+      yield* Ref.set(
+        h.usageLimitSourcesRef,
+        routedSnapshot.map((source) => ({
+          ...source,
+          accounts: source.accounts.map((a) => ({ ...a, models: ["example-model"] })),
+        })),
+      );
+      yield* monitor.saveLimits(
+        {
+          ...burnInput,
+          limits: {
+            ...burnInput.limits,
+            providerQuotas: {
+              "claude-proxy": {
+                ...burnInput.limits.providerQuotas["claude-proxy"],
+                burnTarget: {
+                  accountKey: initial!.accounts![1]!.key,
+                  resetsAt: laterReset,
+                  afterBurn: "disable",
+                },
+              },
+            },
+          },
+        },
+        true,
+      );
+      yield* Ref.update(h.usageLimitSourcesRef, (sources) =>
+        sources.map((source) => ({
+          ...source,
+          accounts: source.accounts.map((a) =>
+            a.id === "claude-later.json"
+              ? makeHubAccount(
+                  a.id,
+                  "later@example.test",
+                  0,
+                  IsoDateTime.make("2099-12-21T12:00:00.000Z"),
+                  0,
+                )
+              : a,
+          ),
+        })),
+      );
+      yield* monitor.evaluateSwarmNow(swarm.id);
+      const disabled = (yield* store.requireSwarm(swarm.id)).limits.providerQuotas["claude-proxy"];
+      assert.equal(disabled?.enabled, false);
+      assert.isUndefined(disabled?.burnTarget);
+      assert.equal(
+        (yield* turns.resolve(swarm.id, selection, false).pipe(Effect.flip)).code,
+        "provider_blocked",
+      );
+
+      assert.equal(
+        (yield* turns.resolve(swarm.id, selection, true).pipe(Effect.flip)).code,
+        "provider_blocked",
+      );
+      assert.equal((yield* store.requireSwarm(swarm.id)).status, "paused_budget");
+
       const codexSoon = IsoDateTime.make("2099-12-11T12:00:00.000Z");
       const codexLater = IsoDateTime.make("2099-12-15T12:00:00.000Z");
       const makeCodexHubAccount = (
@@ -2141,6 +2308,7 @@ it.effect(
         id,
         driver: ProviderDriverKind.make("codex"),
         email,
+        models: ["example-model", id + "/example-model"],
         plan,
         usageLimits: {
           checkedAt,
@@ -2181,7 +2349,7 @@ it.effect(
               "ChatGPT Plus Subscription",
               60,
               codexSoon,
-              96,
+              100,
             ),
             makeCodexHubAccount(
               "codex-pro.json",
@@ -2250,6 +2418,21 @@ it.effect(
       assert.equal(providerBurnQuota?.state, "ok");
       assert.equal(providerBurnQuota?.burnActive, true);
       assert.equal(providerBurnQuota?.burnTarget?.scope, "provider");
+
+      yield* Ref.update(h.usageLimitSourcesRef, (sources) =>
+        sources.map((source) => ({
+          ...source,
+          accounts: source.accounts.map((a) =>
+            a.id === "codex-soon.json"
+              ? { ...a, usageLimits: { ...a.usageLimits, windows: [] } }
+              : a,
+          ),
+        })),
+      );
+      const partial = (yield* monitor.getProviderQuotas(providerBurnSwarm)).find(
+        (entry) => entry.providerInstanceId === "codex-proxy",
+      );
+      assert.equal(partial?.burnPaused, "routing");
 
       const editedSwarm = yield* store.updateSwarmLimits({
         swarmId: swarm.id,

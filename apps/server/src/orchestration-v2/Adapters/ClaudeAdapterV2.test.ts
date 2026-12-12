@@ -3644,7 +3644,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly setModel?: (
       model: string,
       offerAndWait: (message: SDKMessage) => Effect.Effect<void>,
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
     readonly renameSession?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["renameSession"];
     readonly applyFlagSettings?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["applyFlagSettings"];
     readonly stopTask?: (
@@ -6674,6 +6674,96 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "pins Claude launches, live switches and resumes without changing the reported model",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          setModel: (model) =>
+            model.startsWith("missing/")
+              ? Effect.fail(
+                  new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                    method: "setModel",
+                    cause: new Error("Rejected route"),
+                  }),
+                )
+              : Effect.void,
+          close: Queue.shutdown,
+          freshQueueOnReopen: true,
+        });
+        const turn = (ordinal: number, target?: string) => ({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: DateTime.makeUnsafe(0),
+            attemptId: RunAttemptId.make(`swarm-${ordinal}`),
+            text: "Continue.",
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+          }),
+          ...(target ? { requestModel: `${target}/claude-sonnet-4-6` } : {}),
+          swarmQuotaSummary: `Quota ${ordinal}`,
+        });
+        const finish = Effect.fnUntraced(function* (ordinal: number) {
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: `swarm-result-${ordinal}`, result: "OK" }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+        });
+        const withFallback = yield* makeWakeHarnessWithOptions({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: "--fallback-model sonnet" },
+        });
+        const blocked = yield* Effect.flip(withFallback.runtime.startTurn(turn(1, "target-a")));
+        assert.include(String(blocked.cause), "--fallback-model");
+        assert.isUndefined(withFallback.getOpenedOptions());
+        yield* harness.runtime.startTurn(turn(1, "target-a"));
+        assert.equal(harness.getOpenedOptions()?.model, "target-a/claude-sonnet-4-6");
+        assert.deepInclude(harness.getOpenedOptions()?.settings, { fallbackModel: [] });
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({
+            uuid: "swarm-assistant",
+            text: "OK",
+            model: "target-a/claude-sonnet-4-6",
+          }),
+        );
+        yield* harness.runtime.applyModelSelection!({
+          providerThread: harness.providerThread,
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        });
+        yield* finish(1);
+        assert.deepEqual(harness.liveSelectionChanges, []);
+        const completed = harness.events.findLast(
+          (event) => event.type === "provider_turn.updated",
+        );
+        assert.equal(completed?.providerTurn.model, "claude-sonnet-4-6");
+        yield* harness.runtime.startTurn(turn(2, "target-b"));
+        assert.deepInclude(harness.liveSelectionChanges, { model: "target-b/claude-sonnet-4-6" });
+        assert.include(JSON.stringify(harness.offeredMessages.at(-1)?.message.content), "Quota 2");
+        yield* finish(2);
+        yield* harness.runtime.startTurn(turn(3));
+        assert.deepInclude(harness.liveSelectionChanges, { model: "claude-sonnet-4-6" });
+        assert.deepInclude(harness.liveSelectionChanges.at(-1), { fallbackModel: null });
+        yield* finish(3);
+        yield* Effect.flip(harness.runtime.startTurn(turn(4, "missing")));
+        assert.lengthOf(harness.offeredMessages, 3);
+        const { message, ...resume } = turn(5, "target-a");
+        yield* harness.runtime.resumeTurn!({ ...resume, messageId: message.messageId });
+        assert.equal(harness.getOpenedOptions()?.model, "target-a/claude-sonnet-4-6");
+        assert.equal(harness.getOpenedOptions()?.resume, WAKE_NATIVE_SESSION);
+        yield* finish(5);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("sends the model id Claude Code reported for the selected catalog model", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -9601,8 +9691,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   it.effect("merges cumulative stream usage into the message_start counts", () =>
     Effect.gen(function* () {
+      const homePath = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
       const harness = yield* makeWakeHarnessWithOptions({
-        settings: { ...DEFAULT_CLAUDE_SETTINGS, autoCompactWindow: "150000" },
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath, autoCompactWindow: "150000" },
       });
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
@@ -13133,6 +13224,38 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     });
   const lastReportedTurnModel = (harness: Effect.Success<typeof makeWakeHarness>) =>
     harness.events.findLast((event) => event.type === "provider_turn.updated")?.providerTurn.model;
+
+  it.effect.each(["live switch", "launch flags"] as const)(
+    "retires the Claude process when a background wake is blocked by %s",
+    (reason) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: reason === "launch flags" ? "--fallback-model sonnet" : "",
+          },
+          setModel: () =>
+            Effect.fail(
+              new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                method: "setModel",
+                cause: new Error("Rejected route"),
+              }),
+            ),
+          close: Queue.shutdown,
+        });
+        yield* parkWakeOnOpus(harness, "target");
+        const wake = {
+          ...(yield* wakeModelChangeTurn(harness, "target", 2, "claude-opus-5-5")),
+          requestModel: "chosen/claude-opus-5-5",
+        };
+        const failure = yield* Effect.flip(harness.runtime.startTurn(wake));
+        assert.include(
+          String(failure.cause),
+          reason === "launch flags" ? "--fallback-model" : "selected Swarm route",
+        );
+        assert.isFalse(yield* Queue.offer(harness.sdkMessages, wakeResult));
+      }).pipe(Effect.provide(wakeModelChangeLayer)),
+  );
 
   // regression: #45785 a model changed during a turn never reached the wake that followed it.
   it.effect("a model change made during a turn applies before the wake that follows it", () =>

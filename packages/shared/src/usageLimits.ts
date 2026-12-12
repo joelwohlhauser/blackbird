@@ -304,6 +304,11 @@ function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnaps
 }
 
 export interface LimitAccount {
+  readonly hubAccount?: {
+    readonly sourceId: string;
+    readonly accountId: string;
+    readonly key: string;
+  };
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly displayName: string | null;
@@ -404,6 +409,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     const displayName = previous.displayName ?? next.displayName;
     accounts.set(key, {
       ...previous,
+      ...(next.hubAccount ? { hubAccount: next.hubAccount } : {}),
       displayName:
         hubEmail &&
         displayName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase()
@@ -457,6 +463,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         const key = `${hub}:${account.id}${account.workspaceId ? `:${account.workspaceId}` : ""}`;
         merge(hubRowKey(resolveKey, environmentId, source, account), {
           key,
+          hubAccount: { sourceId: source.id, accountId: account.id, key },
           driver: account.driver,
           displayName: account.email ? null : hubAccountName(account),
           email: account.email,

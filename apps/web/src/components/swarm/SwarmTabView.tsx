@@ -40,6 +40,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { swarmEnvironment } from "~/state/swarm";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -187,6 +188,7 @@ export function SwarmTabViewContent({
   const [containerWidth, setContainerWidth] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const confirmQuotaLeave = useRef<(() => boolean) | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -249,6 +251,7 @@ export function SwarmTabViewContent({
     next: SwarmRailSection,
     options?: { readonly openThreadMessageId?: string | null | undefined },
   ) => {
+    if (next.kind !== "quota" && confirmQuotaLeave.current?.() === false) return;
     const wasDrawerOpen = drawerOpen;
     const channelChanged =
       next.kind === "channel" && section.kind === "channel" && next.channelId !== section.channelId;
@@ -817,11 +820,18 @@ export function SwarmTabViewContent({
         <main
           ref={mainRef}
           tabIndex={-1}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 scrollbar-gutter-both focus:outline-none"
+          className={cn(
+            "min-h-0 min-w-0 flex-1 overflow-x-hidden scrollbar-gutter-both focus:outline-none",
+            section.kind === "quota" ? "overflow-y-hidden py-4" : "overflow-y-auto p-4",
+          )}
         >
           <div className="mx-auto h-full w-full max-w-6xl">
             {section.kind === "quota" ? (
               <SwarmQuotaPanel
+                key={storageKey}
+                confirmLeaveRef={confirmQuotaLeave}
+                threadKey={storageKey}
+                surfaceId={`swarm:${swarm.id}`}
                 environmentId={environmentId}
                 onRefresh={onRefreshQuotas}
                 quotas={quotas}
@@ -994,6 +1004,12 @@ export function SwarmTabView({
           environmentId,
           input: { swarmId: snapshot.swarm.id, limits },
         });
+        if (result._tag === "Failure") {
+          const error = Cause.squash(result.cause);
+          if (error instanceof Error && error.message.trim()) {
+            toastManager.add({ type: "error", title: error.message });
+          }
+        }
         return result._tag === "Success";
       }}
       onUpdateBrief={async (brief) => {

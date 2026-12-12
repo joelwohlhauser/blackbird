@@ -5,9 +5,11 @@ import {
   type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
   type UsageLimitSourceConfig,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -37,9 +39,11 @@ export interface CliproxyHub {
 }
 
 const AuthFile = Schema.Struct({
-  id: Schema.String,
+  id: Schema.NonEmptyString.check(Schema.isTrimmed()),
+  name: Schema.optional(Schema.String),
+  prefix: Schema.optional(Schema.String),
   auth_index: Schema.String,
-  provider: Schema.String,
+  provider: Schema.NonEmptyString.check(Schema.isTrimmed()),
   email: Schema.optional(Schema.String),
   disabled: Schema.optional(Schema.Boolean),
   id_token: Schema.optional(
@@ -429,14 +433,63 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
   ],
 ]);
 
+// Providers without a quota reader can still own routes. Keep their prefixes on the
+// server snapshot only. Without that catalog we cannot establish exclusive ownership.
+type HubSnapshot = UsageLimitSourceSnapshot & {
+  readonly unreadProviderPrefixes?: ReadonlyArray<string>;
+};
+
+function modelPrefix(model: string) {
+  const slash = model.indexOf("/");
+  return slash === -1 ? undefined : model.slice(0, slash);
+}
+
+export function burnRoutes(source: HubSnapshot, accountId: string): ReadonlyMap<string, string> {
+  if (
+    source.kind !== "cliproxy" ||
+    source.error ||
+    (source.unreadProviders?.length && !source.unreadProviderPrefixes) ||
+    source.accounts.some((account) => !account.models)
+  )
+    return new Map();
+
+  const matches = source.accounts.filter((account) => account.id === accountId);
+  const models = matches[0]?.models;
+  if (matches.length !== 1 || !models?.length) return new Map();
+  const prefix = models.map(modelPrefix).find((value) => value !== undefined);
+  if (!prefix) return new Map();
+  const shared = (other: string | undefined) => other?.toLowerCase() === prefix.toLowerCase();
+  if (
+    source.unreadProviderPrefixes?.some(shared) ||
+    source.accounts.some(
+      (account) =>
+        account.id !== accountId && account.models?.some((model) => shared(modelPrefix(model))),
+    )
+  )
+    return new Map();
+
+  const catalog = new Set(models);
+  const routes = new Map<string, string>();
+  for (const model of catalog) {
+    if (model.includes("/")) continue;
+    const route = `${prefix}/${model}`;
+    if (!catalog.has(route)) return new Map();
+    routes.set(model, route);
+  }
+  // Every plain model must have exactly one prefixed counterpart, and vice versa.
+  return routes.size * 2 === catalog.size ? routes : new Map();
+}
+
 export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
+  const random = yield* SecureRandom.SecureRandom;
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     hub: CliproxyHub,
     path: string,
     body?: unknown,
+    method: "GET" | "POST" | "PATCH" = body === undefined ? "GET" : "POST",
   ) {
     const url = yield* Effect.try({
       try: () => {
@@ -447,9 +500,9 @@ export const makeCliproxyApi = Effect.gen(function* () {
       },
       catch: () => new UsageLimitSourceError({ detail: "The hub URL is not valid." }),
     });
-    const request = (
-      body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.post(url)
-    ).pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${hub.managementKey}`));
+    const request = HttpClientRequest.make(method)(url).pipe(
+      HttpClientRequest.setHeader("Authorization", `Bearer ${hub.managementKey}`),
+    );
     const response = yield* client
       .execute(body === undefined ? request : request.pipe(HttpClientRequest.bodyJsonUnsafe(body)))
       .pipe(
@@ -466,7 +519,22 @@ export const makeCliproxyApi = Effect.gen(function* () {
 
   const authFiles = Effect.fn("CliproxyApi.authFiles")(function* (hub: CliproxyHub) {
     const response = yield* management(hub, "auth-files");
-    return (yield* decodeAuthFiles(response)).files;
+    const { files } = yield* decodeAuthFiles(response).pipe(
+      Effect.mapError(
+        () => new UsageLimitSourceError({ detail: "The hub could not list accounts." }),
+      ),
+    );
+    // The models endpoint matches either name or id, whichever it finds first.
+    const ids = new Set(files.map((file) => file.id));
+    if (
+      ids.size !== files.length ||
+      files.some((file) => file.name && file.name !== file.id && ids.has(file.name))
+    ) {
+      return yield* new UsageLimitSourceError({
+        detail: "The hub listed ambiguous account names.",
+      });
+    }
+    return files.filter((file) => !file.disabled);
   });
 
   // Older hubs lack this endpoint; the account then counts for every model of its driver.
@@ -481,6 +549,49 @@ export const makeCliproxyApi = Effect.gen(function* () {
     return (yield* decodeAuthFileModels(response)).models.flatMap(({ id }) =>
       id.trim() ? [id.trim()] : [],
     );
+  });
+
+  const modelCatalog = Effect.fn("CliproxyApi.modelCatalog")(function* (
+    hub: CliproxyHub,
+    accounts: ReadonlyArray<AuthFile>,
+  ) {
+    const entries = yield* Effect.forEach(
+      accounts,
+      (account) =>
+        routedModels(hub, account).pipe(
+          Effect.timeout(OPTIONAL_HUB_CALL_TIMEOUT),
+          Effect.orElseSucceed(() => undefined),
+          Effect.map((models) => [account.id, models] as const),
+        ),
+      { concurrency: "unbounded" },
+    );
+    return new Map(entries);
+  });
+
+  const prepareBurnRoute = Effect.fn("CliproxyApi.prepareBurnRoute")(function* (
+    hub: CliproxyHub,
+    accountId: string,
+  ) {
+    const accounts = yield* authFiles(hub);
+    const target = accounts.find((account) => account.id === accountId);
+    if (!target || !HUB_PROVIDERS.has(target.provider)) {
+      return yield* new UsageLimitSourceError({
+        detail: "The hub account is missing, disabled or unsupported.",
+      });
+    }
+    const catalog = yield* modelCatalog(hub, accounts);
+    const models = catalog.get(accountId);
+    if (!models?.length || [...catalog.values()].some((list) => !list)) {
+      return yield* new UsageLimitSourceError({
+        detail: "The hub could not list all account models.",
+      });
+    }
+    // CPA v0 exposes prefixes through model names. Never replace a possible existing route.
+    if (target.prefix || models.some((model) => model.includes("/")))
+      return target.prefix || undefined;
+    const prefix = `bb-${yield* random.uuidV4()}`;
+    yield* management(hub, "auth-files/fields", { name: accountId, prefix }, "PATCH");
+    return prefix;
   });
 
   const apiCall = Effect.fn("CliproxyApi.apiCall")(function* (
@@ -537,29 +648,18 @@ export const makeCliproxyApi = Effect.gen(function* () {
     {
       readonly accounts: ReadonlyArray<UsageLimitSourceAccount>;
       readonly unreadProviders: ReadonlyArray<string>;
+      readonly unreadProviderPrefixes?: ReadonlyArray<string>;
     },
     UsageLimitSourceError
   > {
-    const accounts = yield* authFiles(hub).pipe(
-      Effect.mapError((error) =>
-        isUsageLimitSourceError(error)
-          ? error
-          : new UsageLimitSourceError({ detail: "The hub could not list accounts." }),
-      ),
-    );
+    const accounts = yield* authFiles(hub);
     const readable = accounts.flatMap((account) => {
       const provider = HUB_PROVIDERS.get(account.provider);
-      return provider && !account.disabled ? [{ account, provider }] : [];
+      return provider ? [{ account, provider }] : [];
     });
-    const unreadProviders = [
-      ...new Set(
-        accounts.flatMap((account) =>
-          account.disabled || HUB_PROVIDERS.has(account.provider) || !account.provider.trim()
-            ? []
-            : [account.provider.trim()],
-        ),
-      ),
-    ].toSorted();
+    const unreadable = accounts.filter((account) => !HUB_PROVIDERS.has(account.provider));
+    const unreadProviders = [...new Set(unreadable.map((account) => account.provider))].toSorted();
+    if (!readable.length) return { accounts: [], unreadProviders };
     // Model lists are optional, so their lookups run apart from the quota reads and stop at one
     // short deadline; a slow lookup must not push a refresh past its budget.
     const [readings, models] = yield* Effect.all(
@@ -567,24 +667,25 @@ export const makeCliproxyApi = Effect.gen(function* () {
         Effect.forEach(readable, ({ account, provider }) => readAccount(hub, account, provider), {
           concurrency: 16,
         }),
-        Effect.forEach(
-          readable,
-          ({ account }) =>
-            routedModels(hub, account).pipe(
-              Effect.timeoutOption("2 seconds"),
-              Effect.orElseSucceed(() => Option.none()),
-            ),
-          { concurrency: "unbounded" },
-        ),
+        modelCatalog(hub, accounts),
       ],
       { concurrency: 2 },
     );
+    const otherModels = unreadable.map((account) => models.get(account.id));
     return {
-      accounts: readings.map((reading, index) => {
-        const listed = models[index];
-        return listed && Option.isSome(listed) ? { ...reading, models: listed.value } : reading;
+      accounts: readings.map((reading) => {
+        const listed = models.get(reading.id);
+        return listed ? { ...reading, models: listed } : reading;
       }),
       unreadProviders,
+      ...(otherModels.length && otherModels.every((list) => list !== undefined)
+        ? {
+            unreadProviderPrefixes: otherModels
+              .flat()
+              .map(modelPrefix)
+              .filter((p) => p !== undefined),
+          }
+        : {}),
     };
   });
 
@@ -595,7 +696,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
   ): Effect.fn.Return<ProviderConsumeResetCreditResult, UsageLimitSourceError> {
     const operation = Effect.gen(function* () {
       const account = (yield* authFiles(hub)).find((account) => account.id === accountId);
-      if (!account || account.disabled || account.provider !== "codex") {
+      if (account?.provider !== "codex") {
         return yield* new UsageLimitSourceError({
           detail: "The Codex hub account is missing or disabled.",
         });
@@ -646,5 +747,5 @@ export const makeCliproxyApi = Effect.gen(function* () {
       ),
     );
   });
-  return { readAccounts, consume };
+  return { readAccounts, consume, prepareBurnRoute };
 });

@@ -9,6 +9,7 @@ import {
   isOrchestrationV2WorkActive,
   stripSwarmFastModeOptions,
   SWARM_ROOT_TAG,
+  SwarmRequestError,
   CommandId,
   type EventId,
   type ModelSelection,
@@ -49,6 +50,8 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import type { ServerTurnInput } from "./Adapters/ServerTurnInput.ts";
+import { SwarmTurnQuota } from "../swarm/SwarmTurnQuota.ts";
 import { BoardStore } from "../swarm/BoardStore.ts";
 import { buildSwarmAgentContext } from "../swarm/SwarmContextPrompt.ts";
 import * as AgentInstructions from "../skills/AgentInstructions.ts";
@@ -625,6 +628,7 @@ export class RunExecutionIngestError extends Schema.TaggedError<RunExecutionInge
   }
 }
 const isRunExecutionIngestError = Schema.is(RunExecutionIngestError);
+const isSwarmRequestError = Schema.is(SwarmRequestError);
 
 export const RunExecutionServiceV2Error = Schema.Union([
   RunExecutionStartError,
@@ -733,6 +737,8 @@ export const layer: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
     const agentInstructions = yield* AgentInstructions.AgentInstructions;
+    const board = Option.getOrUndefined(yield* Effect.serviceOption(BoardStore));
+    const quota = Option.getOrUndefined(yield* Effect.serviceOption(SwarmTurnQuota));
     const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
@@ -1153,14 +1159,12 @@ export const layer: Layer.Layer<
           failure,
           threadDisposition: "reusable",
         });
-        const responseStreamingMode = yield* Effect.gen(function* () {
-          const responseStreamingMode = yield* serverSettings.getSettings.pipe(
-            Effect.map(
-              (settings) =>
-                resolveProjectSettings(settings, input.appThread.projectId).settings
-                  .responseStreamingMode,
-            ),
-          );
+        const prepared = yield* Effect.gen(function* () {
+          const settings = yield* serverSettings.getSettings;
+          const { responseStreamingMode } = resolveProjectSettings(
+            settings,
+            input.appThread.projectId,
+          ).settings;
           yield* input.baseline ?? captureRunBaseline(input);
           if (
             input.shouldStartProviderTurn !== undefined &&
@@ -1168,12 +1172,83 @@ export const layer: Layer.Layer<
           ) {
             return null;
           }
-          return responseStreamingMode;
+          const { tags } = input.appThread;
+          const swarmId =
+            extractSwarmIdFromTags(tags) ??
+            (board &&
+              Option.getOrUndefined(yield* board.getSwarmByRootThread(input.run.threadId))?.id);
+          if (!swarmId) return { responseStreamingMode, swarm: undefined };
+          if (!board || !quota) {
+            return yield* new SwarmRequestError({ message: "Swarm quota routing is unavailable." });
+          }
+          const data = yield* board.getSwarmPromptContext(swarmId);
+          const isRoot =
+            tags?.includes(SWARM_ROOT_TAG) === true ||
+            data.swarm.rootThreadId === input.run.threadId;
+          const isDashboard = !isRoot && hasSwarmDashboardTag(tags);
+          const isAdvisor = !isRoot && !isDashboard && hasSwarmAdvisorTag(tags);
+          const isCoordinator =
+            !isRoot && !isDashboard && !isAdvisor && hasSwarmCoordinatorTag(tags);
+          const modelSelection = stripSwarmFastModeOptions(input.modelSelection);
+          const { model, summary } = yield* quota.resolve(swarmId, modelSelection, isRoot);
+          const targeted = model !== modelSelection.model;
+          if (
+            targeted &&
+            (!model.includes("/") ||
+              (input.session.driver !== "codex" && input.session.driver !== "claudeAgent"))
+          ) {
+            return yield* new SwarmRequestError({
+              message: "This provider cannot target a Swarm subscription.",
+            });
+          }
+          const context = buildSwarmAgentContext(data, {
+            threadId: input.run.threadId,
+            isRoot,
+            isCoordinator,
+            isDashboard,
+            isAdvisor,
+            modelPolicy: {
+              buckets: settings.swarmDefaults.modelBuckets,
+              note: settings.swarmDefaults.modelPolicyNote,
+            },
+          });
+          return {
+            responseStreamingMode,
+            swarm: {
+              context,
+              summary,
+              modelSelection,
+              ...(targeted ? { requestModel: model } : {}),
+            },
+          };
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               if (Cause.hasInterruptsOnly(cause)) {
                 return yield* Effect.failCause(cause);
+              }
+              const error = Cause.squash(cause);
+              // Claude has already started this wake. A rejected run never enters the adapter to release it.
+              if (
+                isSwarmRequestError(error) &&
+                input.providerThread.driver === "claudeAgent" &&
+                input.message.createdBy === "agent" &&
+                input.message.creationSource === "provider"
+              ) {
+                yield* input.session
+                  .interruptTurn({
+                    providerThread: input.providerThread,
+                    providerTurnId: failedProviderTurnId,
+                    requestRuntimeRestart: true,
+                  })
+                  .pipe(
+                    Effect.catchCause((cleanupCause) =>
+                      Effect.logWarning("Failed to retire a blocked Claude wake", {
+                        runId: input.run.id,
+                        cause: cleanupCause,
+                      }),
+                    ),
+                  );
               }
               yield* Effect.logError("orchestration V2 run preparation failed", {
                 runId: input.run.id,
@@ -1187,8 +1262,8 @@ export const layer: Layer.Layer<
                 attempt: input.attempt,
                 terminal: makeFailedTerminalEvent(
                   makeProviderFailure({
-                    cause: Cause.squash(cause),
-                    message: "Run preparation failed.",
+                    cause: error,
+                    message: isSwarmRequestError(error) ? error.message : "Run preparation failed.",
                     class: "unknown",
                   }),
                   input.providerTurnOrdinal * 100 + 1,
@@ -1212,9 +1287,8 @@ export const layer: Layer.Layer<
               }),
           ),
         );
-        if (responseStreamingMode === null) {
-          return;
-        }
+        if (prepared === null) return;
+        const { responseStreamingMode, swarm } = prepared;
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
@@ -2249,61 +2323,9 @@ export const layer: Layer.Layer<
           input.run.threadId,
         );
         const baseInstructions = yield* agentInstructions.read;
-        const boardStoreOpt = yield* Effect.serviceOption(BoardStore);
-        const taggedSwarmId = extractSwarmIdFromTags(input.appThread.tags ?? []);
-        const swarmId =
-          taggedSwarmId ??
-          (Option.isSome(boardStoreOpt)
-            ? yield* boardStoreOpt.value.getSwarmByRootThread(input.run.threadId).pipe(
-                Effect.map((swarmOpt) => (Option.isSome(swarmOpt) ? swarmOpt.value.id : null)),
-                Effect.orElseSucceed(() => null),
-              )
-            : null);
-        const swarmDefaults = swarmId
-          ? yield* serverSettings.getSettings.pipe(
-              Effect.map((s) => s.swarmDefaults),
-              Effect.orElseSucceed(() => undefined),
-            )
-          : undefined;
-        const swarmContext =
-          swarmId && Option.isSome(boardStoreOpt)
-            ? yield* boardStoreOpt.value.getSwarmPromptContext(swarmId).pipe(
-                Effect.map((data) => {
-                  const isRoot =
-                    input.appThread.tags?.includes(SWARM_ROOT_TAG) === true ||
-                    data.swarm.rootThreadId === input.run.threadId;
-                  const isDashboard = !isRoot && hasSwarmDashboardTag(input.appThread.tags);
-                  const isAdvisor =
-                    !isRoot && !isDashboard && hasSwarmAdvisorTag(input.appThread.tags);
-                  const isCoordinator =
-                    !isRoot &&
-                    !isDashboard &&
-                    !isAdvisor &&
-                    hasSwarmCoordinatorTag(input.appThread.tags);
-                  return buildSwarmAgentContext(data, {
-                    threadId: input.run.threadId,
-                    isRoot,
-                    isCoordinator,
-                    isDashboard,
-                    isAdvisor,
-                    ...(swarmDefaults
-                      ? {
-                          modelPolicy: {
-                            buckets: swarmDefaults.modelBuckets,
-                            note: swarmDefaults.modelPolicyNote,
-                          },
-                        }
-                      : {}),
-                  });
-                }),
-                Effect.orElseSucceed(() => ""),
-              )
-            : "";
-        const instructions = swarmContext
-          ? baseInstructions
-            ? `${baseInstructions}\n\n${swarmContext}`
-            : swarmContext
-          : baseInstructions;
+        const instructions = [baseInstructions, swarm?.context, swarm?.summary]
+          .filter(Boolean)
+          .join("\n\n");
         const isSwarmAdvisorThread =
           hasSwarmAdvisorTag(input.appThread.tags) &&
           input.appThread.tags?.includes(SWARM_ROOT_TAG) !== true;
@@ -2315,7 +2337,7 @@ export const layer: Layer.Layer<
               ...(input.session.driver === "codex" ? { approvalPolicy: "never" } : {}),
             }
           : input.runtimePolicy;
-        const turnInput = {
+        const turnInput: ServerTurnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
           runId: input.run.id,
@@ -2333,9 +2355,9 @@ export const layer: Layer.Layer<
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
           message: input.message,
-          modelSelection: swarmId
-            ? stripSwarmFastModeOptions(input.modelSelection)
-            : input.modelSelection,
+          modelSelection: swarm?.modelSelection ?? input.modelSelection,
+          ...(swarm?.requestModel ? { requestModel: swarm.requestModel } : {}),
+          ...(swarm?.summary ? { swarmQuotaSummary: swarm.summary } : {}),
           runtimePolicy: effectiveRuntimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(instructions.length === 0 ? {} : { agentInstructions: instructions }),

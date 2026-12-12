@@ -329,7 +329,7 @@ export function SwarmsSettingsPanel() {
           serverScoped
           settingKeys={["swarmDefaults"]}
           title={gt`Burn stop threshold (%)`}
-          description={gt`Weekly usage percentage where "Burn until reset" stops on the expiring subscription. Match this to your proxy's remaining-quota buffer so traffic doesn't spill onto other accounts.`}
+          description={gt`Burn stops when the selected subscription or provider reaches this weekly usage percentage or resets.`}
           resetAction={
             swarmDefaults.burnStopPercent !== DEFAULT_SWARM_BURN_STOP_PERCENT ? (
               <SettingResetButton

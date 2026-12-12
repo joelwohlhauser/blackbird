@@ -16,6 +16,7 @@ import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchRea
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as BoardSqlite from "./swarm/BoardSqlite.ts";
 import * as BoardStore from "./swarm/BoardStore.ts";
+import * as SwarmTurnQuota from "./swarm/SwarmTurnQuota.ts";
 import * as SwarmQuotaMonitor from "./swarm/SwarmQuotaMonitor.ts";
 import * as SwarmRuntimeService from "./swarm/SwarmRuntimeService.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -695,6 +696,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(SwarmTurnQuota.layer),
   Layer.provide(AgentInstructions.layer),
   Layer.provide(
     WorkflowForge.layer.pipe(

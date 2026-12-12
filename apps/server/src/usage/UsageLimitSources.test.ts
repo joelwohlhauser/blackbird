@@ -32,6 +32,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { burnRoutes } from "./cliproxyApi.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
 
 const encodeConfigEvent = Schema.encodeSync(ServerConfigStreamEvent);
@@ -347,6 +348,131 @@ const hub = (
     },
   })),
 });
+
+it("requires one exclusive prefix and a complete catalog to route a burn", () => {
+  const target = { models: ["one", "two", "personal/two", "personal/one"] };
+  expect([...burnRoutes(hub([target, { models: ["one"] }]), "account-0")]).toEqual([
+    ["one", "personal/one"],
+    ["two", "personal/two"],
+  ]);
+  for (const accounts of [
+    [target, {}],
+    [target, { driver: "codex", models: ["personal/one"] }],
+    [target, { models: ["PERSONAL/three"] }],
+    [{ models: ["one", "two", "personal/one"] }],
+    [{ models: ["one", "personal/one", "other/one"] }],
+    [{ models: ["one", "personal/two"] }],
+    [{ models: ["personal/one"] }],
+  ]) {
+    expect(burnRoutes(hub(accounts), "account-0").size).toBe(0);
+  }
+});
+
+it.effect(
+  "sets up a missing burn prefix once and rechecks every enabled provider on refresh",
+  () => {
+    const files = [
+      { id: "target.json", auth_index: "a", provider: "claude" },
+      { id: "other.json", auth_index: "b", provider: "other" },
+      { id: "off.json", auth_index: "c", provider: "codex", disabled: true },
+    ];
+    const decodePatch = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ name: Schema.String, prefix: Schema.String })),
+    );
+    let prefix = "";
+    let patches = 0;
+    let other: string[] | undefined;
+    let publishPrefix = true;
+    const client = HttpClient.make((request, url) =>
+      Effect.sync(() => {
+        expect(request.headers.authorization).toBe("Bearer test-key");
+        const respond = (data: unknown) => HttpClientResponse.fromWeb(request, Response.json(data));
+        switch (url.pathname) {
+          case "/hub/v0/management/auth-files":
+            return respond({ files });
+          case "/hub/v0/management/auth-files/models": {
+            const name = url.searchParams.get("name");
+            expect(name).not.toBe("off.json");
+            const models =
+              name === "target.json"
+                ? prefix && publishPrefix
+                  ? ["opus", `${prefix}/opus`]
+                  : ["opus"]
+                : other;
+            return respond({ models: models?.map((id) => ({ id })) });
+          }
+          case "/hub/v0/management/auth-files/fields": {
+            expect(request.method).toBe("PATCH");
+            if (request.body._tag !== "Uint8Array") throw new Error("Expected a JSON patch");
+            const patch = decodePatch(new TextDecoder().decode(request.body.body));
+            expect(patch.name).toBe("target.json");
+            expect(patch.prefix).toMatch(/^bb-[a-f0-9-]+$/);
+            prefix = patch.prefix;
+            patches++;
+            return respond({ status: "ok" });
+          }
+          case "/hub/v0/management/api-call":
+            return respond({ status_code: 200, body: "{}" });
+          default:
+            throw new Error("Unexpected management request");
+        }
+      }),
+    );
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      const setup = sources.ensureBurnRoute("hub", "target.json");
+      const routes = sources.current.pipe(
+        Effect.map(([source]) => burnRoutes(source!, "target.json")),
+      );
+      yield* sources.refresh;
+      yield* Effect.flip(setup);
+      expect(patches).toBe(0);
+
+      other = ["opus", "unrelated/opus"];
+      yield* Effect.all([setup, setup], { concurrency: 2 });
+      expect(patches).toBe(1);
+      expect((yield* routes).get("opus")).toBe(`${prefix}/opus`);
+      const event = encodeConfigEvent({
+        version: 1,
+        type: "usageLimitSourcesUpdated",
+        payload: { sources: yield* sources.current },
+      });
+      expect(JSON.stringify(event)).not.toContain("unrelated");
+
+      other = ["opus", `${prefix}/opus`];
+      yield* sources.refresh;
+      expect((yield* routes).size).toBe(0);
+      yield* Effect.flip(setup);
+      expect(patches).toBe(1);
+
+      // A successful PATCH without a corresponding route must not enable Burn.
+      prefix = "";
+      publishPrefix = false;
+      yield* Effect.flip(setup);
+      expect(patches).toBe(2);
+      expect((yield* routes).size).toBe(0);
+    }).pipe(
+      Effect.provide([
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [UsageLimitSourceId.make("hub")]: {
+              kind: "cliproxy",
+              url: "https://example.test/hub/management.html",
+              managementKey: "test-key",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.mock(SecretResolver.SecretResolver)({}),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
 
 it.each([
   {

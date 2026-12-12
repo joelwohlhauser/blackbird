@@ -1487,12 +1487,14 @@ const make = Effect.gen(function* () {
                 !stored ||
                 stored.accountKey !== entry.burnTarget.accountKey ||
                 stored.resetsAt !== entry.burnTarget.resetsAt ||
-                (stored.scope ?? "account") !== (entry.burnTarget.scope ?? "account")
+                (stored.scope ?? "account") !== (entry.burnTarget.scope ?? "account") ||
+                stored.afterBurn !== entry.burnTarget.afterBurn
               ) {
                 continue;
               }
               const { burnTarget: _cleared, ...rest } = policy;
-              nextProviderQuotas[entry.providerInstanceId] = rest;
+              nextProviderQuotas[entry.providerInstanceId] =
+                stored.afterBurn === "disable" ? { ...rest, enabled: false } : rest;
               matchedCount += 1;
             }
             if (matchedCount === 0) return { changed: false, allMatched: false };

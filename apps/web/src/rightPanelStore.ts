@@ -748,6 +748,19 @@ const openGitHubPullRequestSurface = (
   return upsertSurface(base, surface);
 };
 
+const surfaceLeaveGuards = new Map<string, { surfaceId: string; confirm: () => boolean }>();
+
+export function registerSurfaceLeaveGuard(
+  threadKey: string,
+  surfaceId: string,
+  confirm: () => boolean,
+) {
+  surfaceLeaveGuards.set(threadKey, { surfaceId, confirm });
+  return () => {
+    surfaceLeaveGuards.delete(threadKey);
+  };
+}
+
 const updateThread = (
   byThreadKey: Record<string, ThreadRightPanelState>,
   threadKey: string,
@@ -755,6 +768,17 @@ const updateThread = (
 ): Record<string, ThreadRightPanelState> => {
   const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
   const next = updater(current);
+  const guard = surfaceLeaveGuards.get(threadKey);
+  if (guard) {
+    const leavingMain =
+      current.activeMainSurfaceId === guard.surfaceId &&
+      next.activeMainSurfaceId !== guard.surfaceId;
+    const leavingPanel =
+      current.activeSurfaceId === guard.surfaceId &&
+      current.isOpen &&
+      (!next.isOpen || next.activeSurfaceId !== guard.surfaceId);
+    if ((leavingMain || leavingPanel) && !guard.confirm()) return byThreadKey;
+  }
   if (
     !next.isOpen &&
     next.activeSurfaceId === null &&

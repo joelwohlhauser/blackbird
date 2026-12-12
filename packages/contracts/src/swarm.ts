@@ -161,7 +161,7 @@ const DEFAULT_SWARM_MAX_CPU_PERCENT = 50;
 const DEFAULT_SWARM_MAX_MEMORY_PERCENT = 50;
 export const DEFAULT_SWARM_SOFT_QUOTA_PERCENT = 65;
 export const DEFAULT_SWARM_HARD_QUOTA_PERCENT = 70;
-export const DEFAULT_SWARM_BURN_STOP_PERCENT = 94;
+export const DEFAULT_SWARM_BURN_STOP_PERCENT = 99;
 export const DEFAULT_SWARM_AUTO_RESUME_ON_RESET = true;
 export const DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC = 180;
 export const DEFAULT_SWARM_ADVISOR_INTERVAL_SEC = 7_200;
@@ -175,6 +175,7 @@ export const SwarmQuotaBurnTarget = Schema.Struct({
   accountKey: Schema.NullOr(TrimmedNonEmptyString),
   resetsAt: IsoDateTime,
   scope: Schema.optionalKey(SwarmQuotaBurnScope),
+  afterBurn: Schema.optionalKey(Schema.Literals(["limits", "disable"])),
 });
 export type SwarmQuotaBurnTarget = typeof SwarmQuotaBurnTarget.Type;
 
@@ -475,6 +476,7 @@ export const SwarmProviderQuotaAccount = Schema.Struct({
   weeklyResetsAt: Schema.NullOr(IsoDateTime),
   sessionUsedPercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   sessionResetsAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  resetCreditExpiresAt: Schema.optionalKey(IsoDateTime),
   restoresPercent: Schema.optionalKey(Schema.Number),
   capacityWeight: Schema.optionalKey(Schema.Number),
 });
@@ -496,6 +498,8 @@ export const SwarmProviderLiveQuota = Schema.Struct({
   accounts: Schema.optionalKey(Schema.Array(SwarmProviderQuotaAccount)),
   burnTarget: Schema.optionalKey(Schema.NullOr(SwarmQuotaBurnTarget)),
   burnActive: Schema.optionalKey(Schema.Boolean),
+  burnPaused: Schema.optionalKey(Schema.Literals(["session", "routing"])),
+  burnModels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   burnStopPercent: Schema.optionalKey(SwarmPercent),
 });
 export type SwarmProviderLiveQuota = typeof SwarmProviderLiveQuota.Type;

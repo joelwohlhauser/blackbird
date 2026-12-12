@@ -103,11 +103,9 @@ import {
   hasUnresolvedDependencies,
   listUnresolvedDependencies,
 } from "./BoardStore.ts";
-import {
-  SWARM_CONCLUDE_GRACE_MS,
-  SwarmQuotaMonitor,
-  formatResetCountdown,
-} from "./SwarmQuotaMonitor.ts";
+import { SWARM_CONCLUDE_GRACE_MS, SwarmQuotaMonitor } from "./SwarmQuotaMonitor.ts";
+
+import { quotaSummary as summarizeQuotas } from "./swarmQuotas.ts";
 
 const HEARTBEAT_CHECK_INTERVAL = Duration.seconds(15);
 const LEASE_RENEWAL_INTERVAL = Duration.seconds(60);
@@ -240,6 +238,7 @@ export class SwarmRuntimeService extends Context.Service<
     readonly subscribeByRootThread: (rootThreadId: ThreadId) => Stream.Stream<SwarmSnapshot | null>;
     readonly updateLimits: (
       input: SwarmUpdateLimitsInput,
+      managesProviders?: boolean,
     ) => Effect.Effect<SwarmSnapshot, SwarmRequestError>;
     readonly updateBrief: (
       input: SwarmUpdateBriefInput,
@@ -646,26 +645,7 @@ const make = Effect.gen(function* () {
         (c) => !c.isOrchestrator && (c.status === "running" || c.status === "waiting"),
       ).length;
       const nowMs = yield* Clock.currentTimeMillis;
-      const quotaSummary = quotas
-        .filter((q) => q.enabled)
-        .map((q) => {
-          const w =
-            q.weeklyUsedPercent === null
-              ? "n/a"
-              : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
-          const nextReset = q.accounts?.[0]?.weeklyResetsAt ?? q.weeklyResetsAt;
-          const countdown = formatResetCountdown(nextReset, nowMs);
-          const resetSuffix = countdown ? ` (resets in ${countdown})` : "";
-          const burnNote = q.burnActive ? ` [burning->${q.burnStopPercent ?? 94}%]` : "";
-          const statusSuffix =
-            swarm.pausedProviders[q.providerInstanceId] !== undefined
-              ? " [paused]"
-              : q.state !== "ok"
-                ? ` [${q.state}]`
-                : "";
-          return `${q.label} ${w}${resetSuffix}${burnNote}${statusSuffix}`;
-        })
-        .join(", ");
+      const quotaSummary = summarizeQuotas(quotas, swarm.pausedProviders, nowMs);
       const cpuStr = compute.cpuPercent === null ? "n/a" : `${compute.cpuPercent.toFixed(0)}%`;
       return `Capacity: ${activeWorkers} active ${activeWorkers === 1 ? "worker" : "workers"} | CPU ${cpuStr}/${compute.maxCpuPercent}%, RAM ${compute.memoryPercent.toFixed(0)}%/${compute.maxMemoryPercent}% | Quotas: ${quotaSummary || "none enabled"}`;
     },
@@ -1400,10 +1380,10 @@ const make = Effect.gen(function* () {
 
   const updateLimits = Effect.fn("SwarmRuntimeService.updateLimits")(function* (
     input: SwarmUpdateLimitsInput,
+    managesProviders = false,
   ) {
-    yield* boardStore.updateSwarmLimits(input);
+    yield* quotaMonitor.saveLimits(input, managesProviders);
     yield* syncTightestComputeLimits();
-    yield* quotaMonitor.evaluateSwarmNow(input.swarmId, { refresh: false });
     return yield* getSnapshot(input.swarmId);
   });
 
@@ -1566,42 +1546,7 @@ const make = Effect.gen(function* () {
       enabledQuotas.some(
         (q) => q.state === "ok" && swarm.pausedProviders[q.providerInstanceId] === undefined,
       );
-    const quotaSummary = enabledQuotas
-      .map((q) => {
-        const w =
-          q.weeklyUsedPercent === null
-            ? "n/a"
-            : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
-        const nextReset = q.accounts?.[0]?.weeklyResetsAt ?? q.weeklyResetsAt;
-        const countdown = formatResetCountdown(nextReset, nowMs);
-        const r = countdown ? ` (resets in ${countdown})` : "";
-        const burnNote = q.burnActive
-          ? (() => {
-              const target =
-                q.burnTarget?.accountKey != null
-                  ? q.accounts?.find((a) => a.key === q.burnTarget?.accountKey)
-                  : undefined;
-              const targetUsed = target
-                ? `${target.weeklyUsedPercent.toFixed(0)}%`
-                : q.weeklyUsedPercent !== null
-                  ? `${q.weeklyUsedPercent.toFixed(0)}%`
-                  : "?";
-              const targetCountdown = q.burnTarget
-                ? formatResetCountdown(q.burnTarget.resetsAt, nowMs)
-                : null;
-              const scopePrefix =
-                q.burnTarget?.scope === "provider"
-                  ? "all accounts "
-                  : target
-                    ? "expiring account "
-                    : "";
-              return ` [burning ${scopePrefix}${targetUsed}->${q.burnStopPercent ?? 94}%${targetCountdown ? `, resets in ${targetCountdown}` : ""}]`;
-            })()
-          : "";
-        const s = q.sessionUsedPercent === null ? "" : ` (5h: ${q.sessionUsedPercent.toFixed(0)}%)`;
-        return `${q.label}: ${q.state} weekly=${w}${r}${burnNote}${s}`;
-      })
-      .join("; ");
+    const quotaSummary = summarizeQuotas(quotas, swarm.pausedProviders, nowMs);
     const lines = [
       options?.forceWake ? `[Swarm Check Requested]` : `[Swarm Heartbeat]`,
       `Board: ${readyOpenTasks.length} ready${waitingOpenTasks.length > 0 ? `, ${waitingOpenTasks.length} waiting` : ""}, ${inProgressTasks.length} in_progress${blockedTasks.length > 0 ? `, ${blockedTasks.length} blocked` : ""}, ${doneCount} done.`,
@@ -2079,20 +2024,7 @@ const make = Effect.gen(function* () {
       })
       .join("\n");
 
-    const quotaSummary = quotas
-      .filter((q) => q.enabled)
-      .map((q) => {
-        const weekly =
-          q.weeklyUsedPercent === null
-            ? "n/a"
-            : `${q.weeklyUsedPercent.toFixed(0)}%/${q.hardLimitPercent}%`;
-        const nextReset = q.accounts?.[0]?.weeklyResetsAt ?? q.weeklyResetsAt;
-        const countdown = formatResetCountdown(nextReset, nowMs);
-        const burnNote = q.burnActive ? ` [burning->${q.burnStopPercent ?? 94}%]` : "";
-        return `${q.label}: ${q.state} weekly=${weekly}${countdown ? ` (resets in ${countdown})` : ""}${burnNote}`;
-      })
-      .join("; ");
-
+    const quotaSummary = summarizeQuotas(quotas, swarm.pausedProviders, nowMs);
     const generalChannel = data.channels.find((c) => c.name === "general");
     const advisorChannel = data.channels.find((c) => c.name === "advisor");
 

@@ -690,6 +690,8 @@ function codexReplayPreamble(input: {
   readonly nativeTurnId: string;
   readonly prompt: string;
   readonly sentPrompt?: string;
+  readonly requestModel?: string;
+  readonly resume?: boolean;
   readonly effort?: string;
   readonly interactionMode?: "plan" | "default";
   readonly turnPolicy?: Pick<
@@ -787,9 +789,9 @@ function codexReplayPreamble(input: {
         method: "turn/start",
         params: {
           threadId: input.nativeThreadId,
-          input: [{ type: "text", text: input.sentPrompt ?? input.prompt }],
+          input: input.resume ? [] : [{ type: "text", text: input.sentPrompt ?? input.prompt }],
           cwd: "/workspace",
-          model: "gpt-5.4",
+          model: input.requestModel ?? "gpt-5.4",
           approvalPolicy: "never",
           approvalsReviewer: "user",
           sandboxPolicy: { type: "dangerFullAccess" },
@@ -799,7 +801,7 @@ function codexReplayPreamble(input: {
           collaborationMode: {
             mode: input.interactionMode ?? "default",
             settings: {
-              model: "gpt-5.4",
+              model: input.requestModel ?? "gpt-5.4",
               ...(input.effort === undefined ? {} : { reasoning_effort: input.effort }),
             },
           },
@@ -2258,68 +2260,90 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["native"] as const)(
-    "resumes Codex without a prompt only for an existing conversation (%s)",
-    (mode) =>
+  it.effect(
+    "switches Codex subscriptions on resume and clears the route on the next ordinary turn",
+    () =>
       Effect.gen(function* () {
-        const nativeThreadId = `resume-${mode}`;
-        const nativeTurnId = `resume-turn-${mode}`;
-        const preamble = codexReplayPreamble({
-          nativeThreadId,
-          nativeTurnId,
-          prompt: "Hello",
-        });
-        const harness = yield* makeCodexReplayHarness(
-          makeCodexReplayTranscript({
-            scenario: `manual-resume-${mode}`,
-            entries: [
-              ...preamble.map((entry) =>
-                mode === "native" &&
-                entry.type === "expect_outbound" &&
-                Predicate.isObject(entry.frame) &&
-                Predicate.isObject(entry.frame.params) &&
-                entry.frame.method === "turn/start"
-                  ? {
-                      ...entry,
-                      frame: {
-                        ...entry.frame,
-                        params: {
-                          ...entry.frame.params,
-                          input: [],
-                        },
-                      },
-                    }
-                  : entry,
-              ),
-              {
-                type: "emit_inbound",
-                frame: {
-                  method: "turn/completed",
-                  params: {
-                    threadId: nativeThreadId,
-                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+        const nativeThreadId = "swarm-routing";
+        const prompt = "Continue.";
+        const routes = ["target-a/gpt-5.4", "target-b/gpt-5.4", undefined];
+        const entries = routes.flatMap((requestModel, index) => {
+          const nativeTurnId = `turn-${index}`;
+          const preamble = codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId,
+            prompt,
+            resume: index === 1,
+            ...(requestModel ? { requestModel } : {}),
+          });
+          const model = requestModel ?? "gpt-5.4";
+          return [
+            ...(index === 0
+              ? preamble
+              : preamble.slice(5, 7).map((entry) => withReplayRequestId(entry, 3 + index))),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "thread/settings/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  threadSettings: {
+                    model,
+                    modelProvider: "openai",
+                    cwd: "/workspace",
+                    approvalPolicy: "never",
+                    approvalsReviewer: "user",
+                    sandboxPolicy: { type: "dangerFullAccess" },
+                    collaborationMode: { mode: "default", settings: { model } },
                   },
                 },
               },
-            ],
-          }),
+            } satisfies CodexReplay.CodexAppServerReplayEntry,
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            } satisfies CodexReplay.CodexAppServerReplayEntry,
+          ];
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({ scenario: "swarm-routing", entries }),
         );
-        const input = {
-          ...makeCodexTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make(`resume-${mode}`),
-            text: "Hello",
-          }),
-          nativeThreadHasTurns: true,
-        };
-        const { message, ...resumeInput } = input;
-        if (mode === "native")
-          yield* harness.runtime.resumeTurn!({ ...resumeInput, messageId: message.messageId });
-        else yield* harness.runtime.startTurn(input);
-        yield* harness.firstTerminal;
-        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+        for (const [index, requestModel] of routes.entries()) {
+          const input = {
+            ...makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`swarm-${index}`),
+              text: prompt,
+            }),
+            nativeThreadHasTurns: index > 0,
+            providerTurnOrdinal: index + 1,
+            ...(requestModel ? { requestModel } : {}),
+          };
+          if (index === 0) {
+            const failure = yield* Effect.flip(harness.runtime.compactThread!(input));
+            assert.include(String(failure.cause), "cannot compact");
+          }
+          if (index === 1) {
+            const { message, ...resumeInput } = input;
+            yield* harness.runtime.resumeTurn!({ ...resumeInput, messageId: message.messageId });
+          } else {
+            yield* harness.runtime.startTurn(input);
+          }
+          yield* harness.awaitTerminal(index + 1);
+          assert.equal(harness.terminalEvents()[index]?.status, "completed");
+          const completed = harness.events.findLast(
+            (event) => event.type === "provider_turn.updated",
+          );
+          assert.equal(completed?.providerTurn.model, "gpt-5.4");
+        }
       }).pipe(
         Effect.scoped,
         Effect.provide(

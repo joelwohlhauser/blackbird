@@ -1,5 +1,7 @@
 import "~/index.css";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  EnvironmentId,
   IsoDateTime,
   ProjectId,
   ProviderDriverKind,
@@ -11,6 +13,7 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { useSwarmTabStore } from "~/swarmTabStore";
 import { fakeTimers, render } from "../../../test/render";
 import { SwarmTabViewContent } from "./SwarmTabView";
@@ -313,7 +316,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await page.getByRole("button", { name: "Save" }).click();
   expect(onUpdateBrief).toHaveBeenCalledWith("Ship release telemetry and stabilize CI.");
 
-  // Quota tab: SVG chart, relative reset countdown, read-only 5h pacing note, model bucket hints/note, and live limit update callback
+  // Quota tab: readings and changes across providers share one draft.
   await page.getByRole("button", { name: "Quota" }).click();
   await expect.element(page.getByRole("img", { name: "Quota burn" })).toBeVisible();
   const refreshQuotasButton = page.getByRole("button", { name: "Refresh", exact: true });
@@ -324,17 +327,34 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await refreshQuotasButton.click();
   expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
   await expect.element(page.getByText("Resets in 2d 5h")).toBeVisible();
-  await expect.element(page.getByText("5h session: 42% (pacing only)")).toBeVisible();
+  await expect.element(page.getByText("5h session: 42% used")).toBeVisible();
   await expect.element(page.getByText("Primary: gpt-5.4-mini")).toBeVisible();
   await expect.element(page.getByText(/Prefer Primary models for workers\./)).toBeVisible();
   const softCapInput = page.getByLabelText("Soft cap (%)").first();
   await softCapInput.click();
   await softCapInput.fill("55");
   await userEvent.keyboard("{Enter}");
+  const softMarker = page.getByRole("slider", { name: "Soft limit" });
+  await userEvent.dragAndDrop(softMarker, page.getByRole("slider", { name: "Hard limit" }), {
+    steps: 8,
+  });
+  await expect.element(softCapInput).toHaveValue(75);
+  await softCapInput.fill("50");
+  softMarker.element().focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(softCapInput).toHaveValue(51);
+  await page.getByRole("switch", { name: "Allow Claude in swarm" }).click();
+  expect(onUpdateLimits).not.toHaveBeenCalled();
+  using confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  await page.getByRole("button", { name: "Compute" }).click();
+  expect(confirm).toHaveBeenCalledOnce();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  expect(onUpdateLimits).toHaveBeenCalledTimes(1);
   expect(onUpdateLimits).toHaveBeenCalledWith(
     expect.objectContaining({
       providerQuotas: expect.objectContaining({
-        codex: expect.objectContaining({ enabled: true, softLimitPercent: 55 }),
+        codex: expect.objectContaining({ enabled: true, softLimitPercent: 51 }),
+        claude: expect.objectContaining({ enabled: true }),
       }),
     }),
   );
@@ -406,6 +426,129 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     .first()
     .click();
   expect(onOpenChat).toHaveBeenCalledWith(ThreadId.make("child-thread-1"));
+});
+
+it("keeps live settings and drops a completed burn while drafting a targeted burn", async () => {
+  using _tabStore = cleanSwarmTabStore();
+  using _timers = fakeTimers();
+  vi.setSystemTime(TEST_NOW);
+  const base = makeFixtureSnapshot();
+  const { codex, claude } = base.swarm.limits.providerQuotas;
+  const resetsAt = base.quotas[0]!.weeklyResetsAt!;
+  const burnTarget = { accountKey: "old", resetsAt };
+  const target = {
+    key: "new",
+    email: "alpha@example.com",
+    label: "Alpha",
+    weeklyUsedPercent: 97,
+    weeklyResetsAt: resetsAt,
+    sessionUsedPercent: 98,
+    resetCreditExpiresAt: resetsAt,
+  };
+  const pool = {
+    ...base.quotas[0]!,
+    burnStopPercent: 99,
+    accounts: [
+      { ...target, key: "full", email: "bravo@example.com", weeklyUsedPercent: 99 },
+      target,
+    ],
+  };
+  const enabled = { ...claude!, enabled: true };
+  const snapshot: SwarmSnapshot = {
+    ...base,
+    swarm: {
+      ...base.swarm,
+      limits: {
+        ...base.swarm.limits,
+        providerQuotas: { codex: codex!, claude: { ...enabled, burnTarget } },
+      },
+    },
+    quotas: [
+      pool,
+      {
+        ...base.quotas[1]!,
+        enabled: true,
+        state: "ok",
+        accounts: [{ ...target, key: "old", email: "charlie@example.com" }],
+        burnActive: true,
+        burnTarget,
+        burnPaused: "session",
+      },
+    ],
+  };
+  const onUpdateLimits = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const threadRef = scopeThreadRef(EnvironmentId.make("swarm-test"), base.swarm.rootThreadId);
+  const panels = useRightPanelStore.getState();
+  panels.ensureSwarmSurface(threadRef, base.swarm.id, threadRef.threadId, { activate: true });
+  using _panel = { [Symbol.dispose]: () => panels.removeThread(threadRef) };
+  const view = (data: SwarmSnapshot) => (
+    <div style={{ width: 960, height: 640 }}>
+      <SwarmTabViewContent
+        threadRef={threadRef}
+        snapshot={data}
+        onControl={async () => {}}
+        onUpdateLimits={onUpdateLimits}
+        onUpdateBrief={async () => {}}
+        onCreateChannel={async () => {}}
+        onPostMessage={async () => {}}
+        onCreateTask={async () => {}}
+        onUpdateTask={async () => {}}
+        onAddComment={async () => {}}
+        onOpenChat={() => {}}
+      />
+    </div>
+  );
+  await using screen = await render(view(snapshot));
+  await page.getByRole("button", { name: "Quota" }).click();
+  await expect.element(page.getByText("Waiting for 5h reset")).toBeVisible();
+  expect(screen.container.textContent).not.toContain(target.email);
+  await page.getByRole("button", { name: "Toggle account email visibility" }).nth(1).click();
+  await expect.element(page.getByText(target.email)).toBeVisible();
+  await page.getByRole("button", { name: "Disable provider" }).click();
+  await expect.element(page.getByRole("button", { name: "Burn BE until reset" })).toBeDisabled();
+  await page.getByRole("button", { name: "Burn AE until reset" }).click();
+  await expect.element(page.getByRole("slider", { name: "Soft limit" })).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText("Burn stops at 99% used").first()).toBeVisible();
+  await page.getByRole("button", { name: "Disable provider" }).first().click();
+  expect(onUpdateLimits).not.toHaveBeenCalled();
+  using confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  panels.activateMainChat(threadRef);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef)
+      .activeMainSurfaceId,
+  ).toBe(`swarm:${base.swarm.id}`);
+  const limits = {
+    compute: { maxCpuPercent: 55, maxMemoryPercent: 80 },
+    providerQuotas: { codex: { ...codex!, hardLimitPercent: 81 }, claude: claude! },
+  };
+  await screen.rerender(
+    view({
+      ...base,
+      swarm: { ...base.swarm, limits },
+      quotas: [{ ...pool, weeklyUsedPercent: 52 }, base.quotas[1]!],
+    }),
+  );
+  await expect.element(page.getByText("52.0% used", { exact: false })).toBeVisible();
+  const save = page.getByRole("button", { name: "Save changes" });
+  await save.click();
+  await expect.element(page.getByText("Could not save quota changes. Try again.")).toBeVisible();
+  await save.click();
+  expect(onUpdateLimits).toHaveBeenLastCalledWith({
+    ...limits,
+    providerQuotas: {
+      codex: {
+        ...limits.providerQuotas.codex,
+        burnTarget: { accountKey: "new", resetsAt, afterBurn: "disable" },
+      },
+      claude,
+    },
+  });
+  await expect.element(save).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Burn all subscriptions" }).click();
+  await page.getByRole("button", { name: "Discard" }).click();
+  expect(onUpdateLimits).toHaveBeenCalledTimes(2);
+  await expect.element(save).not.toBeInTheDocument();
 });
 
 it("wraps long unbroken text without horizontal overflow across swarm tab panels", async () => {
