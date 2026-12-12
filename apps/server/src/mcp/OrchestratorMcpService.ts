@@ -76,7 +76,6 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -1070,11 +1069,11 @@ function threadPullRequests(
   };
 }
 
-// Awaited background work keeps a thread live after its turn ends, as auto-settle and the sidebar treat it.
+// Match the swarm snapshot while a worker still has a background command or monitor.
 function threadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThreadListItem["status"] {
   if (shell.activityRunStatus != null) return shell.activityRunStatus;
   if (shell.status === "failed") return shell.status;
-  return backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+  return shell.status !== "running" && (shell.pendingBackgroundTasks?.length ?? 0) > 0
     ? "waiting"
     : shell.status;
 }
@@ -1792,6 +1791,19 @@ const make = Effect.gen(function* () {
         rawThreadId,
         `Thread ${rawThreadId} is no longer available.`,
       );
+    }
+    if (parent && hasSwarmAdvisorTag(parent.thread.tags)) {
+      const swarmId = extractSwarmIdFromTags(parent.thread.tags);
+      if (
+        !swarmId ||
+        !shell.tags?.includes(swarmTagForId(swarmId)) ||
+        shell.projectId !== parent.thread.projectId
+      ) {
+        return yield* failure(
+          "capability_denied",
+          "The Advisor can only read threads in its own swarm.",
+        );
+      }
     }
     const input = { projectId: shell.projectId, threadId: shell.id };
     // Acknowledging a caller's child-task result matches it against every run and transfer.

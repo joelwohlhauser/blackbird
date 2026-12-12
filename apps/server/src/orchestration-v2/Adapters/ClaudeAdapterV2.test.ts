@@ -577,12 +577,12 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     const threadId = ThreadId.make("thread-claude-mcp-advisor-read-only");
     const mcpSession = mcpSessionFor(threadId);
     const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
-      mcpSession,
+      mcpSession: { ...mcpSession, allowReadOnlySwarmBoardTools: true },
       readOnlySandbox: true,
       allowedTools: [...ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS],
-      extraMcpAllowedTools: ["mcp__t3-code__t3_board", "mcp__t3-code__t3_swarm"],
     });
 
+    assert.include(overrides.allowedTools ?? [], "mcp__blackbird__thread_read");
     assert.include(overrides.allowedTools ?? [], rebrand("mcp__t3-code__t3_board"));
     assert.include(overrides.allowedTools ?? [], rebrand("mcp__t3-code__t3_swarm"));
     assert.isFalse(

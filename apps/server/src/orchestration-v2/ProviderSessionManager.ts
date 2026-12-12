@@ -876,6 +876,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  localOnly: allowReadOnlySwarmBoardTools,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

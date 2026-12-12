@@ -21,6 +21,7 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly localOnly?: boolean;
 }
 
 export interface McpIssuedCredential {
@@ -129,6 +130,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
+        ...(request.localOnly ? { linkedEnvironments: false } : {}),
         thread: {
           threadId: ThreadId.make(request.threadId),
           providerSessionId,

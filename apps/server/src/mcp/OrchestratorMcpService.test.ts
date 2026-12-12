@@ -23,6 +23,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  SWARM_ADVISOR_TAG,
   SWARM_ROOT_TAG,
   SwarmId,
   ThreadId,
@@ -4666,6 +4667,16 @@ describe("OrchestratorMcpService thread stop", () => {
           runtimeRequests: [],
         } as unknown as OrchestrationV2ThreadProjection;
 
+        const advisorId = ThreadId.make("thread-advisor");
+        const advisor = {
+          ...workerProjection,
+          thread: {
+            ...workerProjection.thread,
+            id: advisorId,
+            tags: [swarmTagForId(swarmId), SWARM_ADVISOR_TAG],
+          },
+        };
+        const outside = ThreadId.make("thread-unrelated");
         const sentTo: Array<ThreadId> = [];
         const readPagesFor: Array<ThreadId> = [];
         const interrupted: Array<ThreadId> = [];
@@ -4675,14 +4686,22 @@ describe("OrchestratorMcpService thread stop", () => {
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: (threadId) =>
-              Effect.succeed(threadId === rootThreadId ? rootProjection : workerProjection),
+              Effect.succeed(
+                threadId === advisorId
+                  ? advisor
+                  : threadId === rootThreadId
+                    ? rootProjection
+                    : workerProjection,
+              ),
             getThreadShell: (threadId) =>
               Effect.succeed(
                 threadId === rootThreadId
                   ? rootShell
                   : threadId === workerThreadId
                     ? workerShell
-                    : null,
+                    : threadId === outside
+                      ? { ...workerShell, id: outside, tags: [] }
+                      : null,
               ),
             readShellSnapshot: () =>
               Effect.succeed(
@@ -4723,7 +4742,7 @@ describe("OrchestratorMcpService thread stop", () => {
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
         );
 
-        const scope: McpInvocationScope = {
+        const scope = {
           environmentId: EnvironmentId.make("environment:swarm-short"),
           requestNamespace: "provider-session:swarm-short",
           thread: {
@@ -4734,7 +4753,7 @@ describe("OrchestratorMcpService thread stop", () => {
           client: undefined,
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
-        };
+        } satisfies McpInvocationScope;
 
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -4750,6 +4769,12 @@ describe("OrchestratorMcpService thread stop", () => {
           });
           assert.equal(read.thread.threadId, workerThreadId);
 
+          const audit = { ...scope, thread: { ...scope.thread, threadId: advisorId } };
+          const worker = yield* service.readThread(audit, { threadId: workerThreadId });
+          assert.equal(worker.thread.threadId, workerThreadId);
+          const denied = yield* Effect.flip(service.readThread(audit, { threadId: outside }));
+          assert.equal(denied.code, "capability_denied");
+
           const int = yield* service.interruptThread(scope, {
             threadId: ThreadId.make("W-1"),
             clientRequestId: "int-w1",
@@ -4758,7 +4783,7 @@ describe("OrchestratorMcpService thread stop", () => {
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
 
         assert.deepEqual(sentTo, [workerThreadId]);
-        assert.deepEqual(readPagesFor, [workerThreadId]);
+        assert.deepEqual(readPagesFor, [workerThreadId, workerThreadId]);
         assert.deepEqual(interrupted, [workerThreadId]);
       }),
   );

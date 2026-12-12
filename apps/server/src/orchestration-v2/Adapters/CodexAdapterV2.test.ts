@@ -3093,6 +3093,34 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it("pre-approves only the Advisor's Blackbird tools without enabling direct delegation", () => {
+    const threadId = ThreadId.make("thread-advisor");
+    const params = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId,
+      mcpSession: {
+        environmentId: EnvironmentId.make("env-1"),
+        threadId,
+        providerSessionId: "sess-1",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:42000/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        isolateExternalMcpServers: true,
+        allowReadOnlySwarmBoardTools: true,
+      },
+    });
+    const servers = params.config.mcp_servers as Record<string, Record<string, unknown>>;
+    assert.deepInclude(servers.blackbird, {
+      enabled_tools: ["board", "swarm", "thread_read"],
+      tools: {
+        board: { approval_mode: "approve" },
+        swarm: { approval_mode: "approve" },
+        thread_read: { approval_mode: "approve" },
+      },
+    });
+    assert.equal(servers["blackbird-direct"]?.enabled, false);
+  });
+
   it("replaces top-level mcp_servers and explicitly disables every inherited external server when isolateExternalMcpServers is true", () => {
     const params = CodexAdapterV2.codexThreadRuntimeParams({
       threadId: ThreadId.make("thread-codex-advisor-isolated"),

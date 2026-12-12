@@ -1767,6 +1767,7 @@ const CODEX_ISOLATED_ALLOWED_MCP_SERVERS: ReadonlySet<string> = new Set([
   BLACKBIRD_MCP_SERVER,
   CODEX_T3_DIRECT_MCP_SERVER,
 ]);
+const CODEX_ADVISOR_TOOLS = McpProviderSession.SWARM_ADVISOR_TOOLS.map(agentToolName);
 const CODEX_DIRECT_ONLY_T3_TOOLS = McpProviderSession.CODEX_DIRECT_ONLY_T3_TOOLS.map(agentToolName);
 const decodeCodexNonEmptyCwd = Schema.decodeEffect(Schema.NonEmptyString);
 
@@ -1821,6 +1822,7 @@ export function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const advisor = mcpSession?.allowReadOnlySwarmBoardTools === true;
   const isolateExternalMcp = mcpSession?.isolateExternalMcpServers === true;
   const disabledExternalServers = isolateExternalMcp
     ? Array.from(
@@ -1863,7 +1865,14 @@ export function codexThreadRuntimeParams(input: {
                 [BLACKBIRD_MCP_SERVER]: {
                   ...t3Server,
                   enabled: true,
-                  disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                  ...(advisor
+                    ? {
+                        enabled_tools: CODEX_ADVISOR_TOOLS,
+                        tools: Object.fromEntries(
+                          CODEX_ADVISOR_TOOLS.map((name) => [name, { approval_mode: "approve" }]),
+                        ),
+                      }
+                    : { disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS }),
                 },
                 [CODEX_T3_DIRECT_MCP_SERVER]: {
                   ...t3Server,
@@ -1871,7 +1880,7 @@ export function codexThreadRuntimeParams(input: {
                     ...t3Server.http_headers,
                     [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
                   },
-                  enabled: true,
+                  enabled: !advisor,
                   enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
                   omit_tools_from: ["code_mode", "deferred"],
                 },

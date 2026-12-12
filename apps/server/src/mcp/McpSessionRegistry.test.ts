@@ -44,6 +44,7 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
     const issued = yield* registry.issue({
       threadId,
       providerInstanceId: ProviderInstanceId.make("codex"),
+      localOnly: true,
       capabilities: new Set(["preview"]),
     });
     expect(issued.config.endpoint).toBe("http://127.0.0.1:43123/mcp");
@@ -52,6 +53,7 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
 
     const resolved = yield* registry.resolve(token);
     expect(resolved?.thread.threadId).toBe(threadId);
+    expect(resolved?.linkedEnvironments).toBe(false);
     expect(resolved?.capabilities).toEqual(
       new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
     );

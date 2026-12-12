@@ -3092,7 +3092,6 @@ export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
-  readonly extraMcpAllowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
@@ -3104,9 +3103,11 @@ export function claudeMcpQueryOverrides(input: {
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   const mcpAllowedTools = (
-    input.readOnlySandbox
-      ? [...CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS, ...(input.extraMcpAllowedTools ?? [])]
-      : [CLAUDE_T3_MCP_TOOL_WILDCARD]
+    session.allowReadOnlySwarmBoardTools
+      ? McpProviderSession.SWARM_ADVISOR_TOOLS.map((tool) => `mcp__t3-code__${tool}`)
+      : input.readOnlySandbox
+        ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+        : [CLAUDE_T3_MCP_TOOL_WILDCARD]
   ).map(rebrand);
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
@@ -15022,11 +15023,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpSession,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
-            ...(hasSwarmAdvisorTag(turnInput.appThread.tags)
-              ? {
-                  extraMcpAllowedTools: ["mcp__t3-code__t3_board", "mcp__t3-code__t3_swarm"],
-                }
-              : {}),
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),

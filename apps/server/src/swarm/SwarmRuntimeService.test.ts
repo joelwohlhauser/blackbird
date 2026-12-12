@@ -2905,7 +2905,7 @@ it.effect(
             );
             assert.equal(launched1.length, 1);
             const adv1 = launched1[0]!;
-            assert.equal(adv1.interactionMode, "plan");
+            assert.equal(adv1.interactionMode, "default");
             assert.equal(adv1.runtimeMode, "approval-required");
             assert.deepEqual(adv1.modelSelection, {
               instanceId: ProviderInstanceId.make("codex"),
@@ -3143,6 +3143,11 @@ it.effect(
               }),
               ...list,
             ]);
+            yield* Ref.update(h.threadMessagesByThreadRef, (map) =>
+              new Map(map).set(spawnedWorktreeWorker.threadId, [
+                { role: "assistant", text: "Verified the shared harness." },
+              ]),
+            );
             yield* runtime.runAdvisor(swarmId, { trigger: "manual" });
             const launched2 = (yield* Ref.get(h.launchedInputsRef)).filter((l) =>
               l.tags.includes(SWARM_ADVISOR_TAG),
@@ -3155,6 +3160,7 @@ it.effect(
               "Workspace layout: git=yes, swarm worktrees=1, top-level: notes/ (2), tasks/ (1), README.md",
             );
             assert.include(adv2.initialMessageText, "1 cancelled.");
+            assert.include(adv2.initialMessageText, "Verified the shared harness.");
             assert.include(
               adv2.initialMessageText,
               "[cancelled, medium, timeout=30m, lifespan=0m]",
@@ -3197,7 +3203,7 @@ it.effect(
               next.set(adv2.threadId, [
                 {
                   role: "assistant",
-                  text: "Swarm is healthy and converging cleanly; no advice needed.",
+                  text: "SILENT: Swarm is healthy and converging cleanly.",
                 },
               ]);
               return next;
@@ -3552,7 +3558,10 @@ it.effect(
         yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
           const next = new Map(map);
           next.set(finishedAdvisorThreadId, [
-            { role: "assistant", text: "Swarm is healthy; no advice needed." },
+            {
+              role: "assistant",
+              text: "Two workers own the same work.\nADVICE: Consolidate the two overlapping tasks.",
+            },
           ]);
           return next;
         });
@@ -3567,7 +3576,13 @@ it.effect(
             assert.equal(snap.advisorRuns?.length, 1);
             assert.equal(snap.advisorRuns?.[0]?.threadId, finishedAdvisorThreadId);
             assert.equal(snap.advisorRuns?.[0]?.status, "completed");
-            assert.equal(snap.advisorRuns?.[0]?.outcome, "silent");
+            assert.equal(snap.advisorRuns?.[0]?.outcome, "posted");
+            assert.isDefined(snap.advisorRuns?.[0]?.postedMessageId);
+            assert.isTrue(
+              (yield* Ref.get(h.sendsRef)).some((send) =>
+                send.text.includes("Consolidate the two overlapping tasks."),
+              ),
+            );
             assert.include(yield* Ref.get(h.registeredSwarmThreadsRef), finishedAdvisorThreadId);
           }),
         );
@@ -3631,7 +3646,7 @@ it.effect(
         });
         yield* Ref.update(h.threadMessagesByThreadRef, (map) => {
           const next = new Map(map);
-          next.set(advisorThreadId, [{ role: "assistant", text: "Swarm looks healthy." }]);
+          next.set(advisorThreadId, [{ role: "assistant", text: "SILENT: Swarm looks healthy." }]);
           return next;
         });
 
@@ -3669,7 +3684,11 @@ it.effect(
     }),
 );
 
-it.effect("marks empty or tool-aborted Advisor runs as failed instead of silent", () =>
+it.effect.each([
+  "",
+  "Stopped because tool access was denied.",
+  "SILENT: Preliminary assessment.\nBLOCKED: Worker reads denied.",
+])("fails an aborted Advisor audit without a single verdict (%s)", (answer) =>
   Effect.gen(function* () {
     const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
     const h = makeRuntimeHarness({ domainEventsQueue });
@@ -3692,7 +3711,9 @@ it.effect("marks empty or tool-aborted Advisor runs as failed instead of silent"
           l.tags.includes(SWARM_ADVISOR_TAG),
         )!;
 
-        // Simulate Antigravity cancelling an approval and ending the run with zero assistant text.
+        yield* Ref.update(h.threadMessagesByThreadRef, (map) =>
+          new Map(map).set(adv.threadId, [{ role: "assistant", text: answer }]),
+        );
         yield* Ref.update(h.threadTurnItemsByThreadRef, (map) => {
           const next = new Map(map);
           next.set(adv.threadId, [
