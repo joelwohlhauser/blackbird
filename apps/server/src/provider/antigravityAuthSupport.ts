@@ -1,7 +1,11 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
 
-import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";
+import type {
+  AntigravityAuthMethod,
+  ProviderInstanceId,
+  SwarmRoleContext,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
@@ -21,6 +25,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityUserSkillDirectories,
+  discoverAntigravitySkills,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
 
@@ -448,6 +453,50 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+export const swarmAntigravityProfile = Effect.fn("swarmAntigravityProfile")(function* (
+  profile: AntigravityProfile,
+  context: SwarmRoleContext,
+  userHome: string,
+  cwd: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const geminiHome = yield* fs.makeTempDirectoryScoped({ prefix: "swarm-gemini-" });
+  const linkDirectory = (target: string, link: string) =>
+    Effect.tryPromise({
+      try: () => NodeFSP.symlink(target, link, profile.platform === "win32" ? "junction" : "dir"),
+      catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
+    });
+  // agy stores its sign-in and native session history together under the app-data directory.
+  yield* linkDirectory(profile.acpDirectory, path.join(geminiHome, "antigravity-acp"));
+  if (context.personalInstructions) {
+    for (const name of ["AGENTS.md", "GEMINI.md"]) {
+      const source = path.join(userHome, ".gemini", name);
+      if (yield* fs.exists(source)) yield* fs.copyFile(source, path.join(geminiHome, name));
+    }
+  }
+  if (context.skills.length) {
+    const skills = yield* discoverAntigravitySkills({
+      cwd,
+      userHome,
+      profileDirectory: profile.geminiHome,
+    });
+    const [folder] = antigravityUserSkillDirectories(path, geminiHome);
+    yield* fs.makeDirectory(folder, { recursive: true });
+    for (const skill of skills) {
+      if (
+        skill.enabled &&
+        skill.path &&
+        context.skills.includes(skill.name) &&
+        /^[\w-]+$/.test(skill.name)
+      ) {
+        yield* linkDirectory(path.dirname(skill.path), path.join(folder, skill.name));
+      }
+    }
+  }
+  return { ...profile, geminiHome };
+});
+
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -455,6 +504,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly skipUserConfig?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -571,6 +621,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         authSupportError("The Antigravity profile settings could not be written."),
       ),
     );
+  if (input.skipUserConfig) return profile;
   yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });

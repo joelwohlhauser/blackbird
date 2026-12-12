@@ -1169,7 +1169,7 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy = resolvedPolicy.success;
+      const requestedPolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -1262,7 +1262,7 @@ export const layer: Layer.Layer<
           threadId: projection.thread.id,
           providerSessionId,
           modelSelection: run.modelSelection,
-          runtimePolicy: resolvedRuntimePolicy,
+          runtimePolicy: requestedPolicy,
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(existingSessionProjection === undefined
             ? {}
@@ -1297,6 +1297,9 @@ export const layer: Layer.Layer<
         return;
       }
       const session = sessionResult.success;
+      const resolvedRuntimePolicy = session.retainedPolicy
+        ? { ...requestedPolicy, ...session.retainedPolicy }
+        : requestedPolicy;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.

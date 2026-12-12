@@ -133,6 +133,7 @@ export interface IdAllocatorV2Derive {
   readonly providerSession: (input: {
     readonly providerInstanceId: ProviderInstanceId;
     readonly pool?: "shared" | "swarm" | undefined;
+    readonly threadId?: ThreadId;
   }) => ProviderSessionId;
   readonly delegatedTaskNode: (input: { readonly commandId: CommandId }) => NodeId;
   readonly delegatedTaskThread: (input: { readonly commandId: CommandId }) => ThreadId;
@@ -291,6 +292,7 @@ export const derive: IdAllocatorV2Derive = {
         "provider-session",
         "provider-instance",
         input.providerInstanceId,
+        ...(input.threadId ? [input.threadId] : []),
         input.pool ?? "shared",
       ),
     ),

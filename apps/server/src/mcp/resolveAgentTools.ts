@@ -9,6 +9,7 @@ import {
   type ServerProvider,
   type ServerSettings,
   type ThreadToolOverrides,
+  type SwarmRoleContext,
 } from "@t3tools/contracts";
 import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -24,13 +25,12 @@ export function resolveAgentTools(
   settings: ServerSettings,
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
+  context?: SwarmRoleContext,
 ): McpProviderSessionTools {
-  const effective = applyThreadToolOverrides(
-    resolveProjectSettings(settings, projectId).settings,
-    threadOverrides,
-  );
+  const project = resolveProjectSettings(settings, projectId).settings;
+  const effective = context ? project : applyThreadToolOverrides(project, threadOverrides);
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
-    .filter(([, server]) => server.enabled)
+    .filter(([name, server]) => server.enabled && (!context || context.mcpServers.includes(name)))
     .map(([name, server]) => ({ name, transport: server.transport }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   return agentTools(servers, effective.disabledSkills);

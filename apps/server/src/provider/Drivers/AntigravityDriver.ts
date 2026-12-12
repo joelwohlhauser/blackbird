@@ -62,6 +62,7 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  swarmAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -607,6 +608,7 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
+      context?: import("@t3tools/contracts").SwarmRoleContext,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -635,7 +637,8 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
-      const profile = yield* prepareAntigravityProfile({
+      const baseProfile = yield* prepareAntigravityProfile({
+        skipUserConfig: !!context,
         profileDirectory,
         baseEnv: processEnvironment,
         auth,
@@ -655,8 +658,23 @@ export const AntigravityDriver: ProviderDriver<
             : cause,
         ),
       );
+      const profile = context
+        ? yield* swarmAntigravityProfile(baseProfile, context, userHome, cwd).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: "Could not isolate the Antigravity swarm profile.",
+                  cause,
+                }),
+            ),
+          )
+        : baseProfile;
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
+      const profileMcpNames = yield* readAntigravityProfileMcpNames(profile.geminiHome).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.orElseSucceed((): ReadonlyArray<string> => []),
@@ -751,6 +769,7 @@ export const AntigravityDriver: ProviderDriver<
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
+        runtimeInput.runtimePolicy?.swarmContext,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,

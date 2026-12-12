@@ -22,6 +22,7 @@ export interface McpCredentialRequest {
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
   readonly localOnly?: boolean;
+  readonly swarmRole?: McpInvocationContext.McpThreadCaller["swarmRole"];
 }
 
 export interface McpIssuedCredential {
@@ -136,6 +137,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
+          ...(request.swarmRole ? { swarmRole: request.swarmRole } : {}),
         },
         client: undefined,
         capabilities: new Set<McpInvocationContext.McpCapability>([

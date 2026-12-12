@@ -1780,6 +1780,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         environmentId,
         requestNamespace: token,
         thread: {
+          ...(token === "workerToken" ? { swarmRole: "worker" as const } : {}),
           threadId: ThreadId.make(`thread-${token}`),
           providerSessionId: token,
           providerInstanceId: ProviderInstanceId.make("copilot"),
@@ -1791,6 +1792,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const scopes = new Map([
         ["deferringToken", scopeFor("deferringToken")],
         ["proxyToken", scopeFor("proxyToken")],
+        ["workerToken", scopeFor("workerToken")],
         ["otherToken", scopeFor("otherToken")],
       ]);
       const tool = (name: string, description: string) =>
@@ -1964,6 +1966,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           };
         });
 
+      const worker = yield* session("workerToken", "deferred-proxy");
+      expect(yield* worker.listed).toEqual([]);
+      expect(yield* worker.call("delegate_task", {})).toHaveProperty("error");
+      expect(
+        yield* worker.call("tool_call", { name: "schedule_task", arguments: {} }),
+      ).toHaveProperty("error");
       const deferring = yield* session("deferringToken", "deferred");
       const proxying = yield* session("proxyToken", "deferred-proxy");
       const other = yield* session("otherToken");

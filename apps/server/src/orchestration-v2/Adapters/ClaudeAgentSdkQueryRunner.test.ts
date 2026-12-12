@@ -173,6 +173,36 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
   }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
 );
 
+it.effect(
+  "sends unlisted slash commands as literal text while preserving selected skills and compaction",
+  () =>
+    Effect.gen(function* () {
+      const querySpy = vi
+        .spyOn(ClaudeSdk, "query")
+        .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+      yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+      const runner = yield* ClaudeAgentSdkQueryRunner;
+      const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+      const session = yield* runner.open({
+        ...resumedMcpQueryInput,
+        options: { ...options, skills: ["review"] },
+      });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+      const prompt = querySpy.mock.calls[0]![0].prompt;
+      if (typeof prompt === "string") throw new Error("Expected streaming input");
+      const messages = prompt[Symbol.asyncIterator]();
+      for (const text of ["/hidden task", "/review task", "/compact"]) {
+        yield* session.offer({
+          type: "user",
+          message: { role: "user", content: [{ type: "text", text }] },
+          parent_tool_use_id: null,
+        });
+        const delivered = yield* Effect.promise(() => messages.next());
+        assert.equal(delivered.value.client_composed, text === "/hidden task" ? true : undefined);
+      }
+    }).pipe(Effect.provide(realQueryRunner)),
+);
+
 it.effect("reopens a stalled MCP registration before delivering the resumed prompt", () =>
   Effect.gen(function* () {
     const registrationStarted = Promise.withResolvers<void>();

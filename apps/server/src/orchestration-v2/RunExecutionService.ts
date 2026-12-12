@@ -2322,8 +2322,15 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
-        const baseInstructions = yield* agentInstructions.read;
-        const instructions = [baseInstructions, swarm?.context, swarm?.summary]
+        const roleContext = input.runtimePolicy.swarmContext;
+        const baseInstructions = yield* agentInstructions.read(roleContext);
+        const standing = roleContext?.instructions.trim();
+        const instructions = [
+          baseInstructions,
+          swarm?.context,
+          swarm?.summary,
+          standing && "# Standing swarm instructions\n\n" + standing,
+        ]
           .filter(Boolean)
           .join("\n\n");
         const isSwarmAdvisorThread =

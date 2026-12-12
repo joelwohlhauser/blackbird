@@ -504,6 +504,18 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
+      const swarm = input.runtimePolicy.swarmContext;
+      const instructionFiles: string[] = [];
+      if (swarm?.personalInstructions) {
+        const home = options.environment?.HOME || (yield* HostProcess.HomeDirectory);
+        instructionFiles.push(
+          path.join(
+            options.environment?.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent"),
+            "AGENTS.md",
+          ),
+        );
+      }
+      if (swarm?.projectInstructions) instructionFiles.push(path.join(cwd, "AGENTS.md"));
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -550,10 +562,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return yield* Effect.gen(function* () {
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
+            swarmSkillPaths: swarm
+              ? (swarm.skillPaths ?? []).filter((file) => path.isAbsolute(file))
+              : undefined,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             environment: {
               ...options.environment,
               T3CODE_THREAD_ID: input.threadId,
+              ...(input.runtimePolicy.swarmContext ? { T3_PI_SWARM: "1" } : {}),
               ...(mcpSession?.allowReadOnlySwarmBoardTools === true
                 ? { T3_PI_ALLOW_SWARM_BOARD_TOOLS: "1" }
                 : {}),
@@ -3601,8 +3617,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 ? yield* resolvePromptPayload(
                     promptWithAgentInstructions({
                       prompt: turnInput.message.text,
-                      runOrdinal: turnInput.runOrdinal,
-                      agentInstructions: turnInput.agentInstructions,
+                      runOrdinal: turnInput.runtimePolicy.swarmContext ? 1 : turnInput.runOrdinal,
+                      agentInstructions: swarm
+                        ? [
+                            ...(yield* Effect.forEach(instructionFiles, (file) =>
+                              fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => "")),
+                            )),
+                            turnInput.agentInstructions,
+                          ]
+                            .filter(Boolean)
+                            .join("\n\n")
+                        : turnInput.agentInstructions,
                     }),
                     turnInput.message.attachments,
                   )

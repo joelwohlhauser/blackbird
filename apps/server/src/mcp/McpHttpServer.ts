@@ -1632,16 +1632,26 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
 /**
  * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)
  * lists only its core set (plus any tools dynamically loaded in `deferred` mode).
- * Calls are never gated, and every other client lists everything except `tool_search`/`tool_call`.
+ * Swarm credentials also restrict invocation, including direct calls outside the listed set.
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
-      if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const caller = Option.getOrUndefined(scope)?.thread;
+      if (caller?.swarmRole) {
+        const name = agentToolName(target);
+        return (
+          name === "board" ||
+          name === "swarm" ||
+          (caller.swarmRole === "advisor" && name === "thread_read") ||
+          (caller.swarmRole === "orchestrator" && name === "thread_send")
+        );
+      }
+      if (method !== "tools/list") return true;
+      const providerSessionId = caller?.providerSessionId;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&

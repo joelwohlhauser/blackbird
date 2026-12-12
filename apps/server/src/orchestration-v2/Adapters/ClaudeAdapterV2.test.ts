@@ -35,6 +35,7 @@ import {
   ChatImageAttachment,
   CheckpointId,
   ClaudeSettings,
+  DEFAULT_SWARM_CONTEXT,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -592,6 +593,67 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.isFalse(overrides.allowedTools?.includes("Bash"));
     assert.isFalse(overrides.allowedTools?.includes("Edit"));
   });
+
+  it.each([
+    [false, false, ["**"]],
+    [false, true, ['"/config/claude [work]"/**']],
+    [true, false, ['!"/config/claude [work]"/**']],
+    [true, true, []],
+  ] as const)(
+    "filters Claude memory independently of skills (personal %s, project %s)",
+    (personalInstructions, projectInstructions, excludes) => {
+      const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "swarm-worker",
+        resume: true,
+        cwd: "/workspace",
+        workspace: {
+          folders: [{ name: "docs", path: "/docs", isGitRepository: false }],
+          extraRoots: ["/docs"],
+        },
+        swarm: {
+          context: {
+            ...DEFAULT_SWARM_CONTEXT.shared,
+            role: "worker",
+            personalInstructions,
+            projectInstructions,
+            skills: ["review"],
+          },
+          configDir: "/config/claude [work]",
+          managedMcpConfig: false,
+        },
+        settings: {
+          ...DEFAULT_CLAUDE_SETTINGS,
+          launchArgs: "--mcp-config other.json --append-system-prompt Unrelated",
+        },
+        sdkSettings: { env: { ANTHROPIC_BASE_URL: "https://gateway.example.com" } },
+        agentInstructions: "Standing rules",
+        browserToolsAvailable: true,
+        deviceToolsAvailable: true,
+        agentFeedback: "auto",
+        mcpServers: T3_MCP_SERVERS,
+      });
+      assert.deepInclude(options.settings, {
+        claudeMdExcludes: [...excludes],
+        disableAllHooks: true,
+        disableClaudeAiConnectors: true,
+      });
+      assert.equal(
+        typeof options.settings === "object" && options.settings.env?.ANTHROPIC_BASE_URL,
+        "https://gateway.example.com",
+      );
+      assert.deepEqual(options.skills, ["review"]);
+      assert.isTrue(options.strictMcpConfig);
+      assert.isUndefined(options.extraArgs?.["mcp-config"]);
+      assert.isUndefined(options.hooks?.SubagentStart);
+      const prompt = (options.systemPrompt as { append: string }).append;
+      assert.include(prompt, "<workspace_folders>");
+      assert.include(prompt, "Standing rules");
+      assert.notInclude(prompt, "Unrelated");
+      assert.notInclude(prompt, "delegate_task");
+      assert.notInclude(prompt, "<pull_request_linking>");
+    },
+  );
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
@@ -1555,7 +1617,7 @@ describe("ClaudeAdapterV2 provider installation gate", () => {
 });
 
 describe("ClaudeAdapterV2 user tools", () => {
-  it.effect("opens the turn's query with the user's servers and skill switches", () =>
+  it.effect.each([false, true])("keeps selected servers and skill settings (swarm %s)", (swarm) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -1564,11 +1626,17 @@ describe("ClaudeAdapterV2 user tools", () => {
         const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "t3-claude-user-tools-",
         });
+        const skillDir = NodePath.join(attachmentsDir, "skills", "ambient");
+        yield* fileSystem.makeDirectory(skillDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          NodePath.join(skillDir, "SKILL.md"),
+          "---\nname: ambient\n---\nCheck the project.",
+        );
         let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
         const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
           instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
           settings: DEFAULT_CLAUDE_SETTINGS,
-          environment: {},
+          environment: { CLAUDE_CONFIG_DIR: attachmentsDir },
           attachmentsDir,
           fileSystem,
           path: yield* Path.Path,
@@ -1614,6 +1682,7 @@ describe("ClaudeAdapterV2 user tools", () => {
           endpoint: "http://127.0.0.1:43123/mcp",
           authorizationHeader: "Bearer secret-claude-token",
           browserToolsAvailable: true,
+          isolateExternalMcpServers: swarm,
           tools: {
             servers: [
               {
@@ -1625,16 +1694,22 @@ describe("ClaudeAdapterV2 user tools", () => {
             fingerprint: "a",
           },
         });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...CLAUDE_TEST_RUNTIME_POLICY,
+          swarmContext: swarm
+            ? { ...DEFAULT_SWARM_CONTEXT.shared, role: "worker", mcpServers: ["docs"] }
+            : undefined,
+        });
         const runtime = yield* adapter.openSession({
           threadId,
           providerSessionId: ProviderSessionId.make("provider-session-claude-user-tools"),
           modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          runtimePolicy,
         });
         const providerThread = yield* runtime.ensureThread({
           threadId,
           modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          runtimePolicy,
         });
         yield* runtime.startTurn(
           makeClaudeTestTurnInput({
@@ -1644,13 +1719,23 @@ describe("ClaudeAdapterV2 user tools", () => {
             attemptId: RunAttemptId.make("attempt-claude-user-tools"),
             text: "Hello.",
             attachments: [],
-            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+            runtimePolicy,
           }),
         );
 
         assert.deepInclude(openedOptions?.mcpServers ?? {}, {
           docs: { type: "stdio", command: "npx", args: ["docs-mcp"], env: {} },
         });
+        assert.isDefined(openedOptions?.mcpServers?.blackbird);
+        assert.deepEqual(openedOptions?.skills, swarm ? [] : undefined);
+        assert.equal(openedOptions?.strictMcpConfig !== undefined, swarm);
+        assert.equal(
+          yield* adapter.needsOwnTurn!({
+            text: "Use $ambient",
+            providerThreadId: providerThread.id,
+          }),
+          !swarm,
+        );
         const settings = openedOptions?.settings;
         assert.deepEqual(typeof settings === "object" ? settings.skillOverrides : undefined, {
           "grill-me": "off",

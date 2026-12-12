@@ -4,11 +4,25 @@ import {
   type ProjectId,
   type ServerSettings,
   type ThreadToolOverrides,
+  type SwarmRoleContext,
+  type ThreadId,
 } from "@t3tools/contracts";
 
+import * as Effect from "effect/Effect";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { makeSwarmContextReader } from "../swarm/SwarmThreadContext.ts";
 import type { McpGatewayUpstream } from "./McpGateway.ts";
 import { REFERENCE } from "./mcpEnvironmentReferences.ts";
 import { resolveAgentTools } from "./resolveAgentTools.ts";
+
+export const makeGatewayThreadReader = Effect.gen(function* () {
+  const projections = yield* ProjectionStoreV2;
+  const readContext = yield* makeSwarmContextReader;
+  return Effect.fn("McpGatewayPolicy.readThread")(function* (id: ThreadId) {
+    const thread = yield* projections.getThreadShell(id);
+    return thread && { ...thread, swarmContext: yield* readContext(thread) };
+  });
+});
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -63,6 +77,7 @@ const expandsTo = (configured: unknown, routed: unknown): boolean => {
 export const gatewayStillAllows = (
   settings: ServerSettings,
   thread: {
+    readonly swarmContext?: SwarmRoleContext | undefined;
     readonly projectId: ProjectId | null;
     readonly toolOverrides?: ThreadToolOverrides | undefined;
     readonly tags?: ReadonlyArray<string> | undefined;
@@ -77,9 +92,12 @@ export const gatewayStillAllows = (
   ) {
     return false;
   }
-  const server = resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers.find(
-    (candidate) => candidate.name === upstream.name,
-  );
+  const server = resolveAgentTools(
+    settings,
+    thread.projectId,
+    thread.toolOverrides,
+    thread.swarmContext,
+  ).servers.find((candidate) => candidate.name === upstream.name);
   if (server?.transport.type !== "http") return false;
   // The whole effective configuration, secrets included: a rotated or removed header or client
   // secret ends the route just as a new address does, so a route never outlives its credentials.
@@ -105,9 +123,12 @@ export const gatewayCandidate = (
   ) {
     return undefined;
   }
-  const server = resolveAgentTools(settings, thread.projectId, thread.toolOverrides).servers.find(
-    (candidate) => candidate.name === name,
-  );
+  const server = resolveAgentTools(
+    settings,
+    thread.projectId,
+    thread.toolOverrides,
+    thread.swarmContext,
+  ).servers.find((candidate) => candidate.name === name);
   return server?.transport.type === "http"
     ? { name: server.name, transport: server.transport }
     : undefined;

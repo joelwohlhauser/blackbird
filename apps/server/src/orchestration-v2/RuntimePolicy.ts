@@ -17,6 +17,9 @@ import * as Schema from "effect/Schema";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeSwarmContextReader } from "../swarm/SwarmThreadContext.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -142,16 +145,16 @@ export const layerFromProjectStore: Layer.Layer<
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
-    const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
+    const readContext = yield* makeSwarmContextReader;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const { managedPolicy } = settings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        const supportedRuntimeModes =
-          instance === undefined
-            ? undefined
-            : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        const snapshot = instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
+        const supportedRuntimeModes = snapshot?.supportedRuntimeModes;
         const cwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(
@@ -190,7 +193,28 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        let swarmContext: ProviderAdapter.ProviderAdapterV2RuntimePolicy["swarmContext"] =
+          yield* readContext(input.thread);
+        if (swarmContext?.skills.length) {
+          const current = yield* settings.getSettings.pipe(Effect.option);
+          const disabled = Option.isSome(current)
+            ? resolveProjectSettings(current.value, input.thread.projectId).settings.disabledSkills
+            : swarmContext.skills;
+          const skills = swarmContext.skills.filter((name) => !isSkillDisabled(disabled, name));
+          const catalog =
+            snapshot?.workspaceSnapshots?.find((item) => item.cwd === cwd)?.skills ??
+            snapshot?.skills ??
+            [];
+          swarmContext = {
+            ...swarmContext,
+            skills,
+            skillPaths: catalog
+              .filter((item) => item.enabled && skills.includes(item.name))
+              .map((item) => item.path),
+          };
+        }
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...(swarmContext ? { swarmContext } : {}),
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,

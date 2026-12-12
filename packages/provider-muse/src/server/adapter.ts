@@ -2232,7 +2232,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                       }) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
                   },
-                  ...(turnInput.runOrdinal === 1 && turnInput.agentInstructions
+                  ...((turnInput.runtimePolicy.swarmContext || turnInput.runOrdinal === 1) &&
+                  turnInput.agentInstructions
                     ? [
                         {
                           type: "text" as const,

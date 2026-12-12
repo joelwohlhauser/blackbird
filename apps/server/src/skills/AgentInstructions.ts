@@ -1,4 +1,4 @@
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, type SwarmRoleContext } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,8 +17,8 @@ import { resolveSkillSourcePath, skillsHomeDir } from "./skillSources.ts";
  * test runtimes free of a dependency they never exercise.
  */
 export class AgentInstructions extends Context.Reference<{
-  readonly read: Effect.Effect<string>;
-}>("t3/skills/AgentInstructions", { defaultValue: () => ({ read: Effect.succeed("") }) }) {}
+  readonly read: (context?: SwarmRoleContext) => Effect.Effect<string>;
+}>("t3/skills/AgentInstructions", { defaultValue: () => ({ read: () => Effect.succeed("") }) }) {}
 
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -34,13 +34,14 @@ const make = Effect.gen(function* () {
     );
 
   // Read per turn: a couple of small files, and edits apply to the next turn.
-  const read = Effect.fn("AgentInstructions.read")(function* () {
+  const read = Effect.fn("AgentInstructions.read")(function* (context?: SwarmRoleContext) {
+    if (context && !context.teamInstructions) return "";
     const sections: string[] = [];
     const settings = Option.getOrElse(
       yield* settingsService.getSettings.pipe(Effect.option),
       () => DEFAULT_SERVER_SETTINGS,
     );
-    if (bundledDir !== undefined && settings.autopilotEnabled)
+    if (!context && bundledDir !== undefined && settings.autopilotEnabled)
       sections.push(yield* readText(path.join(bundledDir, "AUTOPILOT.md")));
     for (const source of settings.skillSources) {
       if (source.instructions !== "inject") continue;
@@ -51,7 +52,10 @@ const make = Effect.gen(function* () {
     return sections.filter((section) => section.length > 0).join("\n\n");
   });
 
-  return { read: read().pipe(Effect.provideService(Path.Path, path)) };
+  return {
+    read: (context?: SwarmRoleContext) =>
+      read(context).pipe(Effect.provideService(Path.Path, path)),
+  };
 });
 
 export const layer = Layer.effect(AgentInstructions, make);

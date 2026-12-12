@@ -278,7 +278,74 @@ export function truncateSwarmBrief(raw: string, maxChars = SWARM_BRIEF_MAX_CHARS
   return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
+export const SwarmContextSettings = Schema.Struct({
+  instructions: Schema.String,
+  projectInstructions: Schema.Boolean,
+  personalInstructions: Schema.Boolean,
+  teamInstructions: Schema.Boolean,
+  skills: Schema.Array(Schema.String),
+  mcpServers: Schema.Array(Schema.String),
+});
+export type SwarmContextSettings = typeof SwarmContextSettings.Type;
+
+export const SwarmContextOverride = Schema.Struct({
+  instructions: Schema.optionalKey(Schema.String),
+  projectInstructions: Schema.optionalKey(Schema.Boolean),
+  personalInstructions: Schema.optionalKey(Schema.Boolean),
+  teamInstructions: Schema.optionalKey(Schema.Boolean),
+  skills: Schema.optionalKey(Schema.Array(Schema.String)),
+  mcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type SwarmContextOverride = typeof SwarmContextOverride.Type;
+
+export const SwarmContext = Schema.Struct({
+  shared: SwarmContextSettings,
+  orchestrator: Schema.optionalKey(SwarmContextOverride),
+  worker: Schema.optionalKey(SwarmContextOverride),
+  advisor: Schema.optionalKey(SwarmContextOverride),
+});
+export type SwarmContext = typeof SwarmContext.Type;
+
+export const DEFAULT_SWARM_CONTEXT: SwarmContext = {
+  shared: {
+    instructions: "",
+    projectInstructions: true,
+    personalInstructions: false,
+    teamInstructions: false,
+    skills: [],
+    mcpServers: [],
+  },
+};
+
+export const SwarmRoleContext = Schema.Struct({
+  ...SwarmContextSettings.fields,
+  role: Schema.Literals(["orchestrator", "worker", "advisor", "dashboard"]),
+});
+export type SwarmRoleContext = typeof SwarmRoleContext.Type;
+
+export function resolveSwarmContext(
+  context: SwarmContext | undefined,
+  role: SwarmRoleContext["role"],
+): SwarmRoleContext | undefined {
+  if (!context) return undefined;
+  const override = role === "dashboard" ? undefined : context[role];
+  const settings = { ...context.shared, ...override };
+  const readOnly = role === "advisor" || role === "dashboard";
+  return {
+    ...settings,
+    role,
+    instructions: [context.shared.instructions, override?.instructions]
+      .filter(Boolean)
+      .join("\n\n"),
+    skills: readOnly
+      ? []
+      : settings.skills.filter((name) => !name.toLowerCase().startsWith("autopilot-")),
+    mcpServers: readOnly ? [] : settings.mcpServers,
+  };
+}
+
 export const SwarmRecord = Schema.Struct({
+  context: Schema.optionalKey(SwarmContext),
   id: SwarmId,
   rootThreadId: ThreadId,
   projectId: ProjectId,
@@ -594,6 +661,7 @@ export class SwarmRequestError extends Schema.TaggedError<SwarmRequestError>()(
 ) {}
 
 export const SwarmCreateInput = Schema.Struct({
+  context: Schema.optionalKey(SwarmContext),
   rootThreadId: ThreadId,
   projectId: ProjectId,
   title: Schema.optionalKey(Schema.String),
@@ -616,6 +684,12 @@ export const SwarmUpdateLimitsInput = Schema.Struct({
   limits: SwarmLimits,
 });
 export type SwarmUpdateLimitsInput = typeof SwarmUpdateLimitsInput.Type;
+
+export const SwarmUpdateContextInput = Schema.Struct({
+  swarmId: SwarmId,
+  context: SwarmContext,
+});
+export type SwarmUpdateContextInput = typeof SwarmUpdateContextInput.Type;
 
 export const SwarmUpdateBriefInput = Schema.Struct({
   swarmId: SwarmId,

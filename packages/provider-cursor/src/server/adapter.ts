@@ -365,9 +365,11 @@ export function makeCursorAgentOptions(input: {
         ? {}
         : { dirs: [...input.runtimePolicy.workspace.extraRoots] }),
       autoReview: policy.autoReview,
-      settingSources: cursorLoadsProjectConfig(input.runtimePolicy, input.platform)
-        ? [...CURSOR_AGENT_SETTING_SOURCES]
-        : CURSOR_AGENT_SETTING_SOURCES.filter((source) => source !== "project"),
+      settingSources: input.runtimePolicy.swarmContext
+        ? ["team", "mdm"]
+        : cursorLoadsProjectConfig(input.runtimePolicy, input.platform)
+          ? [...CURSOR_AGENT_SETTING_SOURCES]
+          : CURSOR_AGENT_SETTING_SOURCES.filter((source) => source !== "project"),
       sandboxOptions: {
         enabled: policy.sandboxEnabled,
       },
@@ -2846,7 +2848,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
         ) => {
           const { cwd } = runtimePolicy;
-          return cwd === null
+          return cwd === null || runtimePolicy.swarmContext
             ? Effect.succeed({})
             : cursorWorkspaceMcpServers(cwd, adapterOptions.environment, {
                 includeProject: cursorLoadsProjectConfig(runtimePolicy, platform),
@@ -2948,12 +2950,17 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
 
         let cursorSkills: ReadonlyMap<string, ServerProviderSkill> | undefined;
         const resolveCursorSkillText = Effect.fn("CursorAdapterV2.resolveCursorSkillText")(
-          function* (rawText: string, cwd: string | undefined) {
+          function* (rawText: string, policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) {
+            const { swarmContext } = policy;
+            if (swarmContext?.skills.length === 0) return rawText;
             if (
               cursorSkills === undefined &&
               (hasCursorSkillMention(rawText) || cursorSlashSkillNames(rawText).size > 0)
             ) {
-              const skills = yield* discoverCursorSkills(cwd, adapterOptions.environment).pipe(
+              const skills = yield* discoverCursorSkills(
+                policy.cwd ?? undefined,
+                adapterOptions.environment,
+              ).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
               );
@@ -2964,11 +2971,13 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               );
             }
             if (cursorSkills === undefined) return rawText;
-            const skillsByName = cursorSkills;
+            const skillsByName = swarmContext
+              ? new Map([...cursorSkills].filter(([name]) => swarmContext.skills.includes(name)))
+              : cursorSkills;
             const text = rewriteCursorSkillMentions(rawText, new Set(skillsByName.keys()));
             const invoked = yield* Effect.forEach(cursorSlashSkillNames(text), (name) => {
               const skill = skillsByName.get(name);
-              return skill?.userInvocationOnly === true
+              return skill && (swarmContext || skill.userInvocationOnly === true)
                 ? fileSystem.readFileString(skill.path).pipe(
                     Effect.map((contents) => [{ name, contents }]),
                     Effect.orElseSucceed(() => []),
@@ -2999,15 +3008,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           }
           const newText = t3OrchestrationPrompt({
             prompt: yield* providerMessageTextWithAttachmentPaths({
-              text: yield* resolveCursorSkillText(
-                rawText,
-                turnInput.runtimePolicy.cwd ?? undefined,
-              ),
+              text: yield* resolveCursorSkillText(rawText, turnInput.runtimePolicy),
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             }),
-            hasT3Mcp: mcpServers !== undefined,
+            hasT3Mcp: !turnInput.runtimePolicy.swarmContext && mcpServers !== undefined,
             agentInstructions:
               turnInput.agentInstructions !== delivered.agentInstructions
                 ? turnInput.agentInstructions
@@ -3101,7 +3107,29 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             });
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const known = yield* Ref.get(told);
-            // A conversation this process has not sent to was told on its first run.
+            const { swarmContext, cwd, workspace } = turnInput.runtimePolicy;
+            let agentInstructions = turnInput.agentInstructions;
+            if (swarmContext) {
+              // Cursor's project and user settings also enable hooks and MCP servers.
+              const home = yield* HostProcess.HomeDirectory;
+              const roots = new Set([home, cwd, ...(workspace?.extraRoots ?? [])]);
+              const instructions: string[] = [];
+              for (const root of roots) {
+                if (
+                  !root ||
+                  !(root === home
+                    ? swarmContext.personalInstructions
+                    : swarmContext.projectInstructions)
+                )
+                  continue;
+                const text = yield* fileSystem
+                  .readFileString(path.join(root, "AGENTS.md"))
+                  .pipe(Effect.orElseSucceed(() => ""));
+                if (text.trim()) instructions.push(text);
+              }
+              if (agentInstructions) instructions.push(agentInstructions);
+              agentInstructions = instructions.join("\n\n");
+            }
             const hadTurns = turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1;
             const delivered =
               known?.agent === agent.nativeThreadId
@@ -3109,7 +3137,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 : {
                     orchestration: hadTurns,
                     device: false,
-                    agentInstructions: hadTurns ? turnInput.agentInstructions : undefined,
+                    agentInstructions:
+                      hadTurns && !turnInput.runtimePolicy.swarmContext
+                        ? turnInput.agentInstructions
+                        : undefined,
                     browser: false,
                     backgroundWait: false,
                     runtime: undefined,
@@ -3170,7 +3201,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                         runtimeInstructions: dropped!.runtimeInstructions,
                       }
                     : yield* resolveUserMessage(
-                        turnInput,
+                        agentInstructions === undefined
+                          ? turnInput
+                          : { ...turnInput, agentInstructions },
                         mcpServers,
                         hasDeviceTools,
                         hasBrowserTools,
@@ -3271,7 +3304,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 agent: agent.nativeThreadId,
                 orchestration: !compacted && (delivered.orchestration || mcpServers !== undefined),
                 device: !compacted && hasDeviceTools,
-                agentInstructions: compacted ? undefined : turnInput.agentInstructions,
+                agentInstructions: compacted ? undefined : agentInstructions,
                 browser: !compacted && hasBrowserTools,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
@@ -3618,7 +3651,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               const text = yield* providerMessageTextWithAttachmentPaths({
                 text: yield* resolveCursorSkillText(
                   turnInput.message.text,
-                  context.input.runtimePolicy.cwd ?? undefined,
+                  context.input.runtimePolicy,
                 ),
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,

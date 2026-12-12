@@ -5,6 +5,7 @@ import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  DEFAULT_SWARM_CONTEXT,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -5648,6 +5649,7 @@ it.effect(
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const threadId = ThreadId.make("thread-swarm-tagged-open");
+      const busy = yield* Ref.make(false);
       const events: Array<string> = [];
       const agentScope = {
         ...AgentScope.defaultValue(),
@@ -5675,12 +5677,28 @@ it.effect(
             }),
           ],
         });
-        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const open = (instructions: string) =>
+          manager.open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: {
+              ...runtimePolicy,
+              swarmContext: { ...DEFAULT_SWARM_CONTEXT.shared, role: "worker", instructions },
+            },
+          });
+        const first = yield* open("First");
+        assert.strictEqual(yield* open("First"), first);
+        yield* Ref.set(busy, true);
+        assert.equal((yield* open("Second")).retainedPolicy?.swarmContext?.instructions, "First");
+        yield* Ref.set(busy, false);
+        assert.notStrictEqual(yield* open("Second"), first);
       }).pipe(
         Effect.provide(
           layerTest({
             state,
             idleTimeoutMs: 60_000,
+            hasPendingBackgroundWork: Ref.get(busy),
             beforeOpen: () =>
               Effect.sync(() => {
                 events.push("openSession");
@@ -5690,6 +5708,11 @@ it.effect(
         Effect.provideService(AgentScope, agentScope),
       );
 
-      assert.deepEqual(events, [`register:${threadId}`, "openSession"]);
+      assert.deepEqual(events, [
+        `register:${threadId}`,
+        "openSession",
+        `register:${threadId}`,
+        "openSession",
+      ]);
     }),
 );

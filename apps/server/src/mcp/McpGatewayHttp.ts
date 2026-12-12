@@ -18,13 +18,12 @@ import {
 } from "effect/http";
 
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
-import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
+import { gatewayStillAllows, makeGatewayThreadReader } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
 
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
@@ -92,7 +91,7 @@ const makeHandler = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const gateway = yield* McpGateway.McpGateway;
   const oauth = yield* McpClientOAuth.McpClientOAuth;
-  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const gatewayThread = yield* makeGatewayThreadReader;
   const client = yield* HttpClient.HttpClient;
 
   /**
@@ -103,7 +102,7 @@ const makeHandler = Effect.gen(function* () {
     function* (threadId: ThreadId, upstream: McpGateway.McpGatewayUpstream) {
       return gatewayStillAllows(
         yield* settings.getSettings,
-        yield* projections.getThreadShell(threadId),
+        yield* gatewayThread(threadId),
         upstream,
       );
     },

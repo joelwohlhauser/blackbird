@@ -416,7 +416,7 @@ type TurnTerminal =
 type Rule = Permission.Rule;
 type RulesPolicy = Pick<
   ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  "runtimeMode" | "interactionMode" | "workspace" | "sandboxPolicy"
+  "runtimeMode" | "interactionMode" | "workspace" | "sandboxPolicy" | "swarmContext"
 >;
 
 const isReadOnlySandboxPolicy = (sandboxPolicy: unknown): boolean =>
@@ -539,6 +539,14 @@ export const sessionRules = (
     : [...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []), ...paths]),
   ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
   // Skills the user switched off follow every allow, including saved grants.
+  ...(policy.swarmContext
+    ? [
+        rule("skill", "deny"),
+        ...policy.swarmContext.skills
+          .filter((name) => !/[*?]/.test(name))
+          .map((resource): Rule => ({ action: "skill", resource, effect: "allow" })),
+      ]
+    : []),
   ...userTools.disabledSkills.map((name): Rule => ({
     action: "skill",
     resource: name,
@@ -4752,11 +4760,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           runtimePolicy: turnInput.runtimePolicy,
         }),
         t3OrchestrationSystemPrompt(
-          mcpAvailable,
+          mcpAvailable && !turnInput.runtimePolicy.swarmContext,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
         ),
-        mcpAvailable
+        mcpAvailable && !turnInput.runtimePolicy.swarmContext
           ? rebrand(
               'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.',
             )

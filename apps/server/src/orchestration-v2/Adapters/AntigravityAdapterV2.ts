@@ -96,6 +96,7 @@ export type AntigravityAdapterV2RuntimeInput = Omit<
 > & {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
+  readonly runtimePolicy?: AcpAdapterV2RuntimeInput["runtimePolicy"];
 };
 
 export interface AntigravityAdapterV2Options {
@@ -190,7 +191,9 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            ...(!input.runtimePolicy?.swarmContext
+              ? { sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS }
+              : {}),
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));

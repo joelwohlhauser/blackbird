@@ -5,6 +5,7 @@ import {
   ChatAttachmentId,
   ChatFileAttachment,
   CommandId,
+  DEFAULT_SWARM_CONTEXT,
   defaultSwarmLimits,
   MessageId,
   ProjectId,
@@ -871,13 +872,25 @@ it.effect.each([false, true])("keeps MCP context and Swarm routing on resume (%s
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
+        ...(resume
+          ? {
+              swarmContext: {
+                ...DEFAULT_SWARM_CONTEXT.shared,
+                role: "orchestrator" as const,
+                instructions: "Only use synthetic data.",
+              },
+            }
+          : {}),
       },
     });
 
     const input = yield* Deferred.await(started);
     assert.equal(input.modelSelection.model, "gpt-5.4");
     assert.equal(input.requestModel, resume ? "target/gpt-5.4" : undefined);
-    if (resume) assert.include(input.agentInstructions, "Quota remaining");
+    if (resume) {
+      assert.include(input.agentInstructions, "Quota remaining");
+      assert.include(input.agentInstructions, "Only use synthetic data.");
+    }
     assert.deepEqual(input.appContext, [
       {
         key: "mcp_app_turn-item_provider_codex_native-item_call-1",

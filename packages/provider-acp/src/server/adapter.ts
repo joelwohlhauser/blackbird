@@ -11146,7 +11146,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
-            hasT3Mcp: mcpSession !== undefined,
+            hasT3Mcp: !turnInput.runtimePolicy.swarmContext && mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             agentInstructions: turnInput.agentInstructions ?? "",
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,

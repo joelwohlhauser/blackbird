@@ -5,6 +5,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import {
+  DEFAULT_SWARM_CONTEXT,
+  resolveSwarmContext,
   IsoDateTime,
   ProjectId,
   SWARM_BRIEF_MAX_CHARS,
@@ -51,6 +53,7 @@ it.effect("createSwarm seeds #general and sequential TASK-N task keys", () =>
       initialTaskTitle: "Audit existing sessions",
     });
 
+    assert.deepEqual(created.swarm.context, DEFAULT_SWARM_CONTEXT);
     assert.equal(created.swarm.status, "running");
     assert.equal(created.swarm.brief.length, SWARM_BRIEF_MAX_CHARS);
     assert.isTrue(created.swarm.brief.endsWith("…"));
@@ -288,6 +291,19 @@ it.effect("persists swarms and board items to boards.sqlite across restarts", ()
         heartbeatIntervalSec: 120,
         initialTaskTitle: "Survive restart",
       });
+      yield* store.updateSwarmState({
+        swarmId: created.swarm.id,
+        context: {
+          shared: {
+            ...DEFAULT_SWARM_CONTEXT.shared,
+            instructions: "Shared",
+            skills: ["research", "autopilot-build"],
+            mcpServers: ["notes"],
+          },
+          worker: { instructions: "Worker only", mcpServers: [], projectInstructions: false },
+        },
+      });
+      yield* store.updateSwarmState({ swarmId: created.swarm.id, status: "paused_user" });
       return created.swarm.id;
     }).pipe(Effect.provide(fileLayer));
 
@@ -296,6 +312,22 @@ it.effect("persists swarms and board items to boards.sqlite across restarts", ()
       return yield* store.listSwarmData(swarmId);
     }).pipe(Effect.provide(fileLayer));
 
+    const context = reloaded.swarm.context;
+    assert.deepEqual(resolveSwarmContext(context, "worker"), {
+      ...DEFAULT_SWARM_CONTEXT.shared,
+      role: "worker",
+      instructions: "Shared\n\nWorker only",
+      skills: ["research"],
+      projectInstructions: false,
+    });
+    assert.deepEqual(resolveSwarmContext(context, "orchestrator")?.mcpServers, ["notes"]);
+    for (const role of ["advisor", "dashboard"] as const) {
+      assert.deepEqual(resolveSwarmContext(context, role), {
+        ...DEFAULT_SWARM_CONTEXT.shared,
+        role,
+        instructions: "Shared",
+      });
+    }
     assert.equal(reloaded.swarm.title, "Persistent swarm");
     assert.equal(reloaded.swarm.heartbeatIntervalSec, 120);
     assert.equal(reloaded.tasks[0]?.title, "Survive restart");
@@ -393,6 +425,8 @@ it.effect("migrates legacy swarms table lacking a brief column", () =>
 
     assert.isTrue(Option.isSome(loaded.before));
     if (Option.isSome(loaded.before)) {
+      assert.isUndefined(loaded.before.value.context);
+      assert.isUndefined(loaded.after.context);
       assert.equal(loaded.before.value.brief, "");
       assert.equal(loaded.before.value.dashboardHtml, null);
       assert.equal(loaded.before.value.dashboardUpdatedAt, null);

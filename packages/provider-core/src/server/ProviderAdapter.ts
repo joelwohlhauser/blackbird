@@ -30,6 +30,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  SwarmRoleContext,
   RuntimeMode,
   RuntimeRequestId,
   RunAttemptId,
@@ -63,6 +64,12 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
 
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
+  swarmContext: Schema.optional(
+    Schema.Struct({
+      ...SwarmRoleContext.fields,
+      skillPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),

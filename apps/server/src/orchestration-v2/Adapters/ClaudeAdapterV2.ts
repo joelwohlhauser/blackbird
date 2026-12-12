@@ -150,6 +150,7 @@ import {
   type ProviderThreadId,
   type RunId,
   type ResolvedMcpServer,
+  type SwarmRoleContext,
   type ThreadId,
   resolveIdleCompaction,
   isDelegatedAppThread,
@@ -221,6 +222,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -1864,6 +1866,7 @@ export const layerQueryRunner: Layer.Layer<
       // A failed open shuts down its queue before retrying, so the old CLI cannot take the prompt.
       const promptQueue = yield* Queue.unbounded<SDKUserMessage>();
       const prompt = Stream.fromQueue(promptQueue).pipe(
+        Stream.map((message) => restrictClaudeSlashCommand(message, input.options.skills)),
         Stream.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Stream.empty : Stream.failCause(cause),
         ),
@@ -2731,6 +2734,42 @@ const subagentInstructions =
       },
     });
 
+interface ClaudeSwarmContext {
+  readonly context: SwarmRoleContext;
+  readonly configDir: string;
+  readonly managedMcpConfig: boolean;
+}
+
+// settingSources also controls credentials, permissions and skill discovery. Filter just the
+// memory files instead. Claude matches each glob against absolute paths, including .claude/rules.
+function claudeSwarmSettings(
+  { context, configDir }: ClaudeSwarmContext,
+  settings: ClaudeSdkSettings | undefined,
+): ClaudeSdkSettings {
+  // Quote the literal part of the picomatch pattern, including any brackets in the path.
+  const home = JSON.stringify(configDir.replaceAll("\\", "/"));
+  const excludes = [...(settings?.claudeMdExcludes ?? [])];
+  if (!context.personalInstructions) {
+    excludes.push(context.projectInstructions ? `${home}/**` : "**");
+  } else if (!context.projectInstructions) {
+    excludes.push(`!${home}/**`);
+  }
+  return {
+    ...settings,
+    claudeMdExcludes: excludes,
+    disableAllHooks: true,
+    agent: "",
+    outputStyle: "default",
+    autoMemoryEnabled: false,
+    disableClaudeAiConnectors: true,
+    env: {
+      ...settings?.env,
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    },
+  };
+}
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly compiledSelection?: ClaudeTurnSelection;
@@ -2742,6 +2781,7 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"];
+  readonly swarm?: ClaudeSwarmContext;
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -2768,6 +2808,7 @@ export function makeClaudeQueryOptions(input: {
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
+  const { swarm } = input;
   const compiledSelection: ClaudeTurnSelection =
     input.compiledSelection ??
     compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
@@ -2786,6 +2827,12 @@ export function makeClaudeQueryOptions(input: {
   } = input.settings === undefined
     ? {}
     : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  if (swarm) {
+    // Explicit launch flags can add servers even in strict mode, or replace the session prompt.
+    for (const flag of ["mcp-config", "agent", "agents", "system-prompt", "system-prompt-file"]) {
+      delete extraArgs[flag];
+    }
+  }
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
@@ -2837,7 +2884,7 @@ export function makeClaudeQueryOptions(input: {
             compiledSelection.pinnedAlias,
         };
   // A settings file path cannot take extra keys, so it goes through unchanged.
-  const effectiveQuerySettings =
+  const mergedSettings =
     (input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
       autoCompactWindow === undefined) ||
@@ -2857,10 +2904,13 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  const browserInstructions =
-    input.mcpServers !== undefined && input.browserToolsAvailable === true;
-  const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
+  const effectiveQuerySettings = swarm
+    ? claudeSwarmSettings(swarm, typeof mergedSettings === "object" ? mergedSettings : undefined)
+    : mergedSettings;
+  const chatTools = !swarm && input.mcpServers !== undefined;
+  const browserInstructions = chatTools && input.browserToolsAvailable === true;
+  const deviceInstructions = chatTools && input.deviceToolsAvailable === true;
+  const agentFeedback = chatTools ? (input.agentFeedback ?? "off") : "off";
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -2910,6 +2960,13 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(input.environment === undefined ? {} : { env: input.environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(swarm
+      ? {
+          skills: [...swarm.context.skills],
+          strictMcpConfig: !swarm.managedMcpConfig,
+          managedSettings: { strictPluginOnlyCustomization: ["agents"] },
+        }
+      : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -2917,9 +2974,10 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
+          pullRequestLinking: !swarm,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
+          (swarm || input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
@@ -2929,7 +2987,7 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...(input.agentInstructions ? [input.agentInstructions] : []),
-        ...launchAppendSystemPrompt,
+        ...(swarm ? [] : launchAppendSystemPrompt),
       ].join("\n\n"),
     },
     ...(deviceInstructions || browserInstructions || input.onStop !== undefined
@@ -3543,6 +3601,24 @@ const resolveClaudeRollbackResumeSessionAt = Effect.fn(
 
 type ClaudeUserContent = SDKUserMessage["message"]["content"];
 type ClaudeUserContentBlock = Exclude<ClaudeUserContent, string>[number];
+
+// The SDK skills allowlist covers the model's Skill tool, but a raw /name still expands.
+function restrictClaudeSlashCommand(
+  message: SDKUserMessage,
+  skills: ClaudeQueryOptions["skills"],
+): SDKUserMessage {
+  if (!Array.isArray(skills)) return message;
+  const { content } = message.message;
+  const text =
+    typeof content === "string"
+      ? content
+      : content.findLast((block) => block.type === "text")?.text;
+  const command = text?.match(/^\s*\/(\S+)/)?.[1];
+  if (!command || skills.includes(command) || ["compact", "clear", "goal"].includes(command)) {
+    return message;
+  }
+  return { ...message, client_composed: true };
+}
 
 const SUPPORTED_CLAUDE_IMAGE_MIME_TYPES = [
   "image/gif",
@@ -6806,23 +6882,34 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     return "";
   });
 
-  const userInvocableSkills = (cwd: string | null) =>
-    discoverClaudeSkills(
+  const userInvocableSkills = ({
+    cwd,
+    swarmContext,
+  }: ProviderAdapter.ProviderAdapterV2RuntimePolicy) => {
+    if (swarmContext?.skills.length === 0)
+      return Effect.succeed(new Map<string, ClaudeSkillTarget>());
+    return discoverClaudeSkills(
       adapterOptions.settings,
       cwd ?? undefined,
       adapterOptions.environment,
     ).pipe(
       Effect.map(
         (skills) =>
-          new Map(
+          new Map<string, ClaudeSkillTarget>(
             skills
-              .filter((skill) => skill.enabled && skill.userInvocable !== false)
+              .filter(
+                (skill) =>
+                  skill.enabled &&
+                  skill.userInvocable !== false &&
+                  (!swarmContext || swarmContext.skills.includes(skill.name)),
+              )
               .map((skill) => [skill.name, skill]),
           ),
       ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+  };
   // The skills each running turn loaded at its start, so promotion can check a message without disk I/O.
   const runningTurnSkills = new Map<
     string,
@@ -15000,6 +15087,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
           }
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const { swarmContext, cwd } = turnInput.runtimePolicy;
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = (hookInput) =>
@@ -15223,12 +15311,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // Read before closing the live process so a bad path leaves it running.
           const [appendSystemPromptFileText, toolSearchOverride] = yield* Effect.all(
             [
-              readClaudeAppendSystemPromptFile({
-                settings: adapterOptions.settings,
-                cwd: turnInput.runtimePolicy.cwd,
-                fileSystem,
-                path,
-              }),
+              swarmContext
+                ? Effect.undefined
+                : readClaudeAppendSystemPromptFile({
+                    settings: adapterOptions.settings,
+                    cwd: turnInput.runtimePolicy.cwd,
+                    fileSystem,
+                    path,
+                  }),
               resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
             ],
             { concurrency: "unbounded" },
@@ -15283,6 +15373,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             resume: shouldResume,
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
+            ...(swarmContext
+              ? {
+                  swarm: {
+                    context: swarmContext,
+                    configDir: path.resolve(
+                      cwd ?? ".",
+                      adapterOptions.environment.CLAUDE_CONFIG_DIR || homePath,
+                    ),
+                    managedMcpConfig: yield* hasClaudeManagedMcpConfig().pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    ),
+                  },
+                }
+              : {}),
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
@@ -15671,7 +15775,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             // Plain prompts can launch Claude while skill discovery runs; promotion still needs the
             // installed names cached before the turn begins accepting steers.
-            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy.cwd).pipe(
+            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy).pipe(
               Effect.tap((loaded) =>
                 Effect.sync(() => {
                   runningTurnSkills.set(turnInput.providerThread.id, {
@@ -16336,7 +16440,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             if (hasClaudeSkillMention(turnInput.message.text)) {
-              const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+              const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy);
               if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                   driver: CLAUDE_PROVIDER,

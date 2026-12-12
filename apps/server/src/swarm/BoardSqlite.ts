@@ -19,6 +19,7 @@ const BOARD_DDL_STATEMENTS: ReadonlyArray<string> = [
     root_thread_id TEXT NOT NULL UNIQUE,
     project_id TEXT NOT NULL,
     title TEXT NOT NULL,
+    context_json TEXT,
     brief TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL,
     limits_json TEXT NOT NULL,
@@ -166,6 +167,9 @@ const initializeBoardSchema = Effect.fn("BoardSqlite.initializeBoardSchema")(fun
   }
 
   const swarmColumns = yield* sql.unsafe<{ readonly name: string }>("PRAGMA table_info(swarms)");
+  if (!swarmColumns.some((col) => col.name === "context_json")) {
+    yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN context_json TEXT");
+  }
   if (!swarmColumns.some((col) => col.name === "brief")) {
     yield* sql.unsafe("ALTER TABLE swarms ADD COLUMN brief TEXT NOT NULL DEFAULT ''");
   }

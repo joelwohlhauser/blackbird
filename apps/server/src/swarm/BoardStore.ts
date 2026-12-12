@@ -28,6 +28,8 @@ import {
   SwarmRequestError,
   type SwarmStatus,
   ThreadId,
+  DEFAULT_SWARM_CONTEXT,
+  SwarmContext,
   truncateSwarmBrief,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -148,6 +150,7 @@ interface SwarmRow {
   readonly root_thread_id: string;
   readonly project_id: string;
   readonly title: string;
+  readonly context_json: string | null;
   readonly brief: string;
   readonly status: string;
   readonly limits_json: string;
@@ -361,6 +364,7 @@ const parseJsonRecord = <T>(raw: string, fallback: T): T => {
   }
 };
 
+const decodeSwarmContext = Schema.decodeUnknownOption(Schema.fromJsonString(SwarmContext));
 const decodeSwarmLimitsJson = Schema.decodeUnknownOption(Schema.fromJsonString(SwarmLimits));
 
 const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
@@ -368,6 +372,14 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
   rootThreadId: ThreadId.make(row.root_thread_id),
   projectId: ProjectId.make(row.project_id),
   title: row.title,
+  ...(row.context_json == null
+    ? {}
+    : {
+        context: Option.getOrElse(
+          decodeSwarmContext(row.context_json),
+          () => DEFAULT_SWARM_CONTEXT,
+        ),
+      }),
   brief: row.brief,
   status: row.status as SwarmStatus,
   limits: Option.getOrElse(decodeSwarmLimitsJson(row.limits_json), () => defaultSwarmLimits()),
@@ -525,6 +537,7 @@ export class BoardStore extends Context.Service<
       readonly rootThreadId: ThreadId;
       readonly projectId: ProjectId;
       readonly title: string;
+      readonly context?: SwarmContext | undefined;
       readonly brief?: string | undefined;
       readonly limits: SwarmLimits;
       readonly heartbeatIntervalSec: number;
@@ -579,6 +592,7 @@ export class BoardStore extends Context.Service<
     readonly allocateWorkerKey: (swarmId: SwarmId) => Effect.Effect<string, SwarmRequestError>;
     readonly updateSwarmState: (input: {
       readonly swarmId: SwarmId;
+      readonly context?: SwarmContext | undefined;
       readonly status?: SwarmStatus | undefined;
       readonly heartbeatIntervalSec?: number | undefined;
       readonly nextHeartbeatAt?: string | null | undefined;
@@ -1038,6 +1052,7 @@ const make = Effect.gen(function* () {
                 root_thread_id,
                 project_id,
                 title,
+                context_json,
                 brief,
                 status,
                 limits_json,
@@ -1056,6 +1071,7 @@ const make = Effect.gen(function* () {
                 ${input.rootThreadId},
                 ${input.projectId},
                 ${title},
+                ${encodeUnknownJson(input.context ?? DEFAULT_SWARM_CONTEXT)},
                 ${brief},
                 'running',
                 ${limitsJson},
@@ -1618,6 +1634,7 @@ const make = Effect.gen(function* () {
             const rows = yield* sql<SwarmRow>`
               UPDATE swarms
               SET status = ${nextStatus},
+                  context_json = COALESCE(${input.context ? encodeUnknownJson(input.context) : null}, context_json),
                   heartbeat_interval_sec = ${nextInterval},
                   next_heartbeat_at = ${nextHeartbeatAt},
                   advisor_interval_sec = ${nextAdvisorInterval},

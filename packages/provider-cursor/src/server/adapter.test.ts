@@ -9,6 +9,7 @@ import {
   CheckpointId,
   EnvironmentId,
   MessageId,
+  DEFAULT_SWARM_CONTEXT,
   NodeId,
   type OrchestrationV2ProviderTurn,
   ProjectId,
@@ -2948,6 +2949,15 @@ describe("CursorAdapterV2", () => {
         runtimeMode === "full-access",
       );
     }
+    const isolated = makeCursorAgentOptions({
+      ...input,
+      runtimePolicy: {
+        ...policy,
+        runtimeMode: "full-access",
+        swarmContext: { ...DEFAULT_SWARM_CONTEXT.shared, role: "worker" },
+      },
+    });
+    assert.deepEqual(isolated.local?.settingSources, ["team", "mdm"]);
     const unrestrictedOverrides = makeCursorAgentOptions({
       ...input,
       runtimePolicy: {
@@ -3064,6 +3074,7 @@ describe("CursorAdapterV2", () => {
           cwd,
         });
         let openedWith: CursorAgentSdk.CursorAgentSdkOpenInput["options"] | undefined;
+        let sentText = "";
         const sentWith: Array<Record<string, unknown> | undefined> = [];
         const adapter = yield* makeCursorAdapterV2({
           instanceId,
@@ -3084,6 +3095,10 @@ describe("CursorAdapterV2", () => {
                   listMessages: Effect.succeed([]),
                   close: Effect.void,
                   send: (sendInput) => {
+                    sentText =
+                      typeof sendInput.message === "string"
+                        ? sendInput.message
+                        : sendInput.message.text;
                     sentWith.push(sendInput.options?.mcpServers);
                     return Effect.die("sent");
                   },
@@ -3112,6 +3127,7 @@ describe("CursorAdapterV2", () => {
               providerThread,
               modelSelection,
               runtimePolicy: turnPolicy,
+              agentInstructions: "Use the saved swarm rules.",
               runId: RunId.make(`cursor-mcp-run-${ordinal}`),
               runOrdinal: ordinal,
               providerTurnOrdinal: ordinal,
@@ -3200,6 +3216,28 @@ describe("CursorAdapterV2", () => {
             ...t3Servers,
           });
         }
+        yield* fileSystem.writeFileString(path.join(cwd, "AGENTS.md"), "Only project guidance.");
+        yield* fileSystem.writeFileString(path.join(home, "AGENTS.md"), "Only personal guidance.");
+        yield* sendTurn(7, {
+          ...runtimePolicy,
+          swarmContext: { ...DEFAULT_SWARM_CONTEXT.shared, role: "worker" },
+        });
+        assert.include(sentText, "Use the saved swarm rules.");
+        assert.include(sentText, "Only project guidance.");
+        assert.notInclude(sentText, "Only personal guidance.");
+        assert.deepEqual(sentWith.at(-1), t3Servers);
+        yield* sendTurn(8, {
+          ...runtimePolicy,
+          swarmContext: {
+            ...DEFAULT_SWARM_CONTEXT.shared,
+            role: "worker",
+            personalInstructions: true,
+            projectInstructions: false,
+          },
+        });
+        assert.notInclude(sentText, "Only project guidance.");
+        assert.include(sentText, "Only personal guidance.");
+        assert.deepEqual(sentWith.at(-1), t3Servers);
         yield* fileSystem.writeFileString(
           path.join(workspace, ".cursor", "mcp.json"),
           JSON.stringify({ mcpServers: { plain: { command: "node", args: ["server.mjs"] } } }),
@@ -3214,9 +3252,9 @@ describe("CursorAdapterV2", () => {
       ),
   );
 
-  it.effect(
-    "rewrites skills on live steers and returns a decline without waiting for completion",
-    () =>
+  it.effect.each([false, true])(
+    "honors skill selection on live steers and returns a decline without waiting for completion (swarm %s)",
+    (swarm) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const workspace = yield* fileSystem.makeTempDirectoryScoped({
@@ -3252,6 +3290,15 @@ describe("CursorAdapterV2", () => {
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: workspace,
+          ...(swarm
+            ? {
+                swarmContext: {
+                  ...DEFAULT_SWARM_CONTEXT.shared,
+                  role: "worker" as const,
+                  skills: ["grill-me"],
+                },
+              }
+            : {}),
         });
         const adapter = yield* makeCursorAdapterV2({
           instanceId,
@@ -3367,7 +3414,9 @@ describe("CursorAdapterV2", () => {
             attachments: [],
           },
         });
-        assert.deepEqual(steered, ["/review Look at the tests instead."]);
+        assert.deepEqual(steered, [
+          swarm ? "$review Look at the tests instead." : "/review Look at the tests instead.",
+        ]);
         assert.equal(cancelled, 0);
         yield* runtime.steerTurn({
           threadId,

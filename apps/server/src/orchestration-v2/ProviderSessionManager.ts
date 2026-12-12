@@ -20,6 +20,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  type SwarmRoleContext,
   type RunId,
   ThreadId,
   type OrchestrationV2TurnItem,
@@ -33,6 +34,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
@@ -274,7 +276,12 @@ export interface ProviderSessionManagerV2Shape {
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
   }) => Effect.Effect<
-    ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    ProviderAdapter.ProviderAdapterV2SessionRuntime & {
+      readonly retainedPolicy?: Pick<
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+        "swarmContext"
+      >;
+    },
     ProviderSessionManagerV2Error
   >;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
@@ -353,6 +360,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
 interface LiveSessionEntry {
+  readonly swarmContext?: SwarmRoleContext | undefined;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
@@ -563,16 +571,26 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => false),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (threadId: ThreadId, context?: SwarmRoleContext) {
           if (Option.isNone(serverSettings))
             return {
-              browser: true,
+              browser: !context,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
             };
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             const thread = yield* projectionStore.getThread(threadId);
+            if (context) {
+              return {
+                browser: false,
+                device: false,
+                tools: yield* withEnvironmentReferences(
+                  threadId,
+                  resolveAgentTools(settings, thread.projectId, undefined, context),
+                ),
+              };
+            }
             if (hasSwarmAdvisorTag(thread.tags) || hasSwarmDashboardTag(thread.tags)) {
               const baseTools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
               return {
@@ -757,6 +775,7 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        context?: SwarmRoleContext,
       ): Effect.Effect<PreparedMcpCredential> =>
         options.configureMcp === false
           ? mcpSessions
@@ -770,7 +789,7 @@ export const layerWithOptions = (
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools,
-                } = yield* agentAccessSettings(threadId);
+                } = yield* agentAccessSettings(threadId, context);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -791,13 +810,17 @@ export const layerWithOptions = (
                       subagent: thread.lineage.relationshipToParent === "subagent",
                       allowReadOnlySwarmBoardTools: hasSwarmAdvisorTag(thread.tags),
                       isolateExternalMcpServers:
-                        hasSwarmAdvisorTag(thread.tags) || hasSwarmDashboardTag(thread.tags),
+                        !!context ||
+                        hasSwarmAdvisorTag(thread.tags) ||
+                        hasSwarmDashboardTag(thread.tags),
                     })),
                     // Fail closed on thread-role lookup errors: preserve existing isolation or withhold external MCP servers.
                     Effect.orElseSucceed(() => ({
                       subagent: false,
                       allowReadOnlySwarmBoardTools: existing?.allowReadOnlySwarmBoardTools === true,
-                      isolateExternalMcpServers: existing?.isolateExternalMcpServers ?? true,
+                      isolateExternalMcpServers: context
+                        ? true
+                        : (existing?.isolateExternalMcpServers ?? true),
                     })),
                   );
                 if (existing !== undefined) {
@@ -818,6 +841,7 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    resolved.thread.swarmRole === context?.role &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
@@ -876,7 +900,8 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
-                  localOnly: allowReadOnlySwarmBoardTools,
+                  localOnly: !!context || allowReadOnlySwarmBoardTools,
+                  ...(context ? { swarmRole: context.role } : {}),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -2795,65 +2820,68 @@ export const layerWithOptions = (
       });
 
       /** An exclusive runtime configures MCP at open, so it reopens once nothing would be lost. */
-      const releaseForLinkedEnvironments = Effect.fn(
-        "ProviderSessionManager.releaseForLinkedEnvironments",
-      )(function* (entry: LiveSessionEntry) {
-        if (
-          entry.supportsMultipleProviderThreads ||
-          entry.runtime.canResumeAfterRestart === false ||
-          entry.openedWithLinkedEnvironments === undefined ||
-          entry.busyTurns.size > 0
-        ) {
-          return;
-        }
-        const linkedEnvironments = yield* readLinkedEnvironments;
-        if (
-          typeof linkedEnvironments !== "boolean" ||
-          linkedEnvironments === entry.openedWithLinkedEnvironments
-        ) {
-          return;
-        }
-        const providerSessionId = entry.runtime.providerSessionId;
-        // Any activity during these reads bumps the generation and keeps the runtime.
-        const generation = entry.idleGeneration;
-        const hasPendingWork =
-          entry.runtime.hasPendingBackgroundWork === undefined
-            ? false
-            : yield* entry.runtime.hasPendingBackgroundWork.pipe(
-                Effect.catchCause(() => Effect.succeed(true)),
-              );
-        if (hasPendingWork || (yield* hasListeningAgentServerFor(entry.attachedThreadIds))) return;
-        // Checked under the request permit so a runless request mid-persist is not cancelled.
-        const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
-          projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
-            runtimeRequestStatuses: ["pending"],
-          }),
-        ).pipe(
-          Effect.map((projections) =>
-            projections.some(
-              (projection) =>
-                projection.runtimeRequests.some(
-                  (request) =>
-                    request.responseCapability.type === "live" &&
-                    request.responseCapability.providerSessionId === providerSessionId,
-                ) ||
-                projection.providerThreads.some(
-                  (providerThread) =>
-                    providerThread.providerSessionId === providerSessionId &&
-                    (providerThread.pendingBackgroundTasks ?? []).length > 0,
-                ),
+      const releaseForPolicyChange = Effect.fn("ProviderSessionManager.releaseForPolicyChange")(
+        function* (entry: LiveSessionEntry, contextChanged: boolean) {
+          if (entry.busyTurns.size > 0) return;
+          if (!contextChanged) {
+            if (
+              entry.supportsMultipleProviderThreads ||
+              entry.runtime.canResumeAfterRestart === false ||
+              entry.openedWithLinkedEnvironments === undefined
+            )
+              return;
+            const linkedEnvironments = yield* readLinkedEnvironments;
+            if (
+              typeof linkedEnvironments !== "boolean" ||
+              linkedEnvironments === entry.openedWithLinkedEnvironments
+            )
+              return;
+          }
+          const providerSessionId = entry.runtime.providerSessionId;
+          // Any activity during these reads bumps the generation and keeps the runtime.
+          const generation = entry.idleGeneration;
+          const hasPendingWork =
+            entry.runtime.hasPendingBackgroundWork === undefined
+              ? false
+              : yield* entry.runtime.hasPendingBackgroundWork.pipe(
+                  Effect.catchCause(() => Effect.succeed(true)),
+                );
+          if (hasPendingWork || (yield* hasListeningAgentServerFor(entry.attachedThreadIds)))
+            return;
+          // Checked under the request permit so a runless request mid-persist is not cancelled.
+          const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
+            projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
+              runtimeRequestStatuses: ["pending"],
+            }),
+          ).pipe(
+            Effect.map((projections) =>
+              projections.some(
+                (projection) =>
+                  projection.runtimeRequests.some(
+                    (request) =>
+                      request.responseCapability.type === "live" &&
+                      request.responseCapability.providerSessionId === providerSessionId,
+                  ) ||
+                  projection.providerThreads.some(
+                    (providerThread) =>
+                      providerThread.providerSessionId === providerSessionId &&
+                      (providerThread.pendingBackgroundTasks ?? []).length > 0,
+                  ),
+              ),
             ),
-          ),
-          Effect.orElseSucceed(() => true),
-        );
-        yield* releaseEntry({
-          providerSessionId,
-          reason: "idle_timeout",
-          detail: "Linked environments changed; reopening the provider session.",
-          onlyIfIdleGeneration: generation,
-          keepIf: hasUnfinishedRecords,
-        }).pipe(logReleaseFailure(providerSessionId));
-      });
+            Effect.orElseSucceed(() => true),
+          );
+          yield* releaseEntry({
+            providerSessionId,
+            reason: "idle_timeout",
+            detail: contextChanged
+              ? "Swarm context changed."
+              : "Linked environments changed; reopening the provider session.",
+            onlyIfIdleGeneration: generation,
+            keepIf: hasUnfinishedRecords,
+          }).pipe(logReleaseFailure(providerSessionId));
+        },
+      );
 
       const observeActivity = (
         providerSessionId: ProviderSessionId,
@@ -3718,14 +3746,45 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseForLinkedEnvironments(live);
+              const swarmContext = input.runtimePolicy.swarmContext;
+              const contextChanged =
+                live !== undefined && !Equal.equals(live.swarmContext, swarmContext);
+              const pooled =
+                swarmContext &&
+                (["shared", "swarm"] as const).some(
+                  (pool) =>
+                    input.providerSessionId ===
+                    idAllocator.derive.providerSession({
+                      providerInstanceId: input.modelSelection.instanceId,
+                      pool,
+                    }),
+                );
+              if (live !== undefined && !pooled)
+                yield* releaseForPolicyChange(live, contextChanged);
               const existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              if (pooled && !existing?.attachedThreadIds.has(input.threadId)) {
+                return yield* new ProviderSessionOpenError({
+                  ...target,
+                  cause:
+                    "Swarm context changed during dispatch. Start the turn again in its isolated session.",
+                });
+              }
               if (existing !== undefined) {
+                if (
+                  (existing.swarmContext || swarmContext) &&
+                  !existing.attachedThreadIds.has(input.threadId)
+                ) {
+                  return yield* new ProviderSessionOpenError({
+                    ...target,
+                    cause:
+                      "The previous session still has work in progress. Finish it before applying the swarm context.",
+                  });
+                }
                 yield* checkDriver(target, existing.runtime.driver);
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
@@ -3742,7 +3801,13 @@ export const layerWithOptions = (
                   providerInstanceId: existing.runtime.instanceId,
                 });
                 yield* touchActivity(input.providerSessionId);
-                return existing.exposedRuntime;
+                // Background work still owns the process. Keep its instructions and tools together.
+                return contextChanged
+                  ? {
+                      ...existing.exposedRuntime,
+                      retainedPolicy: { swarmContext: existing.swarmContext },
+                    }
+                  : existing.exposedRuntime;
               }
 
               const adapter = yield* lookupAdapter(target);
@@ -3751,6 +3816,7 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                swarmContext,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
@@ -3845,6 +3911,7 @@ export const layerWithOptions = (
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
+                swarmContext,
                 linkedEnvironmentsByThread: new Map(),
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined

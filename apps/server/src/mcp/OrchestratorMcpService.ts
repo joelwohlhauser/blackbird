@@ -4077,6 +4077,22 @@ const make = Effect.gen(function* () {
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       const targetThreadId = target.thread.id;
+      if (scope.thread?.swarmRole === "orchestrator") {
+        const swarmId = extractSwarmIdFromTags(parent?.thread.tags);
+        if (
+          !swarmId ||
+          target.thread.projectId !== parent?.thread.projectId ||
+          !target.thread.tags?.includes(swarmTagForId(swarmId)) ||
+          hasSwarmAdvisorTag(target.thread.tags) ||
+          hasSwarmDashboardTag(target.thread.tags) ||
+          targetThreadId === parent.thread.id
+        ) {
+          return yield* failure(
+            "capability_denied",
+            "The Orchestrator can only message its own workers.",
+          );
+        }
+      }
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       if (Option.isSome(swarmRuntimeOpt)) {

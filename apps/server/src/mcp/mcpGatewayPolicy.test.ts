@@ -1,12 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SWARM_CONTEXT,
   McpServerName,
   SWARM_ADVISOR_TAG,
   SWARM_DASHBOARD_TAG,
 } from "@t3tools/contracts";
 
-import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
+import { gatewayStillAllows, gatewayCandidate } from "./mcpGatewayPolicy.ts";
 
 const settingsWith = (url: string, authorization: string) => ({
   ...DEFAULT_SERVER_SETTINGS,
@@ -48,6 +49,19 @@ it("allows a route whose config is the configured one with its references expand
   assert.isFalse(
     gatewayStillAllows(settingsWith("${NOTES_URL}", "Token ${TOKEN}"), thread, routed),
   );
+});
+
+it("requires both project and role access for swarm routes and sign-ins", () => {
+  const settings = settingsWith(routed.transport.url, routed.transport.headers[0]!.value);
+  const thread = {
+    projectId: null,
+    swarmContext: { ...DEFAULT_SWARM_CONTEXT.shared, role: "worker" as const },
+  };
+  assert.isFalse(gatewayStillAllows(settings, thread, routed));
+  assert.isUndefined(gatewayCandidate(settings, thread, "notes"));
+  const selected = { ...thread, swarmContext: { ...thread.swarmContext, mcpServers: ["notes"] } };
+  assert.isTrue(gatewayStillAllows(settings, selected, routed));
+  assert.isFalse(gatewayStillAllows({ ...settings, mcpServers: {} }, selected, routed));
 });
 
 it("denies external gateway routes for Swarm Advisor and Dashboard threads", () => {

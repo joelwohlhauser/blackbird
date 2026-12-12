@@ -1,3 +1,7 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { BoardStore, layer as boardStoreLayer } from "../../swarm/BoardStore.ts";
+import * as BoardSqlite from "../../swarm/BoardSqlite.ts";
+import { SwarmTurnQuota } from "../../swarm/SwarmTurnQuota.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -6,6 +10,8 @@ import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudge
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  defaultSwarmLimits,
+  SWARM_ROOT_TAG,
   type ChatAttachment,
   EventId,
   MessageId,
@@ -643,6 +649,112 @@ function failInlineDeliveryWrite(eventSink: EventSink.EventSinkV2Shape) {
 }
 
 describe("orchestration v2 provider switching", () => {
+  it.live.each(["new", "immediate", "queued"] as const)(
+    "isolates a %s swarm turn and releases the previous native writer",
+    (mode) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const unloads: string[] = [];
+        const adapter = makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          capturedTurns: yield* Ref.make<ReadonlyArray<CapturedTurn>>([]),
+          responseByRunOrdinal: { 1: "First", 2: "Second" },
+          ...(mode === "queued" ? { holdFirstTurn: started, releaseFirstTurn: release } : {}),
+          unloadThread: ({ providerThread, awaitClosed }) =>
+            Effect.sync(() => {
+              if (awaitClosed && providerThread.nativeThreadRef?.nativeId)
+                unloads.push(providerThread.nativeThreadRef.nativeId);
+            }),
+        });
+        const layer = ProviderReplayHarness.layerWithRegistry(
+          { name: "swarm-context-" + mode },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        ).pipe(
+          Layer.provideMerge(
+            boardStoreLayer.pipe(
+              Layer.provide(BoardSqlite.layerMemory),
+              Layer.provide(NodeCrypto.layer),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(SwarmTurnQuota, {
+              resolve: (_, selection) => Effect.succeed({ model: selection.model, summary: "" }),
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const board = yield* BoardStore;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const configure = board.createSwarm({
+            rootThreadId: threadId,
+            projectId,
+            title: "Test swarm",
+            limits: defaultSwarmLimits(),
+            heartbeatIntervalSec: 180,
+          });
+          if (mode === "new") yield* configure;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:swarm:create"),
+            threadId,
+            projectId,
+            title: "Test swarm",
+            modelSelection: CODEX_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          const send = (text: string) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make("command:swarm:" + text),
+              threadId,
+              messageId: MessageId.make("message:swarm:" + text),
+              text,
+              attachments: [],
+              modelSelection: CODEX_MODEL_SELECTION,
+              dispatchMode: {
+                type:
+                  text === "second" && mode === "queued"
+                    ? "queue_after_active"
+                    : "start_immediately",
+              },
+            });
+          yield* send("first");
+          if (mode === "queued") yield* Deferred.await(started);
+          else yield* waitForIdle(threadId);
+          const first = yield* orchestrator.getThreadProjection(threadId);
+          if (mode === "new") assert.include(first.thread.tags ?? [], SWARM_ROOT_TAG);
+          else yield* configure;
+          yield* send("second");
+          yield* Deferred.succeed(release, undefined);
+          const result = yield* waitForIdle(threadId);
+          assert.deepEqual(
+            result.runs.map((run) => run.status),
+            ["completed", "completed"],
+          );
+          const native = first.providerThreads[0]!.nativeThreadRef!;
+          assert.deepEqual(unloads, mode === "new" ? [] : [native.nativeId]);
+          assert.deepEqual(result.providerThreads[0]!.nativeThreadRef, native);
+          assert.include(result.providerThreads[0]!.providerSessionId ?? "", ":swarm");
+          assert.equal(
+            first.providerThreads[0]!.providerSessionId ===
+              result.providerThreads[0]!.providerSessionId,
+            mode === "new",
+          );
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.live.each([
     { failOpenSession: true, rollback: "replaces_native_thread", native: false },
     { failOpenSession: false, rollback: "replaces_native_thread", native: false },

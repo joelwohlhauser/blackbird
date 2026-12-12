@@ -666,7 +666,19 @@ export function openCodePermissionRules(
     pattern: name,
     action: "deny" as const,
   }));
-  return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+  const swarm = runtimePolicy.swarmContext;
+  return [
+    ...openCodeRuntimePermissionRules(runtimePolicy),
+    ...(swarm
+      ? [
+          { permission: "skill", pattern: "*", action: "deny" as const },
+          ...swarm.skills
+            .filter((name) => !/[*?]/.test(name))
+            .map((pattern) => ({ permission: "skill", pattern, action: "allow" as const })),
+        ]
+      : []),
+    ...skillRules,
+  ];
 }
 
 function openCodeRuntimePermissionRules(
@@ -1157,7 +1169,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const hasT3Mcp = mcpSession !== undefined && !connection.external;
         const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
-          hasT3Mcp,
+          hasT3Mcp && !input.runtimePolicy.swarmContext,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
         );

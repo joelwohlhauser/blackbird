@@ -184,11 +184,21 @@ function hasExplicitExtension(args: ReadonlyArray<string>, extensionPath: string
   return false;
 }
 
-function withoutExplicitExtensions(args: ReadonlyArray<string>): ReadonlyArray<string> {
+function withoutExplicitExtensions(
+  args: ReadonlyArray<string>,
+  swarm = false,
+): ReadonlyArray<string> {
   const filtered: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === undefined) continue;
+    if (
+      swarm &&
+      ["--skill", "--prompt-template", "--system-prompt", "--append-system-prompt"].includes(arg)
+    ) {
+      index += 1;
+      continue;
+    }
     if (arg === "--extension" || arg === "-e") {
       index += 1;
       continue;
@@ -262,6 +272,7 @@ export function buildPiRpcLaunch(input: {
   // catalog refresh renews expired OAuth tokens, and a stop mid-request loses the rotated one.
   readonly shortLived?: boolean;
   readonly disableExtensions?: boolean;
+  readonly swarmSkillPaths?: readonly string[] | undefined;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 }): {
@@ -271,8 +282,8 @@ export function buildPiRpcLaunch(input: {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
   const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
   const extensionSafeArgs =
-    input.disableExtensions === true
-      ? withoutExplicitExtensions(input.launchArgs)
+    input.disableExtensions === true || input.swarmSkillPaths
+      ? withoutExplicitExtensions(input.launchArgs, !!input.swarmSkillPaths)
       : input.launchArgs;
   const launchArgs =
     input.disableTools === true ? withoutToolSelectionArgs(extensionSafeArgs) : extensionSafeArgs;
@@ -287,7 +298,18 @@ export function buildPiRpcLaunch(input: {
     ...launchArgs,
     ...(input.shortLived === true && !launchArgs.includes("--offline") ? ["--offline"] : []),
     // Restrictions must follow launch args so user flags cannot re-enable unattended tools/extensions.
-    ...(input.disableExtensions === true ? ["--no-extensions"] : []),
+    ...(input.swarmSkillPaths
+      ? [
+          "--no-context-files",
+          "--no-mcp",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-extensions",
+          ...input.swarmSkillPaths.flatMap((file) => ["--skill", file]),
+        ]
+      : input.disableExtensions === true
+        ? ["--no-extensions"]
+        : []),
     ...(input.disableTools === true ? ["--no-tools"] : []),
   ];
   if (

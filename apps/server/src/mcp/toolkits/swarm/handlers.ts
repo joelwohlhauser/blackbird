@@ -51,6 +51,7 @@ interface VerifiedCallerIdentity {
   readonly threadId: ThreadId | null;
   readonly label: string;
   readonly isSubagent: boolean;
+  readonly bound?: boolean;
   readonly isRoot: boolean;
   readonly isDashboard: boolean;
   readonly isAdvisor: boolean;
@@ -94,7 +95,8 @@ const resolveCallerIdentity = Effect.fn("swarmMcp.resolveCallerIdentity")(
       return {
         threadId: scope.thread.threadId,
         label: isRoot ? "Orchestrator" : isAdvisor ? "Advisor" : shell.title || "Swarm chat",
-        isSubagent: scope.thread.subagent === true,
+        isSubagent: scope.thread.subagent === true || scope.thread.swarmRole === "worker",
+        bound: !!scope.thread.swarmRole,
         isRoot,
         isDashboard,
         isAdvisor,
@@ -122,7 +124,7 @@ const resolveTargetSwarmId = Effect.fn("swarmMcp.resolveTargetSwarmId")(function
   identity?: VerifiedCallerIdentity,
 ) {
   const caller = identity ?? (yield* resolveCallerIdentity());
-  if (caller.isAdvisor || caller.isDashboard) {
+  if (caller.bound || caller.isAdvisor || caller.isDashboard) {
     if (caller.callerSwarmId === null) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -132,7 +134,7 @@ const resolveTargetSwarmId = Effect.fn("swarmMcp.resolveTargetSwarmId")(function
     if (explicitSwarmId !== undefined && explicitSwarmId !== caller.callerSwarmId) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
-        message: "The Swarm Advisor may only access its own swarm.",
+        message: "Swarm agents may only access their own swarm.",
       });
     }
     return caller.callerSwarmId;
@@ -158,7 +160,12 @@ const resolveTargetSwarmId = Effect.fn("swarmMcp.resolveTargetSwarmId")(function
 const DEFAULT_MAX_SETTLED_CHATS = 10;
 
 function sanitizeSwarmForAgent(swarm: SwarmRecord) {
-  const { advisorIntervalSec: _advisorIntervalSec, nextAdvisorAt: _nextAdvisorAt, ...rest } = swarm;
+  const {
+    context: _context,
+    advisorIntervalSec: _advisorIntervalSec,
+    nextAdvisorAt: _nextAdvisorAt,
+    ...rest
+  } = swarm;
   const providerQuotas = Object.fromEntries(
     Object.entries(rest.limits.providerQuotas).map(([providerId, policy]) => [
       providerId,
@@ -215,7 +222,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
         const identity = yield* resolveCallerIdentity();
         const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
         if (input.action === "list") {
-          if (identity.isAdvisor || identity.isDashboard) {
+          if (identity.bound || identity.isAdvisor || identity.isDashboard) {
             const boundSwarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
             const snapshot = yield* runtime
               .getSnapshot(boundSwarmId)
@@ -282,6 +289,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
         const identity = yield* resolveCallerIdentity();
         const canSubCoordinatorSpawn =
           identity.isSubagent &&
+          !identity.bound &&
           identity.isCoordinator &&
           identity.depth < SWARM_MAX_SPAWN_DEPTH &&
           input.action === "spawn_chat" &&

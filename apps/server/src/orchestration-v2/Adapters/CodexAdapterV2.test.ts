@@ -10,6 +10,7 @@ import {
   CheckpointId,
   CodexSettings,
   EnvironmentId,
+  DEFAULT_SWARM_CONTEXT,
   McpServerName,
   MessageId,
   type ModelSelection,
@@ -75,6 +76,8 @@ import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import { prepareCodexSwarmHome } from "../../provider/CodexSwarmHome.ts";
+import * as Path from "effect/Path";
 import { withCodexReplayChildMetadata } from "./CodexAdapterV2.testkit.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
 
@@ -265,6 +268,42 @@ describe("CodexAdapterV2 runtime policy", () => {
         "- api (Git repository): /work/api",
       );
     }),
+  );
+
+  it.effect(
+    "keeps workspace, approval policy and role instructions without chat orchestration for managed swarms",
+    () =>
+      Effect.gen(function* () {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-swarm",
+          codexInput: [{ type: "text", text: "inspect" }],
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test-model" },
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: "/work/app",
+            swarmContext: { ...DEFAULT_SWARM_CONTEXT.shared, role: "advisor" },
+            workspace: {
+              folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+              extraRoots: ["/work/api"],
+            },
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "readOnly" },
+          },
+          hasT3Mcp: true,
+          agentInstructions: "Read the board.",
+        });
+        assert.equal(params.approvalPolicy, "never");
+        assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
+        assert.deepEqual(Object.keys(params.additionalContext ?? {}), [
+          "t3_code_agent_instructions_01",
+          "t3_code_workspace",
+        ]);
+        assert.equal(
+          params.additionalContext?.t3_code_agent_instructions_01?.value,
+          "Read the board.",
+        );
+      }),
   );
 
   it.effect("sends MCP app model context as untrusted Codex context", () =>
@@ -3093,10 +3132,37 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect(
+    "keeps swarm rollouts and auth with their owner without exposing global instruction files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const state = yield* fs.makeTempDirectoryScoped();
+        const owner = path.join(state, "owner");
+        yield* fs.makeDirectory(owner);
+        for (const file of ["AGENTS.md", "AGENTS.override.md", "auth.json", "config.toml"]) {
+          yield* fs.writeFileString(path.join(owner, file), file);
+        }
+        const prepare = prepareCodexSwarmHome(state, owner, {});
+        const [first, second] = yield* Effect.all([prepare, prepare], { concurrency: "unbounded" });
+        assert.equal(first.homePath, second.homePath);
+        assert.equal(first.environment.CODEX_SQLITE_HOME, owner);
+        for (const file of ["auth.json", "config.toml", "sessions", "thread-writer-locks"]) {
+          assert.equal(yield* fs.readLink(path.join(first.homePath, file)), path.join(owner, file));
+        }
+        for (const file of ["AGENTS.md", "AGENTS.override.md"]) {
+          assert.isFalse(yield* fs.exists(path.join(first.homePath, file)));
+          assert.equal(yield* fs.readFileString(path.join(owner, file)), file);
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it("pre-approves only the Advisor's Blackbird tools without enabling direct delegation", () => {
     const threadId = ThreadId.make("thread-advisor");
     const params = CodexAdapterV2.codexThreadRuntimeParams({
       threadId,
+      swarmContext: { ...DEFAULT_SWARM_CONTEXT.shared, role: "advisor" },
       mcpSession: {
         environmentId: EnvironmentId.make("env-1"),
         threadId,
@@ -3121,8 +3187,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     assert.equal(servers["blackbird-direct"]?.enabled, false);
   });
 
-  it("replaces top-level mcp_servers and explicitly disables every inherited external server when isolateExternalMcpServers is true", () => {
-    const params = CodexAdapterV2.codexThreadRuntimeParams({
+  it("disables inherited MCPs and exposes only selected servers and skills to managed swarms", () => {
+    const isolated = {
       threadId: ThreadId.make("thread-codex-advisor-isolated"),
       stdioMcpServers: ["github", "postgres"],
       externalMcpServers: ["github", "postgres", "http-docs", "dotted.server", "t3-code"],
@@ -3139,14 +3205,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           servers: [
             {
               name: McpServerName.make("linear"),
-              transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+              transport: { type: "http", url: "https://linear.example.org/mcp", headers: [] },
+            },
+            {
+              name: McpServerName.make("github"),
+              transport: { type: "http", url: "https://example.org/mcp", headers: [] },
             },
           ],
           disabledSkills: [],
           fingerprint: "fp-1",
         },
       },
-    });
+    } as const;
+    const params = CodexAdapterV2.codexThreadRuntimeParams(isolated);
     const mcpServers = params.config.mcp_servers as Record<string, Record<string, unknown>>;
     assert.isDefined(mcpServers);
     assert.deepEqual(mcpServers.github, { enabled: false });
@@ -3159,6 +3230,32 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     assert.isUndefined(params.config["mcp_servers.linear"]);
     assert.isUndefined(params.config["mcp_servers.github.env.T3CODE_THREAD_ID"]);
     assert.isUndefined(params.config["mcp_servers.postgres.env.T3CODE_THREAD_ID"]);
+    assert.isUndefined(mcpServers.linear);
+    assert.isUndefined(params.config["features.apps"]);
+
+    const { config } = CodexAdapterV2.codexThreadRuntimeParams({
+      ...isolated,
+      swarmContext: {
+        ...DEFAULT_SWARM_CONTEXT.shared,
+        role: "worker",
+        projectInstructions: false,
+        skills: ["chosen"],
+        mcpServers: ["linear", "github"],
+      },
+      nativeSkills: ["chosen", "repo", "personal", "bundled"],
+    });
+    assert.equal(config.project_doc_max_bytes, 0);
+    assert.equal(config["features.apps"], false);
+    assert.equal(config["features.plugins"], false);
+    assert.deepEqual(config.skills, {
+      config: ["repo", "personal", "bundled"].map((name) => ({ name, enabled: false })),
+    });
+    assert.deepEqual(config.mcp_servers, {
+      ...mcpServers,
+      "blackbird-direct": { ...mcpServers["blackbird-direct"], enabled: false },
+      linear: { url: "https://linear.example.org/mcp", http_headers: {} },
+      "swarm-github": { url: "https://example.org/mcp", http_headers: {} },
+    });
   });
 
   // regression: #15839 launch-arg MCP servers survive the thread's t3-code server

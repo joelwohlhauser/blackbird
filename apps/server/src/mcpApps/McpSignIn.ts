@@ -36,7 +36,11 @@ import {
   environmentReferenceNames,
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
-import { gatewayCandidate, gatewayStillAllows } from "../mcp/mcpGatewayPolicy.ts";
+import {
+  gatewayCandidate,
+  gatewayStillAllows,
+  makeGatewayThreadReader,
+} from "../mcp/mcpGatewayPolicy.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -135,6 +139,7 @@ const make = Effect.gen(function* () {
     );
   });
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const gatewayThread = yield* makeGatewayThreadReader;
   const notices = yield* McpSignInNotices.McpSignInNotices;
   /** A sign-in turns the server's notice back on, so a later lapse in it is announced again. */
   const restoreNotice = (server: string) =>
@@ -191,7 +196,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(settings)) return undefined;
     const read = yield* Effect.all([
       settings.value.getSettings,
-      projections.getThreadShell(input.threadId),
+      gatewayThread(input.threadId),
     ]).pipe(Effect.option);
     if (Option.isNone(read)) return undefined;
     const [current, thread] = read.value;
@@ -373,7 +378,7 @@ const make = Effect.gen(function* () {
       if (routed === undefined) return false;
       const [current, thread] = yield* Effect.all([
         settings.value.getSettings,
-        projections.getThreadShell(input.threadId),
+        gatewayThread(input.threadId),
       ]);
       return gatewayStillAllows(current, thread, routed);
     },
@@ -774,7 +779,7 @@ const make = Effect.gen(function* () {
     // just saved is announced.
     const read = yield* Effect.all([
       settings.value.getSettings,
-      projections.getThreadShell(input.threadId),
+      gatewayThread(input.threadId),
     ]).pipe(Effect.option);
     if (Option.isNone(read)) return;
     const [current, thread] = read.value;
