@@ -1261,7 +1261,7 @@ const make = Effect.gen(function* () {
     yield* sendAutoWake(
       fallbackProjectId,
       threadId,
-      `[Swarm Wrap-Up] ${reason} Stop further exploration now. Persist your artifacts, record verified results and ruled-out dead ends in workspace notes/ and the board, update your task status (done or blocked), and finish cleanly.`,
+      `[Swarm Wrap-Up] ${reason} Stop further exploration now. Persist your artifacts, record verified results and ruled-out dead ends on the board, update your task status (done or blocked), and finish cleanly.`,
     );
   });
 
@@ -2133,17 +2133,24 @@ const make = Effect.gen(function* () {
       `Recent #general posts:\n${generalLines || "(none)"}`,
       `Recent #advisor history (your prior advice + Orchestrator replies):\n${advisorHistoryBlocks || "(none yet)"}`,
       [
-        "Audit checklist:",
-        "1. Goal alignment & trajectory: is the swarm moving meaningfully toward the brief, or drifting into low-value busywork?",
-        "2. Dead-end loops, echo chambers & defeatism: are workers repeating failed hypotheses, inheriting stale dead-end assumptions, or proposing to pause/finish while the goal is still unmet instead of running clean-room multi-model explorations?",
-        "3. Bottlenecks, parallelism & under-utilization: are tasks too coarse, stalled, stranded, or chronically under-parallelized (e.g. only 1-2 active workers while CPU, RAM, and enabled quotas have large headroom)?",
-        "4. Workspace, handoffs & orchestration friction: look across recent waves (not just the current snapshot) for repeated `softTimeoutMinutes` wrap-and-clone chains, high cancellation churn, multiple workers crowding or building competing versions of the same deliverable instead of orthogonal tracks, workers duplicating code/scripts in per-task folders instead of maintaining a canonical shared codebase/lib/tools, a mismatched git/worktree vs shared-root mode (should the swarm adopt git/worktrees or move away from them?), or cold-handoff/packaging drag.",
-        "5. Missing leverage: is there a shared tool, verification harness, stronger framing, or higher-leverage direction the Orchestrator has missed?",
-        "6. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
-        "",
-        "Decision rule:",
-        "- Default to SILENCE. Most runs should post NOTHING. Blackbird enforces the user's configured quota caps, so spending enabled quota up to those caps on real progress is desired. Never advise self-rationing below configured caps, holding reserves for a future reset, or entering watch/park mode; if current bets look weak, recommend stronger bets, clean-room explorations, or cheaper enabled providers instead of stopping. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. Full concurrency with zero resource leaks is NOT automatically healthy when workers pay a recurring multi-wave coordination tax (wrap-and-clone timeout chains, competing deliverables, or per-task code forks): flag each systemic workflow pattern once with a concrete structural fix, then stay silent while the Orchestrator addresses or declines it. If the swarm is healthy and making sensible bets, do NOT post to #advisor; explain in one sentence why no advice was needed.",
-        "- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, chronic under-utilization while compute/quotas have large headroom, echo-chamber defeatism or proposing to pause while far from the goal, workers repeating already-closed dead ends, recurring multi-wave orchestration/workspace drag such as wrap-and-clone timeout chains, competing deliverables, duplicated per-task code forks, a mismatched git/worktree mode, or coupling contention, or a major strategic blind spot), give ONE concise, actionable recommendation.",
+        ...(swarm.context
+          ? [
+              "Compare the brief with actual results. Investigate stalled or duplicated work, missing evidence, coordination problems and unresolved risks. Check prior advice before raising an issue again.",
+              "Recommend an intervention only if it is actionable and materially improves the outcome. Otherwise stay silent. If you could not verify progress, report the missing evidence.",
+            ]
+          : [
+              "Audit checklist:",
+              "1. Goal alignment & trajectory: is the swarm moving meaningfully toward the brief, or drifting into low-value busywork?",
+              "2. Dead-end loops, echo chambers & defeatism: are workers repeating failed hypotheses, inheriting stale dead-end assumptions, or proposing to pause/finish while the goal is still unmet instead of running clean-room multi-model explorations?",
+              "3. Bottlenecks, parallelism & under-utilization: are tasks too coarse, stalled, stranded, or chronically under-parallelized (e.g. only 1-2 active workers while CPU, RAM, and enabled quotas have large headroom)?",
+              "4. Workspace, handoffs & orchestration friction: look across recent waves (not just the current snapshot) for repeated `softTimeoutMinutes` wrap-and-clone chains, high cancellation churn, multiple workers crowding or building competing versions of the same deliverable instead of orthogonal tracks, workers duplicating code/scripts in per-task folders instead of maintaining a canonical shared codebase/lib/tools, a mismatched git/worktree vs shared-root mode (should the swarm adopt git/worktrees or move away from them?), or cold-handoff/packaging drag.",
+              "5. Missing leverage: is there a shared tool, verification harness, stronger framing, or higher-leverage direction the Orchestrator has missed?",
+              "6. Prior #advisor memory: respect items the Orchestrator already addressed or explicitly declined with sound reasoning; do NOT repeat nagging.",
+              "",
+              "Decision rule:",
+              "- Default to SILENCE. Most runs should post NOTHING. Blackbird enforces the user's configured quota caps, so spending enabled quota up to those caps on real progress is desired. Never advise self-rationing below configured caps, holding reserves for a future reset, or entering watch/park mode; if current bets look weak, recommend stronger bets, clean-room explorations, or cheaper enabled providers instead of stopping. Do NOT post routine status recaps, praise-plus-nitpicks, or advice telling the Orchestrator to wait or idle. Full concurrency with zero resource leaks is NOT automatically healthy when workers pay a recurring multi-wave coordination tax (wrap-and-clone timeout chains, competing deliverables, or per-task code forks): flag each systemic workflow pattern once with a concrete structural fix, then stay silent while the Orchestrator addresses or declines it. If the swarm is healthy and making sensible bets, do NOT post to #advisor; explain in one sentence why no advice was needed.",
+              "- Only if you spot a concrete, urgent, high-leverage intervention (e.g. orphaned GPU/compute burn, disabled-provider leaks, chronic under-utilization while compute/quotas have large headroom, echo-chamber defeatism or proposing to pause while far from the goal, workers repeating already-closed dead ends, recurring multi-wave orchestration/workspace drag such as wrap-and-clone timeout chains, competing deliverables, duplicated per-task code forks, a mismatched git/worktree mode, or coupling contention, or a major strategic blind spot), give ONE concise, actionable recommendation.",
+            ]),
         "Return exactly one verdict, starting with a plain label. No preamble or Markdown. Use SILENT: <reason> for a completed audit with no intervention, BLOCKED: <reason> if evidence was insufficient, or ADVICE: <recommendation> to have Blackbird post it to #advisor. If you already posted via board, do not repeat the post.",
       ].join("\n"),
     ].join("\n\n");
@@ -3215,7 +3222,7 @@ const make = Effect.gen(function* () {
         case "finished":
           return yield* new SwarmRequestError({
             code: "conflict",
-            message: `${targetLabel} has finished and cannot be woken by another agent. Read workspace notes/ or call thread_read for context, or coordinate with active peers in public board channel threads.`,
+            message: `${targetLabel} has finished and cannot be woken by another agent. Read board messages and task comments for context, or coordinate with active peers in public board channel threads.`,
           });
         case "special_role":
           return yield* new SwarmRequestError({
@@ -3411,7 +3418,7 @@ const make = Effect.gen(function* () {
             ? `@${token.toUpperCase()} (${handle.slice(1)})`
             : handle;
         if (reason === "finished") {
-          skippedNotes.push(`${display} (finished; check notes/ or thread_read)`);
+          skippedNotes.push(`${display} (finished; check the board)`);
         } else if (reason === "provider_unavailable") {
           skippedNotes.push(`${display} (provider paused or disabled)`);
         } else if (reason === "swarm_not_running") {
@@ -4436,7 +4443,7 @@ const make = Effect.gen(function* () {
                 yield* sendAutoWake(
                   swarm.projectId,
                   swarm.rootThreadId,
-                  `[Swarm Restarted] Blackbird restarted while ${orphanedTasks.length} in_progress task(s) had no live worker running: ${listed}${extra}. Inspect their notes and task comments immediately, resume each original worker with \`thread_send\` so it keeps its context (re-assign only when its thread is gone), tear down any external jobs or GPUs left behind, and update their task status.`,
+                  `[Swarm Restarted] Blackbird restarted while ${orphanedTasks.length} in_progress task(s) had no live worker running: ${listed}${extra}. Inspect their notes and task comments immediately, resume each original worker with \`thread_send\` so it keeps its context (re-assign only when its thread is gone), check for abandoned resources, and update their task status.`,
                 );
               }
             }

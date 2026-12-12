@@ -2959,10 +2959,7 @@ it.effect(
               adv1.initialMessageText,
               "Workspace layout: git=no, swarm worktrees=0, top-level: notes/ (2), tasks/ (1), README.md",
             );
-            assert.include(
-              adv1.initialMessageText,
-              "Workspace, handoffs & orchestration friction:",
-            );
+            assert.include(adv1.initialMessageText, "Investigate stalled or duplicated work");
             assert.include(adv1.initialMessageText, "0 cancelled.");
 
             // Any pending mutating/command approval request on an Advisor thread is auto-declined,
@@ -4988,10 +4985,7 @@ it.effect(
         const sendsAfterAllDenied = yield* Ref.get(h.sendsRef);
         assert.equal(sendsAfterAllDenied.length, 1);
         assert.equal(sendsAfterAllDenied[0]?.threadId, h.rootThreadId);
-        assert.include(
-          skippedResult.deliveryNote ?? "",
-          "@W-3 (finished; check notes/ or thread_read)",
-        );
+        assert.include(skippedResult.deliveryNote ?? "", "@W-3 (finished; check the board)");
         assert.include(skippedResult.deliveryNote ?? "", "@W-99 (no matching worker or task)");
         assert.include(
           skippedResult.deliveryNote ?? "",
@@ -5345,11 +5339,11 @@ it.effect(
         assert.isTrue(sendsAfterReleasedPing.some((s) => s.threadId === h.rootThreadId));
         assert.include(
           peerPingReleased.deliveryNote ?? "",
-          `@${wReleased.workerKey} (finished; check notes/ or thread_read)`,
+          `@${wReleased.workerKey} (finished; check the board)`,
         );
         assert.include(
           peerPingReleased.deliveryNote ?? "",
-          `@${wIdlePrompt.workerKey} (finished; check notes/ or thread_read)`,
+          `@${wIdlePrompt.workerKey} (finished; check the board)`,
         );
 
         const peerDmReleased = yield* runtime

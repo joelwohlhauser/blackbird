@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  DEFAULT_SWARM_CONTEXT,
   IsoDateTime,
   ProjectId,
   ProviderInstanceId,
@@ -433,4 +434,18 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
   assert.include(workerPrompt, "reusable tool");
   assert.include(workerPrompt, "never post routine status chatter");
   assert.include(workerPrompt, "parentMessageId");
+});
+
+it("keeps configured roles focused on the board and the brief", () => {
+  const data = makeSwarmData();
+  const configured = { ...data, swarm: { ...data.swarm, context: DEFAULT_SWARM_CONTEXT } };
+  for (const isRoot of [true, false]) {
+    const prompt = buildSwarmAgentContext(configured, {
+      threadId: data.swarm.rootThreadId,
+      isRoot,
+    });
+    assert.include(prompt, data.swarm.brief);
+    assert.include(prompt, isRoot ? "spawn_chat" : "release_task");
+    assert.notMatch(prompt, /GPU|notes\/|delegate_task|worktrees|experiments/);
+  }
 });
