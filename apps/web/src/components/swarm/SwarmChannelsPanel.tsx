@@ -479,7 +479,7 @@ export function SwarmChannelsPanel({
       inert={isCompact && isThreadOpen}
       className="row-span-full grid min-h-0 min-w-0 grid-rows-subgrid"
     >
-      <div className="min-w-0 border-b border-border/50 pb-3">
+      <div className="min-w-0 pb-3">
         <SwarmPageHeader
           title={
             <>
@@ -509,7 +509,7 @@ export function SwarmChannelsPanel({
           }
           if (el.scrollTop < el.clientHeight) showOlderMessages();
         }}
-        className="min-h-0 min-w-0 divide-y divide-border/50 overflow-x-hidden overflow-y-auto pr-1"
+        className="min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto pb-3"
       >
         {hiddenOlderCount > 0 ? (
           <div className="flex justify-center py-1.5">
@@ -562,7 +562,10 @@ export function SwarmChannelsPanel({
               <div
                 key={msgItem.id}
                 data-swarm-message-id={msgItem.id}
-                className={`min-w-0 border-l-2 py-2.5 pr-1 pl-2 text-xs ${isSelected ? "border-l-primary bg-accent/30" : "border-l-transparent"}`}
+                className={cn(
+                  "min-w-0 rounded-lg border px-3 py-2.5 text-xs transition-colors",
+                  isSelected ? "border-info/55 bg-info/10" : "border-border/75 bg-card/60",
+                )}
               >
                 {renderMessage(msgItem)}
                 <button
@@ -574,7 +577,7 @@ export function SwarmChannelsPanel({
                     threadTriggerRef.current = { button, top: button.getBoundingClientRect().top };
                     onOpenThreadMessageIdChange(isSelected ? null : msgItem.id);
                   }}
-                  className="mt-1 flex min-h-6 max-w-full cursor-pointer flex-wrap items-center gap-x-2 rounded px-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-9"
+                  className="mt-1 -ml-1 flex min-h-6 max-w-full cursor-pointer flex-wrap items-center gap-x-2 rounded px-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-9"
                 >
                   <span
                     className={`inline-flex items-center gap-1 font-medium ${count > 0 ? "text-foreground" : ""}`}

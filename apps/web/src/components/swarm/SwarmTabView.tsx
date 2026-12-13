@@ -287,10 +287,6 @@ export function SwarmTabViewContent({
       openTaskCount += 1;
     }
   }
-  let activeQuotaCount = 0;
-  for (const quota of quotas) {
-    if (quota.enabled) activeQuotaCount += 1;
-  }
   const participantChats = chats.filter((chat) => !chat.isOrchestrator);
   const activeParticipantCount = participantChats.filter((chat) => {
     const bucket = agentStatusBucket(chat.status);
@@ -422,12 +418,8 @@ export function SwarmTabViewContent({
               </Tooltip>
             )}
           </div>
-          {navItem({ kind: "quota" }, GaugeIcon, activeQuotaCount)}
-          {navItem(
-            { kind: "compute" },
-            CpuIcon,
-            compute.cpuPercent !== null ? `${compute.cpuPercent.toFixed(0)}%` : null,
-          )}
+          {navItem({ kind: "quota" }, GaugeIcon)}
+          {navItem({ kind: "compute" }, CpuIcon)}
         </section>
         <section data-swarm-rail-section="BOARD" className="space-y-0.5">
           <div className="px-2 pb-0.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">

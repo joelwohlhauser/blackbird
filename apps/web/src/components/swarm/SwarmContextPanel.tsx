@@ -356,7 +356,7 @@ export function SwarmContextPanel({
   };
 
   return (
-    <div className="min-w-0 space-y-3 text-xs">
+    <div className="mx-auto min-w-0 max-w-4xl space-y-3 text-xs">
       <SwarmPageHeader
         title={gt`Context`}
         description={gt`Changes apply on the next turn after background work ends. Chat history stays intact.`}

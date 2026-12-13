@@ -12,14 +12,12 @@ import {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
-  ArrowDownWideNarrowIcon,
   ArrowLeftIcon,
   ExternalLinkIcon,
   GitBranchIcon,
   LockIcon,
   MessageSquareIcon,
   PlusIcon,
-  SearchIcon,
   SendIcon,
   XIcon,
 } from "lucide-react";
@@ -30,8 +28,7 @@ import { toastManager } from "../ui/toast";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
-import { Menu, MenuItem, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -50,8 +47,6 @@ const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
 ];
 
 const TASK_PRIORITIES: ReadonlyArray<BoardTaskPriority> = ["low", "medium", "high", "urgent"];
-
-const TASK_SORTS = ["board", "newest", "priority"] as const;
 
 function statusVariant(status: BoardTaskStatus) {
   switch (status) {
@@ -184,9 +179,6 @@ export function SwarmTasksPanel({
   readonly threadRef?: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
-  const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<(typeof TASK_SORTS)[number]>("board");
-  const searchRef = useRef<HTMLInputElement>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
@@ -201,19 +193,6 @@ export function SwarmTasksPanel({
   const filter: BoardTaskStatus | "all" =
     rawFilter === "all" || TASK_STATUSES.includes(rawFilter) ? rawFilter : "open";
   const chatByThreadId = new Map(chats.map((chat) => [chat.threadId, chat]));
-  const sortLabels = {
-    board: gt`Board order`,
-    newest: gt`Newest first`,
-    priority: gt`Priority`,
-  };
-  const matchesSearch = (task: BoardTask, query: string) => {
-    if (!query) return true;
-    const worker = task.assigneeThreadId ? chatByThreadId.get(task.assigneeThreadId) : undefined;
-    return [task.key, task.title, worker?.workerKey, worker?.title].some((field) =>
-      field?.toLowerCase().includes(query),
-    );
-  };
-  const query = search.trim().toLowerCase();
   const doneKeys = new Set<string>();
   const countByStatus: Record<BoardTaskStatus | "all", number> = {
     open: 0,
@@ -228,17 +207,14 @@ export function SwarmTasksPanel({
     if (task.status === "done") {
       doneKeys.add(task.key.toUpperCase());
     }
-    if (!matchesSearch(task, query)) continue;
     countByStatus.all += 1;
     countByStatus[task.status] += 1;
     if (filter === "all" || task.status === filter) {
       visibleTasks.push(task);
     }
   }
-  if (sort === "priority" || (sort === "board" && filter === "open")) {
+  if (filter === "open") {
     visibleTasks.sort((left, right) => compareBoardTaskPriority(left.priority, right.priority));
-  } else if (sort === "newest") {
-    visibleTasks.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
   }
 
   const selectedIndex = selectedTaskId
@@ -288,30 +264,13 @@ export function SwarmTasksPanel({
     return () => window.clearTimeout(timer);
   }, [exitingTask, selectedTask]);
 
-  const changeSearch = (next: string) => {
-    setSearch(next);
-    if (
-      selectedTaskId &&
-      (!selectedTask || !matchesSearch(selectedTask, next.trim().toLowerCase()))
-    ) {
-      selectTask(null);
-    }
-  };
-
   const handlePanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
     if (!(event.target instanceof HTMLElement) || !event.currentTarget.contains(event.target))
       return;
-    const searching = event.target === searchRef.current;
-    if (isEditableFocused(event.target) && !searching) return;
-    if (searching && event.key === "Escape" && search) {
-      event.preventDefault();
-      event.stopPropagation();
-      changeSearch("");
-      return;
-    }
+    if (isEditableFocused(event.target)) return;
     if (event.key === "Escape") {
       if (composerOpen) {
         event.preventDefault();
@@ -423,7 +382,6 @@ export function SwarmTasksPanel({
   };
 
   const openLockedTask = (task: BoardTask) => {
-    if (!matchesSearch(task, query)) setSearch("");
     if (filter !== "all" && filter !== task.status) onFilterChange(task.status);
     selectTask(task.id);
   };
@@ -722,69 +680,19 @@ export function SwarmTasksPanel({
         inert={compactOverlayActive || undefined}
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
       >
-        <SwarmPageHeader title={gt`Tasks`} description={gt`Search by task ID, title or agent.`}>
-          <div className="order-last mt-2 w-full @lg:order-none @lg:mt-0 @lg:w-52">
-            <InputGroup>
-              <InputGroupAddon>
-                <SearchIcon className="size-3.5 text-muted-foreground" />
-              </InputGroupAddon>
-              <InputGroupInput
-                ref={searchRef}
-                type="search"
-                size="compact"
-                aria-label={gt`Search tasks`}
-                placeholder={gt`Search tasks`}
-                value={search}
-                onChange={(event) => changeSearch(event.target.value)}
-              />
-              {search ? (
-                <InputGroupAddon align="inline-end" inset="pill">
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={gt`Clear search`}
-                    onClick={() => {
-                      changeSearch("");
-                      searchRef.current?.focus();
-                    }}
-                  >
-                    <XIcon className="size-3.5" />
-                  </Button>
-                </InputGroupAddon>
-              ) : null}
-            </InputGroup>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Menu>
-              <MenuTrigger
-                render={<Button size="compact" variant="ghost-muted" />}
-                aria-label={gt`Sort tasks`}
-              >
-                <ArrowDownWideNarrowIcon />
-                {sort === "board"
-                  ? gt({ context: "verb, button that sorts a list" })`Sort`
-                  : sortLabels[sort]}
-              </MenuTrigger>
-              <MenuPopup align="end" width="content">
-                <MenuRadioGroup value={sort} onValueChange={setSort}>
-                  {TASK_SORTS.map((value) => (
-                    <MenuRadioItem key={value} value={value}>
-                      {sortLabels[value]}
-                    </MenuRadioItem>
-                  ))}
-                </MenuRadioGroup>
-              </MenuPopup>
-            </Menu>
-            <Button
-              size="compact"
-              variant="outline"
-              aria-expanded={composerOpen}
-              onClick={() => setComposerOpen((v) => !v)}
-            >
-              <PlusIcon />
-              {gt`New task`}
-            </Button>
-          </div>
+        <SwarmPageHeader
+          title={gt`Tasks`}
+          description={gt`Open a task to see its details, comments and assigned agent.`}
+        >
+          <Button
+            size="compact"
+            variant="outline"
+            aria-expanded={composerOpen}
+            onClick={() => setComposerOpen((v) => !v)}
+          >
+            <PlusIcon />
+            {gt`New task`}
+          </Button>
         </SwarmPageHeader>
         <SwarmFilterTabs
           data-swarm-task-tabs

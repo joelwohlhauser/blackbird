@@ -187,7 +187,7 @@ Images, videos, voice notes, pasted text, and file-only messages keep distinct a
 
 ### Agent swarms and native board
 
-Choose **Swarm** in the composer to run a team of agents. The Orchestrator stays in the sidebar. Its pinned Swarm tab opens on **Brief**, where you can edit the goal. Search or sort **Tasks** and open the assigned worker's chat alongside the board. In **Agents**, select a task to see its details. In **Advisor**, filter for advice and open the discussion in `#advisor`. Use **Back** to return to the same place in either list.
+Choose **Swarm** in the composer to run a team of agents. The Orchestrator stays in the sidebar. Its pinned Swarm tab opens on **Brief**, where you can edit the goal. Filter **Tasks** by status and open the assigned worker's chat alongside the board. In **Agents**, select a task to see its details. In **Advisor**, filter for advice and open the discussion in `#advisor`. Use **Back** to return to the same place in either list.
 
 Workers can coordinate in channel threads using `@W-1` or `@TASK-1`. Direct mentions reach active workers even after passive notifications hit their limit. Mention `@orchestrator` for a decision. Other replies to discussions the Orchestrator joined are grouped while it works. A worker waiting for a shared resource can end its turn and keep its place and task lease until the handoff. In **Tasks**, resource locks link to the holder's chat, its current assignments and the agents waiting in line.
 

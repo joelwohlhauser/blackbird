@@ -302,14 +302,9 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     false,
   );
 
-  const search = page.getByPlaceholder("Search tasks");
-  await search.fill("missing");
+  await page.getByRole("button", { name: /^Open/ }).click();
   await expect.element(page.getByText("No tasks match this filter.")).toBeVisible();
-  await search.fill("W-1");
-  await expect
-    .element(page.getByRole("button", { name: /Write regression coverage/ }))
-    .toBeVisible();
-  await page.getByRole("button", { name: "Clear search" }).click();
+  await page.getByRole("button", { name: /^In progress/ }).click();
   // Clicking a task reveals the right details panel with the assignee button; closing hides it again.
   await page.getByRole("button", { name: /Write regression coverage/ }).click();
   expect(screen.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
@@ -835,10 +830,8 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
   await page.getByRole("button", { name: /Write regression coverage/ }).click();
   const comment = page.getByRole("textbox", { name: "Add comment" });
   await comment.fill("Only for TASK-1");
-  await page.getByPlaceholder("Search tasks").fill("downstream");
   await page.getByRole("button", { name: /Verify downstream integration/ }).click();
   await expect.element(comment).toHaveValue("");
-  await page.getByRole("button", { name: "Clear search" }).click();
   await page.getByRole("button", { name: /Write regression coverage/ }).click();
   await expect.element(comment).toHaveValue("Only for TASK-1");
 

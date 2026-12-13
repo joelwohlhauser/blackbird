@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
-import { ClockIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon } from "lucide-react";
+import { ExternalLinkIcon, MessageSquareIcon, PlayIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
@@ -203,12 +203,13 @@ export function SwarmAdvisorPanel({
   );
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 text-xs">
+    <div className="@container flex h-full min-h-0 min-w-0 flex-col gap-3 text-xs">
       <SwarmPageHeader
         title={gt`Advisor`}
-        description={
-          <div className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
-            <ClockIcon className="size-3.5 shrink-0" />
+        description={gt`Reviews the swarm's progress and posts recommendations in #advisor.`}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2 @max-lg:order-last @max-lg:mt-1 @max-lg:w-full">
+          <div className="text-2xs text-muted-foreground tabular-nums">
             {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
               <Tooltip>
                 <TooltipTrigger render={<time dateTime={nextAdvisorAt} />}>
@@ -222,9 +223,6 @@ export function SwarmAdvisorPanel({
               <span>{nextRunText}</span>
             )}
           </div>
-        }
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {onSetAdvisorInterval ? (
             <Select
               value={String(effectiveIntervalSec)}
@@ -251,18 +249,18 @@ export function SwarmAdvisorPanel({
               {formatCadenceOption(effectiveIntervalSec, gt)}
             </span>
           )}
-          {onRunAdvisor ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || advisorDisabled || swarmStatus === "stopped"}
-              onClick={() => void handleRunNow()}
-            >
-              <PlayIcon className="size-3" />
-              {busy ? gt`Running…` : gt`Run Advisor now`}
-            </Button>
-          ) : null}
         </div>
+        {onRunAdvisor ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || advisorDisabled || swarmStatus === "stopped"}
+            onClick={() => void handleRunNow()}
+          >
+            <PlayIcon className="size-3" />
+            {busy ? gt`Running…` : gt`Run Advisor now`}
+          </Button>
+        ) : null}
       </SwarmPageHeader>
       <SwarmFilterTabs
         label={gt`Advisor checks`}
@@ -279,7 +277,7 @@ export function SwarmAdvisorPanel({
                 ? gt`No failed checks.`
                 : advisorDisabled
                   ? gt`Swarm Advisor is disabled. Pick a cadence above to enable periodic audits.`
-                  : gt`The Advisor checks the swarm with fresh context and posts advice to #advisor only when needed.`}
+                  : gt`No checks yet.`}
           </p>
         ) : (
           runs[filter].map((run) => {
