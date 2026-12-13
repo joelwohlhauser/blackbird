@@ -68,7 +68,7 @@ export function SwarmBriefPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 max-w-2xl flex-col gap-4">
+    <div className="mx-auto flex h-full min-h-0 min-w-0 max-w-2xl flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-0.5">
           <h3 className="text-sm font-medium text-foreground">{gt`Brief`}</h3>

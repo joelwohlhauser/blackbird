@@ -133,7 +133,7 @@ function AgentProvider({
   );
   const [entry] = deriveProviderInstanceEntries(provider ? [provider] : []);
   if (!entry) {
-    return <span className="text-muted-foreground">{instanceId}</span>;
+    return <span className="truncate text-muted-foreground">{instanceId}</span>;
   }
   return (
     <>
@@ -145,7 +145,7 @@ function AgentProvider({
         acpRegistryIconUrl={entry.acpRegistryIconUrl}
         iconClassName="size-3"
       />
-      <span className="text-muted-foreground">{entry.displayName}</span>
+      <span className="truncate text-muted-foreground">{entry.displayName}</span>
     </>
   );
 }
@@ -216,19 +216,19 @@ export function SwarmChatsPanel({
           {chats.length === 0 ? gt`No agents yet.` : gt`No agents match this filter.`}
         </p>
       ) : (
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] mt-3 gap-x-3 gap-y-1.5 @lg:grid-cols-[auto_minmax(0,1fr)_auto_fit-content(35%)]">
+        <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)_auto_fit-content(35%)] gap-x-1.5 gap-y-1.5 @lg:gap-x-3 @2xl:grid-cols-[auto_minmax(0,1fr)_auto_fit-content(32%)_fit-content(30%)]">
           {visibleChats.map((chat) => {
-            const assignedTasks = tasksByThreadId.get(chat.threadId);
+            const [primaryTask, ...otherTasks] = tasksByThreadId.get(chat.threadId) ?? [];
             return (
               <div
                 key={chat.threadId}
-                className="relative col-span-full grid grid-cols-subgrid items-center rounded-lg border border-border/75 bg-card/60 px-2.5 transition-colors hover:border-foreground/20 hover:bg-accent/60"
+                className="relative col-span-full grid min-h-10 grid-cols-subgrid items-center rounded-lg border border-border/75 bg-card/60 px-2.5 transition-colors hover:border-foreground/20 hover:bg-accent/60"
               >
                 <button
                   type="button"
                   data-swarm-agent-row={chat.threadId}
                   onClick={() => onOpenChat(chat.threadId)}
-                  className="col-span-3 grid cursor-pointer grid-cols-subgrid items-baseline gap-y-1 py-2.5 text-left text-xs focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                  className="col-span-3 grid min-w-0 cursor-pointer grid-cols-subgrid items-center gap-y-0.5 py-1.5 @2xl:col-span-4 text-left text-xs focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                 >
                   <span className="inline-flex items-center gap-2 font-mono font-medium">
                     <span
@@ -236,13 +236,20 @@ export function SwarmChatsPanel({
                     />
                     {chat.workerKey}
                   </span>
-                  <span className="line-clamp-2 font-medium wrap-anywhere text-foreground">
-                    {chat.title}
-                  </span>
-                  <span className="text-right text-2xs text-muted-foreground">
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span className="relative z-1 w-fit max-w-full truncate font-medium text-foreground @max-lg:col-span-2" />
+                      }
+                    >
+                      {chat.title}
+                    </TooltipTrigger>
+                    <TooltipPopup>{chat.title}</TooltipPopup>
+                  </Tooltip>
+                  <span className="text-right text-2xs text-muted-foreground @max-lg:col-start-3 @max-lg:row-start-2">
                     {chat.status !== filter ? agentStatusText(chat.status, gt) : null}
                   </span>
-                  <span className="col-start-2 col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+                  <span className="col-span-2 col-start-1 flex min-w-0 items-center gap-2 text-2xs text-muted-foreground @max-lg:row-start-2 @lg:col-start-2 @2xl:col-span-1 @2xl:col-start-4">
                     <span className="inline-flex min-w-0 max-w-full items-center gap-1 truncate">
                       {environmentId && chat.providerInstanceId ? (
                         <AgentProvider
@@ -253,43 +260,46 @@ export function SwarmChatsPanel({
                       <span className="truncate">{chat.modelLabel}</span>
                     </span>
                     {chat.branch ? (
-                      <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono">
-                        <GitBranchIcon className="size-3 shrink-0" />
-                        <span className="truncate">{chat.branch}</span>
-                      </span>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={<span className="relative z-1 inline-flex shrink-0" />}
+                        >
+                          <GitBranchIcon className="size-3" />
+                          <span className="sr-only">{chat.branch}</span>
+                        </TooltipTrigger>
+                        <TooltipPopup variant="code">{chat.branch}</TooltipPopup>
+                      </Tooltip>
                     ) : null}
                   </span>
                 </button>
-                {assignedTasks ? (
-                  <div className="col-span-2 col-start-2 flex min-w-0 flex-wrap pb-1.5 @lg:col-span-1 @lg:col-start-4 @lg:justify-end @lg:py-1.5">
-                    {assignedTasks.slice(0, 2).map((task) => (
-                      <Tooltip key={task.id}>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              data-swarm-agent-task={task.id}
-                              variant={task.status === "done" ? "ghost-muted" : "link"}
-                              size="xs"
-                              aria-label={`${task.key} ${task.title}`}
-                              onClick={() => onOpenTask(task)}
-                            />
-                          }
-                        >
-                          <span className="font-mono">{task.key}</span>
-                        </TooltipTrigger>
-                        <TooltipPopup>{task.title}</TooltipPopup>
-                      </Tooltip>
-                    ))}
-                    {assignedTasks.length > 2 ? (
+                {primaryTask ? (
+                  <div className="col-start-4 flex min-w-0 flex-wrap justify-end py-1 @2xl:col-start-5">
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            data-swarm-agent-task={primaryTask.id}
+                            variant={primaryTask.status === "done" ? "ghost-muted" : "link"}
+                            size="xs"
+                            aria-label={`${primaryTask.key} ${primaryTask.title}`}
+                            onClick={() => onOpenTask(primaryTask)}
+                          />
+                        }
+                      >
+                        <span className="font-mono">{primaryTask.key}</span>
+                      </TooltipTrigger>
+                      <TooltipPopup>{primaryTask.title}</TooltipPopup>
+                    </Tooltip>
+                    {otherTasks.length > 0 ? (
                       <Menu>
                         <MenuTrigger
                           render={<Button size="xs" variant="ghost-muted" />}
                           aria-label={gt`More assigned tasks`}
                         >
-                          +{assignedTasks.length - 2}
+                          +{otherTasks.length}
                         </MenuTrigger>
                         <MenuPopup align="end">
-                          {assignedTasks.slice(2).map((task) => (
+                          {otherTasks.map((task) => (
                             <MenuItem
                               key={task.id}
                               data-swarm-agent-task={task.id}

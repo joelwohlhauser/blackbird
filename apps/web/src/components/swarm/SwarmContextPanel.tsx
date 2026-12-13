@@ -282,7 +282,7 @@ export function SwarmContextPanel({
   };
 
   return (
-    <div className="max-w-2xl space-y-3 pb-4 text-xs">
+    <div className="mx-auto max-w-2xl space-y-3 pb-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium">{gt`Context`}</h3>
         <div className="flex gap-1.5">

@@ -21,10 +21,10 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { isEditableFocused } from "~/lib/editableFocus";
+import { cn } from "~/lib/utils";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 import { SwarmMessageTime } from "./SwarmMessageTime";
 
@@ -77,7 +77,6 @@ export function SwarmChannelsPanel({
   const m = useMessages();
   const composerId = useId();
   const [drafts, setDrafts] = useState<Readonly<Record<string, MessageDraft>>>({});
-  const [exitingParent, setExitingParent] = useState<BoardMessage | null>(null);
   const [loadedThreads, setLoadedThreads] = useState<
     Readonly<Record<string, BoardGetThreadResult>>
   >({});
@@ -86,7 +85,7 @@ export function SwarmChannelsPanel({
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const threadMessagesRef = useRef<HTMLDivElement | null>(null);
   const threadDrawerRef = useRef<HTMLDivElement | null>(null);
-  const threadTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const threadTriggerRef = useRef<{ button: HTMLButtonElement; top: number } | null>(null);
   const stickToBottomRef = useRef(true);
   const prevChannelIdRef = useRef<string | null>(null);
   const [feedWindow, setFeedWindow] = useState<{
@@ -102,15 +101,6 @@ export function SwarmChannelsPanel({
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
-
-  const setThreadId = (nextId: string | null) => {
-    if (nextId === null && selectedParent) {
-      setExitingParent(selectedParent);
-    } else if (nextId !== null) {
-      setExitingParent(null);
-    }
-    onOpenThreadMessageIdChange(nextId);
-  };
 
   const channelId = channel?.id ?? null;
   const channelMessages = channel ? messages.filter((msg) => msg.channelId === channel.id) : [];
@@ -145,9 +135,6 @@ export function SwarmChannelsPanel({
     snapshotSelectedParent ?? (loadedMatchesChannel ? loadedThread.parent : null);
   const isThreadOpen = selectedParent !== null;
   const activeParentId = selectedParent?.id ?? null;
-  const displayParent =
-    selectedParent ??
-    (exitingParent && exitingParent.channelId === channelId ? exitingParent : null);
   const getMergedReplies = (parentId: string): ReadonlyArray<BoardMessage> => {
     const snapshotReplies = repliesByParentId.get(parentId) ?? [];
     const fetched = loadedThreads[parentId]?.replies;
@@ -157,7 +144,7 @@ export function SwarmChannelsPanel({
     for (const r of snapshotReplies) byId.set(r.id, r);
     return Array.from(byId.values()).toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
   };
-  const activeReplies = displayParent ? getMergedReplies(displayParent.id) : [];
+  const activeReplies = selectedParent ? getMergedReplies(selectedParent.id) : [];
 
   const needsThreadFetch =
     Boolean(onLoadThread) &&
@@ -214,22 +201,20 @@ export function SwarmChannelsPanel({
     }
   }, [activeParentId, lastReplyId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- move focus after the feed becomes inert or interactive again
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the clicked reply link in place when the feed changes width, then move focus
+  useLayoutEffect(() => {
+    const trigger = threadTriggerRef.current;
+    const feed = messagesContainerRef.current;
+    if (trigger && feed?.contains(trigger.button)) {
+      feed.scrollTop += trigger.button.getBoundingClientRect().top - trigger.top;
+    }
     if (activeParentId) {
       threadDrawerRef.current?.focus({ preventScroll: true });
-    } else if (exitingParent) {
-      threadTriggerRef.current?.focus({ preventScroll: true });
+    } else {
+      trigger?.button.focus();
       threadTriggerRef.current = null;
     }
-  }, [activeParentId, exitingParent]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the outgoing thread drawer if CSS transitionend does not fire (e.g. reduced motion)
-  useEffect(() => {
-    if (!exitingParent || isThreadOpen) return;
-    const timer = window.setTimeout(() => setExitingParent(null), 220);
-    return () => window.clearTimeout(timer);
-  }, [exitingParent, isThreadOpen]);
+  }, [activeParentId]);
 
   if (!channel) {
     return (
@@ -281,7 +266,7 @@ export function SwarmChannelsPanel({
     return (
       <form
         onSubmit={(event) => void handleSubmit(event)}
-        className="shrink-0 space-y-1.5 border-t border-border/50 pt-2.5"
+        className="space-y-1.5 border-t border-border/50 pt-2.5"
       >
         <div className="flex items-center gap-2">
           <Input
@@ -409,20 +394,24 @@ export function SwarmChannelsPanel({
         tabIndex={-1}
         role="region"
         aria-label={gt`Thread in #${{ name: channel.name }}`}
-        inert={!isThreadOpen}
         data-swarm-thread-drawer
         onKeyDown={(event) => {
           if (event.key === "Escape" && !isEditableFocused(event.target)) {
             event.preventDefault();
             event.stopPropagation();
-            setThreadId(null);
+            onOpenThreadMessageIdChange(null);
           }
         }}
-        className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border border-border bg-card p-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className={cn(
+          "grid min-h-0 min-w-0 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-safe:transition-opacity motion-safe:duration-150 starting:opacity-0",
+          isCompact
+            ? "absolute inset-0 z-10 grid-rows-[auto_minmax(0,1fr)_auto] bg-background"
+            : "row-span-full grid-rows-subgrid border-l border-border pl-4",
+        )}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 pb-2">
+        <div className="flex items-center gap-2 border-b border-border/50 pb-2">
           {isCompact ? (
-            <Button size="xs" variant="ghost" onClick={() => setThreadId(null)}>
+            <Button size="xs" variant="ghost" onClick={() => onOpenThreadMessageIdChange(null)}>
               <ArrowLeftIcon className="size-3.5" />
               {gt`Back to channel`}
             </Button>
@@ -437,7 +426,7 @@ export function SwarmChannelsPanel({
               size="icon-xs"
               variant="ghost"
               aria-label={gt`Close thread`}
-              onClick={() => setThreadId(null)}
+              onClick={() => onOpenThreadMessageIdChange(null)}
             >
               <XIcon className="size-3.5" />
             </Button>
@@ -446,7 +435,7 @@ export function SwarmChannelsPanel({
         <div
           ref={threadMessagesRef}
           data-swarm-thread-replies
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pr-1"
+          className="min-h-0 overflow-x-hidden overflow-y-auto pr-1"
         >
           <div className="py-3">{renderMessage(parent)}</div>
           <div className="flex items-center gap-2 text-2xs text-muted-foreground">
@@ -487,7 +476,7 @@ export function SwarmChannelsPanel({
   const renderChannelFeed = () => (
     <div
       inert={isCompact && isThreadOpen}
-      className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border border-border bg-card/60 p-3"
+      className="row-span-full grid min-h-0 min-w-0 grid-rows-subgrid"
     >
       <div className="min-w-0 border-b border-border/50 pb-2">
         <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
@@ -519,7 +508,7 @@ export function SwarmChannelsPanel({
           }
           if (el.scrollTop < el.clientHeight) showOlderMessages();
         }}
-        className="min-h-0 min-w-0 flex-1 divide-y divide-border/50 overflow-x-hidden overflow-y-auto pr-1"
+        className="min-h-0 min-w-0 divide-y divide-border/50 overflow-x-hidden overflow-y-auto pr-1"
       >
         {hiddenOlderCount > 0 ? (
           <div className="flex justify-center py-1.5">
@@ -580,8 +569,9 @@ export function SwarmChannelsPanel({
                   data-swarm-thread-summary={count > 0 ? msgItem.id : undefined}
                   aria-expanded={isSelected}
                   onClick={(event) => {
-                    threadTriggerRef.current = event.currentTarget;
-                    setThreadId(isSelected ? null : msgItem.id);
+                    const button = event.currentTarget;
+                    threadTriggerRef.current = { button, top: button.getBoundingClientRect().top };
+                    onOpenThreadMessageIdChange(isSelected ? null : msgItem.id);
                   }}
                   className="mt-1 flex min-h-6 max-w-full cursor-pointer flex-wrap items-center gap-x-2 rounded px-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-9"
                 >
@@ -618,15 +608,14 @@ export function SwarmChannelsPanel({
   );
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <SwarmDetailSplit
-        compact={isCompact}
-        open={isThreadOpen}
-        onClosed={() => setExitingParent(null)}
-        detail={displayParent ? renderThreadDrawer(displayParent) : null}
-      >
-        {renderChannelFeed()}
-      </SwarmDetailSplit>
+    <div
+      className={cn(
+        "relative grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]",
+        isThreadOpen && !isCompact && "grid-cols-[minmax(0,53fr)_minmax(0,47fr)] gap-x-4",
+      )}
+    >
+      {renderChannelFeed()}
+      {selectedParent && renderThreadDrawer(selectedParent)}
     </div>
   );
 }

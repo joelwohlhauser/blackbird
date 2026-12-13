@@ -33,21 +33,20 @@ import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { barColor } from "../usage/UsageLimits";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { useSwarmLeaveGuard } from "./useSwarmLeaveGuard";
 import { SwarmBurnChart } from "./SwarmBurnChart";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
 
 const SERIES_COLORS = [
-  "#60a5fa",
-  "#34d399",
-  "#f59e0b",
-  "#f472b6",
-  "#a78bfa",
-  "#22d3ee",
-  "#a3e635",
-  "#fb7185",
+  "#708eb5",
+  "#619684",
+  "#b38a56",
+  "#b47b98",
+  "#9482b9",
+  "#5895a6",
+  "#8c995f",
+  "#b97670",
 ];
 
 type GT = ReturnType<typeof useGT>;
@@ -629,6 +628,7 @@ function CapInput({
 function QuotaCard({
   environmentId,
   quota,
+  providerColor,
   hidden,
   onHiddenChange,
   autoResumeOnReset,
@@ -641,6 +641,7 @@ function QuotaCard({
 }: {
   readonly environmentId: EnvironmentId | undefined;
   readonly quota: SwarmProviderLiveQuota;
+  readonly providerColor: string;
   readonly hidden: boolean;
   readonly onHiddenChange: (hidden: boolean) => void;
   readonly autoResumeOnReset: boolean;
@@ -671,13 +672,6 @@ function QuotaCard({
     activeTarget?.accountKey != null
       ? (accounts?.find((account) => account.key === activeTarget.accountKey) ?? null)
       : null;
-  const providerColor = barColor(quota.driver);
-  const weeklyColor =
-    quota.state === "hard_limited"
-      ? "var(--color-error)"
-      : quota.state === "soft_limited"
-        ? "var(--color-warning)"
-        : providerColor;
 
   const burnCountdown = activeTarget ? formatShortCountdown(activeTarget.resetsAt, nowMs, m) : null;
   const burnDetail = burnCountdown
@@ -814,7 +808,7 @@ function QuotaCard({
       <div className="mt-2">
         <WeeklyDrainBar
           quota={quota}
-          color={weeklyColor}
+          color={providerColor}
           disabled={disabled}
           onUpdatePolicy={onUpdatePolicy}
         />
@@ -1092,19 +1086,15 @@ export function SwarmQuotaPanel({
   );
   const rankOf = (quota: SwarmProviderLiveQuota) =>
     settingsRank.get(quota.providerInstanceId) ?? Number.MAX_SAFE_INTEGER;
-  const sortedQuotas = displayQuotas.toSorted((a, b) => rankOf(a) - rankOf(b));
+  const sortedQuotas = displayQuotas
+    .toSorted((a, b) => rankOf(a) - rankOf(b))
+    .map((quota, index) => ({ quota, color: SERIES_COLORS[index % SERIES_COLORS.length]! }));
 
-  const chartSeries = sortedQuotas.flatMap((q, idx) => {
-    const values = samples.map((s) => s.providerWeeklyPercent[q.providerInstanceId] ?? null);
+  const chartSeries = sortedQuotas.flatMap(({ quota, color }) => {
+    const id = quota.providerInstanceId;
+    const values = samples.map((s) => s.providerWeeklyPercent[id] ?? null);
     return values.some((value) => value !== null)
-      ? [
-          {
-            id: q.providerInstanceId,
-            label: q.label,
-            color: SERIES_COLORS[idx % SERIES_COLORS.length]!,
-            values,
-          },
-        ]
+      ? [{ id, label: quota.label, color, values }]
       : [];
   });
 
@@ -1121,8 +1111,8 @@ export function SwarmQuotaPanel({
 
   const isHidden = (quota: SwarmProviderLiveQuota) =>
     !quota.enabled && hiddenQuotaProviders.includes(quota.providerInstanceId);
-  const shownQuotas = sortedQuotas.filter((q) => !isHidden(q));
-  const hiddenQuotas = sortedQuotas.filter(isHidden);
+  const shownQuotas = sortedQuotas.filter(({ quota }) => !isHidden(quota));
+  const hiddenQuotas = sortedQuotas.filter(({ quota }) => isHidden(quota));
   const tabQuotas = providerTab === "visible" ? shownQuotas : hiddenQuotas;
   const setQuotaHidden = (providerId: string, hidden: boolean) => {
     const rest = hiddenQuotaProviders.filter((id) => id !== providerId);
@@ -1213,11 +1203,12 @@ export function SwarmQuotaPanel({
                   : gt`No hidden providers. Disabled providers can be hidden with their eye button.`}
               </div>
             ) : null}
-            {tabQuotas.map((quota) => (
+            {tabQuotas.map(({ quota, color }) => (
               <QuotaCard
                 environmentId={environmentId}
                 key={quota.providerInstanceId}
                 quota={quota}
+                providerColor={color}
                 hidden={isHidden(quota)}
                 onHiddenChange={(hidden) => setQuotaHidden(quota.providerInstanceId, hidden)}
                 autoResumeOnReset={

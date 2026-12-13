@@ -103,21 +103,15 @@ export function SwarmControls({
           >
             <EllipsisIcon />
           </MenuTrigger>
-          <MenuPopup side="top" align="end" className="w-80">
-            {available.map(({ action, icon: Icon, label, description }) => (
+          <MenuPopup side="top" align="end">
+            {available.map(({ action, icon: Icon, label }) => (
               <MenuItem
                 key={action}
-                aria-label={label}
                 variant={action === "stop" ? "destructive" : "default"}
                 onClick={() => setPending(action)}
               >
                 <Icon />
-                <span className="min-w-0 py-1 text-xs">
-                  <span className="font-medium">{label}</span>
-                  <span className="mt-0.5 block text-2xs text-muted-foreground whitespace-normal">
-                    {description}
-                  </span>
-                </span>
+                {label}
               </MenuItem>
             ))}
           </MenuPopup>
