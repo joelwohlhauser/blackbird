@@ -36,6 +36,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmFilterTabs } from "./SwarmFilterTabs";
 import { SwarmMarkdown } from "./SwarmMarkdown";
+import { SwarmMessageTime } from "./SwarmMessageTime";
 
 const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
   "open",
@@ -540,16 +541,11 @@ export function SwarmTasksPanel({
           ) : (
             selectedComments.map((comment) => (
               <div key={comment.id} className="min-w-0 text-xs">
-                <div className="mb-1 flex min-w-0 items-center justify-between gap-2 text-2xs text-muted-foreground">
+                <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-2 text-2xs text-muted-foreground">
                   <span className="truncate font-medium text-foreground">
                     {comment.authorLabel}
                   </span>
-                  <span className="shrink-0">
-                    {new Date(comment.createdAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
+                  <SwarmMessageTime createdAt={comment.createdAt} />
                 </div>
                 <SwarmMarkdown
                   text={comment.body}

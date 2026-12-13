@@ -21,12 +21,12 @@ import {
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { isEditableFocused } from "~/lib/editableFocus";
-import { useClientSettings } from "~/hooks/useSettings";
-import { formatDayAwareTimestamp, formatRelativeTimeLabel } from "~/timestampFormat";
+import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmMarkdown } from "./SwarmMarkdown";
+import { SwarmMessageTime } from "./SwarmMessageTime";
 
 interface MessageDraft {
   readonly body: string;
@@ -75,7 +75,6 @@ export function SwarmChannelsPanel({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const composerId = useId();
   const [drafts, setDrafts] = useState<Readonly<Record<string, MessageDraft>>>({});
   const [exitingParent, setExitingParent] = useState<BoardMessage | null>(null);
@@ -377,19 +376,13 @@ export function SwarmChannelsPanel({
 
   const authorName = (label: string) => (label === "User" ? gt`You` : label);
 
-  const renderTimestamp = (createdAt: IsoDateTime) => (
-    <time dateTime={createdAt} className="text-2xs text-muted-foreground tabular-nums">
-      {formatDayAwareTimestamp(createdAt, timestampFormat, nowMs, undefined, m)}
-    </time>
-  );
-
   const renderMessage = (message: BoardMessage) => (
     <>
       <div className="mb-1 flex min-w-0 flex-wrap items-baseline gap-x-2">
         <span className="min-w-0 font-medium wrap-anywhere text-foreground">
           {message.authorThreadId === null ? authorName(message.authorLabel) : message.authorLabel}
         </span>
-        {renderTimestamp(message.createdAt)}
+        <SwarmMessageTime createdAt={message.createdAt} />
       </div>
       <SwarmMarkdown
         text={message.body}
@@ -559,7 +552,7 @@ export function SwarmChannelsPanel({
                     threadRef={threadRef}
                     className="min-w-0 flex-auto text-2xs text-muted-foreground"
                   />
-                  {renderTimestamp(msgItem.createdAt)}
+                  <SwarmMessageTime createdAt={msgItem.createdAt} />
                 </div>
               );
             }

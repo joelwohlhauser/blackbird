@@ -1371,6 +1371,11 @@ it("renders Advisor subpage, deep-links into #advisor threads, and supports Slac
   const advisorMsgId = "msg-advisor-1";
   const generalParentId = "msg-general-parent";
 
+  using _clock = fakeTimers();
+  const today = new Date(base.swarm.updatedAt);
+  vi.setSystemTime(today);
+  const twoDaysAgo = new Date(today);
+  twoDaysAgo.setDate(today.getDate() - 2);
   const snapshot: SwarmSnapshot = {
     ...base,
     swarm: {
@@ -1402,7 +1407,7 @@ it("renders Advisor subpage, deep-links into #advisor threads, and supports Slac
         replyCount: 1,
         lastReplyAt: base.swarm.updatedAt,
         replyParticipantLabels: ["Orchestrator"],
-        createdAt: base.swarm.createdAt,
+        createdAt: IsoDateTime.make(twoDaysAgo.toISOString()),
       },
       {
         id: "msg-general-reply-1",
@@ -1413,7 +1418,7 @@ it("renders Advisor subpage, deep-links into #advisor threads, and supports Slac
         authorLabel: "Orchestrator",
         body: "Nice, pointing W-2 to reuse scripts/bench.ts.",
         notify: false,
-        createdAt: base.swarm.updatedAt,
+        createdAt: IsoDateTime.make(today.toISOString()),
       },
       {
         id: advisorMsgId,
@@ -1537,6 +1542,10 @@ it("renders Advisor subpage, deep-links into #advisor threads, and supports Slac
   await expect
     .element(page.getByText("Nice, pointing W-2 to reuse scripts/bench.ts."))
     .toBeVisible();
+  const times = screen.container.querySelectorAll("[data-swarm-thread-drawer] time");
+  expect(times[0]?.textContent).toMatch(/^2 days ago · /);
+  expect(times[1]?.textContent).toMatch(/^Today · /);
+  expect(times[1]?.getAttribute("datetime")).toBe(today.toISOString());
   const replyInput = page.getByPlaceholder("Reply in thread…");
   await replyInput.fill("Confirmed, benchmarks are passing.");
   await page.getByRole("button", { name: "Reply", exact: true }).click();

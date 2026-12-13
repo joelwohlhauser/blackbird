@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { formatDayAwareTimestamp, formatUpcomingTimestamp } from "./timestampFormat";
+import {
+  formatDayAwareTimestamp,
+  formatMessageTimestamp,
+  formatUpcomingTimestamp,
+} from "./timestampFormat";
 
 describe("timestamps in an explicit time zone", () => {
   // 23:00 UTC on July 1 is 7 PM on July 1 in New York, whatever the host zone.
@@ -18,4 +22,13 @@ describe("timestamps in an explicit time zone", () => {
       /^yesterday at /,
     );
   });
+});
+
+it("labels recent messages by local calendar day across midnight and New Year", () => {
+  const now = new Date(2027, 0, 1, 0, 2).getTime();
+  const label = (date: Date) => formatMessageTimestamp(date.toISOString(), "24-hour", now);
+  expect(label(new Date(2027, 0, 1, 0, 1))).toMatch(/^Today · (0|00|24):01/);
+  expect(label(new Date(2026, 11, 31, 23, 59))).toBe("Yesterday · 23:59");
+  expect(label(new Date(2026, 11, 30, 23, 59))).toBe("2 days ago · 23:59");
+  expect(label(new Date(2026, 11, 25, 23, 59))).toContain("2026");
 });

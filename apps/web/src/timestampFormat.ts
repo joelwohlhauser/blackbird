@@ -1,5 +1,5 @@
 import { type TimestampFormat } from "@t3tools/contracts/settings";
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 
 import { DEFAULT_LOCALE } from "./i18n/locales";
 import { getActiveLocale, m, type MessageResolver } from "./i18n/messages";
@@ -266,6 +266,32 @@ function formatNumericDate(date: Date, sameYear: boolean, timeZone: string | und
     ...(sameYear ? numericDateOptions : numericDateWithYearOptions),
     timeZone,
   }).format(date);
+}
+
+export function formatMessageTimestamp(
+  isoDate: string,
+  timestampFormat: TimestampFormat,
+  nowMs: number,
+  resolve: MessageResolver = m,
+): string {
+  const date = parseTimestampDate(isoDate);
+  if (!date) return "";
+  const today = calendarDay(new Date(nowMs), undefined);
+  const sent = calendarDay(date, undefined);
+  const count = today.index - sent.index;
+  const time = formatTime(date, timestampFormat);
+  if (count < 0 || count >= 7) {
+    return `${formatNumericDate(date, sent.year === today.year, undefined)} · ${time}`;
+  }
+  const day =
+    count === 0
+      ? resolve(msg("Today"))
+      : count === 1
+        ? resolve(msg("Yesterday"))
+        : resolve(
+            msg`${plural({ count }, { one: part`${{ count }} day ago`, other: part`${{ count }} days ago` })}`,
+          );
+  return `${day} · ${time}`;
 }
 
 export function formatDayAwareTimestamp(
