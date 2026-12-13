@@ -64,9 +64,6 @@ function makeFixtureSnapshot(): SwarmSnapshot {
       nextHeartbeatAt: t2,
       pausedProviders: {},
       completionSummary: null,
-      dashboardHtml: null,
-      dashboardUpdatedAt: null,
-      dashboardUpdateCount: 0,
       createdAt: t1,
       updatedAt: t2,
     },
@@ -216,7 +213,6 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   const onUpdateTask = vi.fn(async () => {});
   const onAddComment = vi.fn(async () => {});
   const onOpenChat = vi.fn();
-  const onRefreshDashboard = vi.fn(async () => {});
   const onRefreshQuotas = vi.fn(async () => {});
 
   await using screen = await render(
@@ -234,7 +230,6 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
         onUpdateTask={onUpdateTask}
         onAddComment={onAddComment}
         onOpenChat={onOpenChat}
-        onRefreshDashboard={onRefreshDashboard}
         onRefreshQuotas={onRefreshQuotas}
         modelBuckets={[
           {
@@ -267,20 +262,19 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     screen.container.querySelectorAll('[data-swarm-rail-section="BOARD"] button'),
     (el) => el.textContent?.trim(),
   ).filter((label) => Boolean(label));
-  expect(boardButtons[0]).toBe("Dashboard");
-  expect(boardButtons[1]).toBe("Brief");
-  expect(boardButtons[2]).toBe("Context");
-  expect(boardButtons[3]?.startsWith("Tasks")).toBe(true);
-  expect(boardButtons[4]).toBe("Agents1");
+  expect(boardButtons).toEqual([
+    "Brief",
+    "Context",
+    expect.stringMatching(/^Tasks/),
+    "Agents1",
+    "Advisor",
+  ]);
 
   // Channel descriptions are hidden in the left sidebar rail.
   const channelsSection = screen.container.querySelector('[data-swarm-rail-section="CHANNELS"]');
   expect(channelsSection?.textContent).not.toContain("Primary swarm coordination channel");
 
-  // Default subpage is Dashboard (empty state + Generate action).
-  await expect.element(page.getByText("No dashboard generated yet.")).toBeVisible();
-  await page.getByRole("button", { name: "Generate dashboard" }).click();
-  expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
+  await expect.element(page.getByText("Ship release telemetry & fix flaky tests.")).toBeVisible();
 
   // Tasks default to "In progress", put "All" on the far right, show counts on every tab,
   // render priority icons, hide details until selected, and support ArrowDown/Escape navigation.
@@ -807,61 +801,6 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
   const main = screen.container.querySelector("main");
   if (!main) throw new Error("Expected SwarmTabView <main> container");
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
-});
-
-it("renders sandboxed dashboard iframe with CSP, relative time, duration, and theme tokens", async () => {
-  using _tabStore = cleanSwarmTabStore();
-  using _timers = fakeTimers();
-  vi.setSystemTime(new Date("2026-11-29T18:09:00.000Z"));
-  const base = makeFixtureSnapshot();
-  const snapshot: SwarmSnapshot = {
-    ...base,
-    swarm: {
-      ...base.swarm,
-      dashboardHtml: "<!doctype html><html><head></head><body><h1>Swarm Metrics</h1></body></html>",
-      dashboardUpdatedAt: base.swarm.updatedAt,
-      dashboardLastDurationMs: 14_000,
-      dashboardUpdateCount: 2,
-    },
-    dashboardUpdating: false,
-  };
-  const onRefreshDashboard = vi.fn(async () => {});
-
-  await using screen = await render(
-    <div style={{ width: 960, height: 640 }}>
-      <SwarmTabViewContent
-        snapshot={snapshot}
-        onControl={async () => {}}
-        onUpdateLimits={() => {}}
-        onUpdateBrief={async () => {}}
-        onCreateChannel={async () => {}}
-        onPostMessage={async () => {}}
-        onCreateTask={async () => {}}
-        onUpdateTask={async () => {}}
-        onAddComment={async () => {}}
-        onOpenChat={() => {}}
-        onRefreshDashboard={onRefreshDashboard}
-      />
-    </div>,
-  );
-
-  // Dashboard is the default subpage and displays relative time + generation duration without a boxed border.
-  await expect.element(page.getByText("Updated 4m ago")).toBeVisible();
-  await expect.element(page.getByText("took 14s")).toBeVisible();
-  const iframe = screen.container.querySelector(
-    'iframe[title="Swarm dashboard"]',
-  ) as HTMLIFrameElement | null;
-  expect(iframe).not.toBeNull();
-  expect(iframe?.parentElement?.className ?? "").not.toContain("rounded-lg");
-  expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
-  expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
-  expect(iframe?.getAttribute("srcdoc")).toContain("Content-Security-Policy");
-  expect(iframe?.getAttribute("srcdoc")).toContain("data-blackbird-theme");
-  expect(iframe?.getAttribute("srcdoc")).toContain("--bb-bg:");
-  expect(iframe?.getAttribute("srcdoc")).toContain("<h1>Swarm Metrics</h1>");
-
-  await page.getByRole("button", { name: "Refresh" }).click();
-  expect(onRefreshDashboard).toHaveBeenCalledTimes(1);
 });
 
 it("sorts Agents newest-first, renders restrained markdown, and opens channels scrolled to bottom", async () => {

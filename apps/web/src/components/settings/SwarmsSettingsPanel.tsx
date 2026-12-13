@@ -2,7 +2,6 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_SWARM_BURN_STOP_PERCENT,
   DEFAULT_SWARM_DEFAULTS,
-  DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   type ProviderInstanceId,
   type SwarmDefaults,
   type SwarmModelBucketEntry,
@@ -88,30 +87,6 @@ export function SwarmsSettingsPanel() {
     environmentProviders,
     effectiveAddInstanceId || undefined,
     effectiveAddModel || undefined,
-  );
-
-  const dashboardConfigured = swarmDefaults.dashboardModel;
-  const dashboardDefaultProvider =
-    enabledProviders.find((p) =>
-      Boolean(DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[p.driverKind]),
-    ) ?? firstEnabled;
-  const dashboardPreviewInstanceId: ProviderInstanceId =
-    (dashboardConfigured?.instanceId as ProviderInstanceId | undefined) ??
-    dashboardDefaultProvider?.instanceId ??
-    ("" as ProviderInstanceId);
-  const dashboardPreviewModel =
-    dashboardConfigured?.model ??
-    (dashboardDefaultProvider
-      ? (DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[dashboardDefaultProvider.driverKind] ??
-        dashboardDefaultProvider.models[0]?.slug ??
-        DEFAULT_MODEL_BY_PROVIDER[dashboardDefaultProvider.driverKind] ??
-        "")
-      : "");
-  const dashboardModelOptions = getCustomModelOptionsByInstance(
-    settings,
-    environmentProviders,
-    dashboardPreviewInstanceId.length > 0 ? dashboardPreviewInstanceId : undefined,
-    dashboardPreviewModel || undefined,
   );
 
   const unrestrictedEnabledProviders = enabledProviders.filter(
@@ -356,42 +331,6 @@ export function SwarmsSettingsPanel() {
                 }
               }}
             />
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection title={gt`Dashboard`}>
-        <SettingsRow
-          serverScoped
-          settingKeys={["swarmDefaults"]}
-          title={gt`Dashboard reporter model`}
-          description={gt`Model used by the hidden read-only reporter to synthesize live swarm HTML dashboards. Runs on any enabled provider independently of a swarm's worker limits.`}
-          resetAction={
-            swarmDefaults.dashboardModel !== null ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset dashboard reporter model to automatic`}
-                onClick={() => patchDefaults({ dashboardModel: null })}
-              />
-            ) : null
-          }
-          control={
-            enabledProviders.length > 0 ? (
-              <ProviderModelPicker
-                environmentId={environment?.environmentId ?? null}
-                activeInstanceId={dashboardPreviewInstanceId}
-                model={dashboardPreviewModel}
-                lockedProvider={null}
-                instanceEntries={enabledProviders}
-                modelOptionsByInstance={dashboardModelOptions}
-                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                {...(swarmDefaults.dashboardModel === null ? { triggerLabel: gt`Automatic` } : {})}
-                onInstanceModelChange={(instanceId, model) =>
-                  patchDefaults({ dashboardModel: { instanceId, model } })
-                }
-              />
-            ) : (
-              <span className="text-xs text-muted-foreground">{gt`No enabled providers`}</span>
-            )
           }
         />
       </SettingsSection>

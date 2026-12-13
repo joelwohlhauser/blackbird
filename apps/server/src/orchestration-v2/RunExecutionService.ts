@@ -1173,6 +1173,9 @@ export const layer: Layer.Layer<
             return null;
           }
           const { tags } = input.appThread;
+          if (hasSwarmDashboardTag(tags)) {
+            return yield* new SwarmRequestError({ message: "This swarm reporter is retired." });
+          }
           const swarmId =
             extractSwarmIdFromTags(tags) ??
             (board &&
@@ -1185,10 +1188,8 @@ export const layer: Layer.Layer<
           const isRoot =
             tags?.includes(SWARM_ROOT_TAG) === true ||
             data.swarm.rootThreadId === input.run.threadId;
-          const isDashboard = !isRoot && hasSwarmDashboardTag(tags);
-          const isAdvisor = !isRoot && !isDashboard && hasSwarmAdvisorTag(tags);
-          const isCoordinator =
-            !isRoot && !isDashboard && !isAdvisor && hasSwarmCoordinatorTag(tags);
+          const isAdvisor = !isRoot && hasSwarmAdvisorTag(tags);
+          const isCoordinator = !isRoot && !isAdvisor && hasSwarmCoordinatorTag(tags);
           const modelSelection = stripSwarmFastModeOptions(input.modelSelection);
           const { model, summary } = yield* quota.resolve(swarmId, modelSelection, isRoot);
           const targeted = model !== modelSelection.model;
@@ -1205,7 +1206,6 @@ export const layer: Layer.Layer<
             threadId: input.run.threadId,
             isRoot,
             isCoordinator,
-            isDashboard,
             isAdvisor,
             modelPolicy: {
               buckets: settings.swarmDefaults.modelBuckets,

@@ -18,6 +18,7 @@ export type SwarmId = typeof SwarmId.Type;
 export const SWARM_ROOT_TAG = "swarm:root" as const;
 export const SWARM_RUNNING_TAG = "swarm:running" as const;
 export const SWARM_COORDINATOR_TAG = "swarm:coordinator" as const;
+// Legacy reporter threads must stay hidden and isolated.
 export const SWARM_DASHBOARD_TAG = "swarm:dashboard" as const;
 export const SWARM_ADVISOR_TAG = "swarm:advisor" as const;
 const SWARM_DEPTH_TAG_PREFIX = "swarm:depth:" as const;
@@ -98,7 +99,6 @@ export const extractSwarmIdFromTags = (tags: ReadonlyArray<string> | undefined):
   return null;
 };
 
-/** Workers, legacy coordinators, Advisor, and Dashboard threads belonging to a swarm (everything except root). */
 export const isSwarmChildThreadTags = (tags: ReadonlyArray<string> | undefined): boolean =>
   extractSwarmIdFromTags(tags) !== null && !tags?.includes(SWARM_ROOT_TAG);
 
@@ -213,20 +213,11 @@ export const SwarmModelBucketEntry = Schema.Struct({
 });
 export type SwarmModelBucketEntry = typeof SwarmModelBucketEntry.Type;
 
-export const SwarmDashboardModelConfig = Schema.Struct({
-  instanceId: TrimmedNonEmptyString,
-  model: TrimmedNonEmptyString,
-});
-export type SwarmDashboardModelConfig = typeof SwarmDashboardModelConfig.Type;
-
 export const SwarmDefaults = Schema.Struct({
   modelBuckets: Schema.Array(SwarmModelBucketEntry).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   modelPolicyNote: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  dashboardModel: Schema.NullOr(SwarmDashboardModelConfig).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
   burnStopPercent: SwarmPercent.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SWARM_BURN_STOP_PERCENT)),
   ),
@@ -236,7 +227,6 @@ export type SwarmDefaults = typeof SwarmDefaults.Type;
 export const SwarmDefaultsPatch = Schema.Struct({
   modelBuckets: Schema.optionalKey(Schema.Array(SwarmModelBucketEntry)),
   modelPolicyNote: Schema.optionalKey(Schema.String),
-  dashboardModel: Schema.optionalKey(Schema.NullOr(SwarmDashboardModelConfig)),
   burnStopPercent: Schema.optionalKey(SwarmPercent),
 });
 export type SwarmDefaultsPatch = typeof SwarmDefaultsPatch.Type;
@@ -264,6 +254,7 @@ export function defaultSwarmLimits(orchestratorInstanceId?: string | null): Swar
 
 export const SwarmProviderPauseState = Schema.Struct({
   reason: Schema.Literals(["hard_limit", "rate_limit"]),
+  affectedTaskKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   resetsAt: Schema.NullOr(IsoDateTime),
   pausedAt: IsoDateTime,
 });
@@ -319,7 +310,7 @@ export const DEFAULT_SWARM_CONTEXT: SwarmContext = {
 
 export const SwarmRoleContext = Schema.Struct({
   ...SwarmContextSettings.fields,
-  role: Schema.Literals(["orchestrator", "worker", "advisor", "dashboard"]),
+  role: Schema.Literals(["orchestrator", "worker", "advisor"]),
 });
 export type SwarmRoleContext = typeof SwarmRoleContext.Type;
 
@@ -328,9 +319,9 @@ export function resolveSwarmContext(
   role: SwarmRoleContext["role"],
 ): SwarmRoleContext | undefined {
   if (!context) return undefined;
-  const override = role === "dashboard" ? undefined : context[role];
+  const override = context[role];
   const settings = { ...context.shared, ...override };
-  const readOnly = role === "advisor" || role === "dashboard";
+  const readOnly = role === "advisor";
   return {
     ...settings,
     role,
@@ -359,14 +350,6 @@ export const SwarmRecord = Schema.Struct({
   nextAdvisorAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   pausedProviders: Schema.Record(Schema.String, SwarmProviderPauseState),
   completionSummary: Schema.NullOr(Schema.String),
-  dashboardHtml: Schema.NullOr(Schema.String).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  dashboardUpdatedAt: Schema.NullOr(IsoDateTime).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  dashboardLastDurationMs: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
-  dashboardUpdateCount: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -628,7 +611,6 @@ export const SwarmSnapshot = Schema.Struct({
   locks: Schema.optionalKey(Schema.Array(BoardResourceLock)),
   subscriptions: Schema.optionalKey(Schema.Array(BoardSubscription)),
   orchestratorDirectEditCount: Schema.optionalKey(NonNegativeInt),
-  dashboardUpdating: Schema.optionalKey(Schema.Boolean),
   advisorRuns: Schema.optionalKey(Schema.Array(SwarmAdvisorRun)),
   advisorRunning: Schema.optionalKey(Schema.Boolean),
 });
@@ -735,11 +717,6 @@ export type SwarmRemoveWorktreesResult = typeof SwarmRemoveWorktreesResult.Type;
 export const SwarmSubscribeInput = Schema.Struct({
   rootThreadId: ThreadId,
 });
-
-export const SwarmRefreshDashboardInput = Schema.Struct({
-  swarmId: SwarmId,
-});
-export type SwarmRefreshDashboardInput = typeof SwarmRefreshDashboardInput.Type;
 
 export const SwarmRefreshQuotasInput = Schema.Struct({
   swarmId: SwarmId,

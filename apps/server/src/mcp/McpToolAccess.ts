@@ -145,8 +145,7 @@ const assertNotReadOnlySwarmRole = (
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "capability_denied",
-        message:
-          "The Swarm Dashboard Reporter is strictly read-only and cannot invoke write tools.",
+        message: "This retired swarm reporter cannot invoke write tools.",
       }),
     );
   }

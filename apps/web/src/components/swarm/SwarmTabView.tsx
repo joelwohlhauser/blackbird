@@ -27,7 +27,6 @@ import {
   HashIcon,
   HourglassIcon,
   KanbanIcon,
-  LayoutDashboardIcon,
   PanelLeftCloseIcon,
   PanelLeftIcon,
   PauseIcon,
@@ -59,7 +58,6 @@ import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
 import { SwarmChatsPanel, agentStatusBucket } from "./SwarmChatsPanel";
 import { SwarmComputePanel } from "./SwarmComputePanel";
 import { SwarmContextPanel } from "./SwarmContextPanel";
-import { SwarmDashboardPanel } from "./SwarmDashboardPanel";
 import { SwarmQuotaPanel } from "./SwarmQuotaPanel";
 import { SwarmTasksPanel } from "./SwarmTasksPanel";
 
@@ -90,8 +88,6 @@ function sectionTitle(
   gt: ReturnType<typeof useGT>,
 ): string {
   switch (section.kind) {
-    case "dashboard":
-      return gt`Dashboard`;
     case "brief":
       return gt`Brief`;
     case "context":
@@ -150,7 +146,6 @@ export interface SwarmTabViewContentProps {
   }) => Promise<void>;
   readonly onAddComment: (taskId: string, body: string) => Promise<void>;
   readonly onOpenChat: (threadId: ThreadId) => void;
-  readonly onRefreshDashboard?: (() => Promise<void>) | undefined;
   readonly onRefreshQuotas?: (() => Promise<void>) | undefined;
   readonly onRunAdvisor?: (() => Promise<void>) | undefined;
   readonly onSetAdvisorInterval?: ((intervalSec: number) => Promise<void>) | undefined;
@@ -174,7 +169,6 @@ export function SwarmTabViewContent({
   onUpdateTask,
   onAddComment,
   onOpenChat,
-  onRefreshDashboard,
   onRefreshQuotas,
   onRunAdvisor,
   onSetAdvisorInterval,
@@ -424,23 +418,6 @@ export function SwarmTabViewContent({
           <div className="px-2 pb-0.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
             {gt`BOARD`}
           </div>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "dashboard" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "dashboard"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <LayoutDashboardIcon className="size-3.5" />
-              {gt`Dashboard`}
-            </span>
-            {snapshot.dashboardUpdating ? (
-              <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-warning" />
-            ) : null}
-          </button>
           {(
             [
               ["brief", FileTextIcon],
@@ -885,14 +862,6 @@ export function SwarmTabViewContent({
                 onTimeRangeChange={(chartRange) => patchSwarmUiState(storageKey, { chartRange })}
                 onUpdateLimits={onUpdateLimits}
               />
-            ) : section.kind === "dashboard" ? (
-              <SwarmDashboardPanel
-                html={swarm.dashboardHtml}
-                updatedAt={swarm.dashboardUpdatedAt}
-                lastDurationMs={swarm.dashboardLastDurationMs}
-                updating={snapshot.dashboardUpdating === true}
-                onRefresh={onRefreshDashboard}
-              />
             ) : section.kind === "brief" ? (
               <SwarmBriefPanel
                 brief={swarm.brief}
@@ -1006,7 +975,6 @@ export function SwarmTabView({
   const createTask = useAtomCommand(swarmEnvironment.createTask);
   const updateTask = useAtomCommand(swarmEnvironment.updateTask);
   const addComment = useAtomCommand(swarmEnvironment.addTaskComment);
-  const refreshDashboard = useAtomCommand(swarmEnvironment.refreshDashboard);
   const refreshQuotas = useAtomCommand(swarmEnvironment.refreshQuotas);
   const runAdvisor = useAtomCommand(swarmEnvironment.runAdvisor);
   const setAdvisorInterval = useAtomCommand(swarmEnvironment.setAdvisorInterval);
@@ -1126,12 +1094,6 @@ export function SwarmTabView({
         await addComment({
           environmentId,
           input: { swarmId: snapshot.swarm.id, taskId, body },
-        });
-      }}
-      onRefreshDashboard={async () => {
-        await refreshDashboard({
-          environmentId,
-          input: { swarmId: snapshot.swarm.id },
         });
       }}
       onRefreshQuotas={async () => {

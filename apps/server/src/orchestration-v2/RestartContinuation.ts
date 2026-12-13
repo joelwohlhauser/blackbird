@@ -58,7 +58,7 @@ export function restartContinuationBlocked(
     thread.deletedAt !== null ||
     thread.settledOverride === "settled" ||
     (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now)) ||
-    // Swarm child threads skip auto-resume and pre-start MCP resends so the Orchestrator stays sole re-dispatcher via [Swarm Restarted] (and Advisor/Dashboard reconcile on their own).
+    // Swarm child threads skip auto-resume and pre-start MCP resends so the Orchestrator stays sole re-dispatcher via [Swarm Restarted].
     isSwarmChildThreadTags(thread.tags)
   )
     return true;

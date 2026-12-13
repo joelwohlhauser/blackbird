@@ -51,6 +51,13 @@ const make = Effect.gen(function* () {
       const id = selection.instanceId;
       const quota = quotas.find((q) => q.providerInstanceId === id);
       const policy = swarm.limits.providerQuotas[id];
+      const pause = swarm.pausedProviders[id];
+      if (!isRoot && pause?.affectedTaskKeys) {
+        return yield* new SwarmRequestError({
+          code: "budget_exceeded",
+          message: `This subscription is exhausted until ${pause.resetsAt}.`,
+        });
+      }
       let model = selection.model;
       if (policy?.enabled && policy.burnTarget) {
         if (!quota?.burnActive || quota.state !== "ok") {

@@ -12,6 +12,7 @@ import {
   SwarmRequestError,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -20,6 +21,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as SwarmRuntimeService from "../../../swarm/SwarmRuntimeService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { compactStatus, newestFirst, summarizeCapacity } from "./status.ts";
 import { BOARD_READ_ACTIONS, SWARM_READ_ACTIONS, SwarmToolkit } from "./tools.ts";
 
 const invalid = (message: string) =>
@@ -51,9 +53,7 @@ interface VerifiedCallerIdentity {
   readonly threadId: ThreadId | null;
   readonly label: string;
   readonly isSubagent: boolean;
-  readonly bound?: boolean;
-  readonly isRoot: boolean;
-  readonly isDashboard: boolean;
+  readonly bound: boolean;
   readonly isAdvisor: boolean;
   readonly isCoordinator: boolean;
   readonly depth: number;
@@ -86,19 +86,15 @@ const resolveCallerIdentity = Effect.fn("swarmMcp.resolveCallerIdentity")(
         });
       }
       const isRoot = shell.tags?.includes(SWARM_ROOT_TAG) === true;
-      const isDashboard = hasSwarmDashboardTag(shell.tags);
       const isAdvisor = hasSwarmAdvisorTag(shell.tags);
-      const isCoordinator =
-        !isRoot && !isDashboard && !isAdvisor && hasSwarmCoordinatorTag(shell.tags);
+      const isCoordinator = !isRoot && !isAdvisor && hasSwarmCoordinatorTag(shell.tags);
       const depth = isRoot ? 0 : extractSwarmDepthFromTags(shell.tags);
       const callerSwarmId = extractSwarmIdFromTags(shell.tags ?? []);
       return {
         threadId: scope.thread.threadId,
         label: isRoot ? "Orchestrator" : isAdvisor ? "Advisor" : shell.title || "Swarm chat",
         isSubagent: scope.thread.subagent === true || scope.thread.swarmRole === "worker",
-        bound: !!scope.thread.swarmRole,
-        isRoot,
-        isDashboard,
+        bound: !!scope.thread.swarmRole || isAdvisor || hasSwarmDashboardTag(shell.tags),
         isAdvisor,
         isCoordinator,
         depth,
@@ -109,8 +105,7 @@ const resolveCallerIdentity = Effect.fn("swarmMcp.resolveCallerIdentity")(
       threadId: null,
       label: scope.client?.label || "Overseer",
       isSubagent: false,
-      isRoot: true,
-      isDashboard: false,
+      bound: false,
       isAdvisor: false,
       isCoordinator: false,
       depth: 0,
@@ -124,7 +119,7 @@ const resolveTargetSwarmId = Effect.fn("swarmMcp.resolveTargetSwarmId")(function
   identity?: VerifiedCallerIdentity,
 ) {
   const caller = identity ?? (yield* resolveCallerIdentity());
-  if (caller.bound || caller.isAdvisor || caller.isDashboard) {
+  if (caller.bound) {
     if (caller.callerSwarmId === null) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -222,7 +217,7 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
         const identity = yield* resolveCallerIdentity();
         const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
         if (input.action === "list") {
-          if (identity.bound || identity.isAdvisor || identity.isDashboard) {
+          if (identity.bound) {
             const boundSwarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
             const snapshot = yield* runtime
               .getSnapshot(boundSwarmId)
@@ -235,28 +230,24 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
           return { swarms: swarms.map(sanitizeSwarmForAgent) };
         }
         const swarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
-        const snapshot = yield* runtime.getSnapshot(swarmId).pipe(Effect.mapError(mapSwarmError));
+        const asOf = DateTime.formatIso(yield* DateTime.now);
+        const snapshot = yield* runtime.getCapacity(swarmId).pipe(Effect.mapError(mapSwarmError));
+        const summary = summarizeCapacity(snapshot);
+        if (!input.full && !input.includeSettledChats) {
+          return { asOf, ...compactStatus(snapshot, summary, input.since) };
+        }
         const allChats = snapshot.chats;
-        const chats =
-          input.includeSettledChats === true
-            ? [...allChats]
-            : (() => {
-                const isPinnedChat = (chat: (typeof allChats)[number]) =>
-                  chat.isOrchestrator ||
-                  chat.role === "coordinator" ||
-                  chat.status === "running" ||
-                  chat.status === "waiting";
-                const recentSettledIds = new Set(
-                  allChats
-                    .filter((chat) => !isPinnedChat(chat))
-                    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-                    .slice(0, DEFAULT_MAX_SETTLED_CHATS)
-                    .map((chat) => chat.threadId),
-                );
-                return allChats.filter(
-                  (chat) => isPinnedChat(chat) || recentSettledIds.has(chat.threadId),
-                );
-              })();
+        const pinned = (chat: (typeof allChats)[number]) =>
+          chat.isOrchestrator || chat.role === "coordinator" || summary.active.has(chat.threadId);
+        const chats = input.includeSettledChats
+          ? allChats
+          : [
+              ...allChats.filter(pinned),
+              ...allChats
+                .filter((c) => !pinned(c))
+                .sort(newestFirst)
+                .slice(0, DEFAULT_MAX_SETTLED_CHATS),
+            ];
         const serverSettingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
         const swarmDefaults = Option.isSome(serverSettingsOpt)
           ? yield* serverSettingsOpt.value.getSettings.pipe(
@@ -334,7 +325,12 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                 ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
               })
               .pipe(Effect.mapError(mapSwarmError));
-            return { spawned };
+            // A failed capacity read must not turn a successful launch into a retry.
+            const capacity = yield* runtime.getCapacity(swarmId).pipe(
+              Effect.map((snapshot) => summarizeCapacity(snapshot).capacity),
+              Effect.option,
+            );
+            return { spawned, ...(Option.isSome(capacity) ? { capacity: capacity.value } : {}) };
           }
           case "set_heartbeat": {
             const intervalSec = yield* required(input.intervalSec, "intervalSec");
@@ -380,7 +376,9 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                           a.weeklyResetsAt === target.resetsAt,
                       )?.key;
                 if (!accountKey)
-                  return yield* invalid("Subscription changed. Read swarm status again.");
+                  return yield* invalid(
+                    "Subscription changed. Read swarm status with full=true again.",
+                  );
                 providerQuotas[id] = { ...policy, burnTarget: { ...target, accountKey } };
               }
             }
@@ -451,12 +449,6 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
       (input) =>
         Effect.gen(function* () {
           const identity = yield* resolveCallerIdentity();
-          if (identity.isDashboard) {
-            return yield* new OrchestratorMcpFailure({
-              code: "capability_denied",
-              message: "The swarm dashboard reporter is strictly read-only.",
-            });
-          }
           const runtime = yield* SwarmRuntimeService.SwarmRuntimeService;
           const swarmId = yield* resolveTargetSwarmId(input.swarmId, identity);
           let resolvedAdvisorChannelId: string | null = null;

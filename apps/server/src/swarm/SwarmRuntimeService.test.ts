@@ -17,7 +17,6 @@ import {
   RuntimeRequestId,
   SWARM_ADVISOR_TAG,
   SWARM_COORDINATOR_TAG,
-  SWARM_DASHBOARD_TAG,
   SWARM_ROOT_TAG,
   SWARM_RUNNING_TAG,
   type ServerProvider,
@@ -498,6 +497,7 @@ function makeRuntimeHarness(options?: {
                     id: cmd.threadId,
                     projectId,
                     title: "Orchestrator root",
+                    deletedAt: null,
                     providerInstanceId: ProviderInstanceId.make("codex"),
                     modelSelection: baseModelSelection,
                     runtimeMode: "auto",
@@ -707,10 +707,6 @@ it.effect(
       assert.equal(
         (yield* read({ ...worker, tags: [...tags, ThreadTag.make(SWARM_ADVISOR_TAG)] }))?.role,
         "advisor",
-      );
-      assert.equal(
-        (yield* read({ ...worker, tags: [...tags, ThreadTag.make(SWARM_DASHBOARD_TAG)] }))?.role,
-        "dashboard",
       );
     }).pipe(Effect.provide(h.layer));
   },
@@ -1409,20 +1405,61 @@ it.effect(
               } as never,
             });
             yield* h.waitForSends(3);
+            const afterCoalesced = yield* Ref.get(h.sendsRef);
+            assert.equal(afterCoalesced[2]?.threadId, w1.threadId);
+            assert.include(afterCoalesced[2]?.text ?? "", "2 new message(s) while busy");
+            const sinceMatch = afterCoalesced[2]?.text.match(/since="([^"]+)"/);
+            assert.isDefined(sinceMatch?.[1]);
+            const readMissed = yield* store.listMessagesPage({
+              swarmId,
+              channelId: arch.id,
+              afterIso: sinceMatch![1]!,
+            });
+            assert.equal(readMissed.messages.length, 2);
+
+            const rootRun = RunId.make("busy-root");
+            yield* Ref.update(h.shellsRef, (list) =>
+              list.map((shell) =>
+                shell.id === h.rootThreadId
+                  ? { ...shell, status: "running" as const, activeRunId: rootRun }
+                  : shell,
+              ),
+            );
+            const parent = yield* runtime.postMessage({
+              swarmId,
+              channelId: arch.id,
+              authorThreadId: h.rootThreadId,
+              authorLabel: "Orchestrator",
+              body: "Compare the schemas.",
+            });
+            yield* Ref.set(h.sendsRef, []);
+            for (const body of ["First result", "Second result", "@orchestrator decision needed"]) {
+              yield* runtime.postMessageWithDelivery({
+                swarmId,
+                channelId: arch.id,
+                parentMessageId: parent.id,
+                authorThreadId: w2.threadId,
+                authorLabel: "UI Worker",
+                body,
+              });
+            }
+            const immediate = yield* Ref.get(h.sendsRef);
+            assert.equal(immediate.length, 1);
+            assert.include(immediate[0]!.text, "decision needed");
+            yield* Queue.offer(domainEventsQueue, {
+              id: "root-done" as never,
+              threadId: h.rootThreadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:00.000Z"),
+              type: "run.updated",
+              payload: { id: rootRun, threadId: h.rootThreadId, status: "completed" } as never,
+            });
+            yield* h.waitForSends(2);
+            const digest = (yield* Ref.get(h.sendsRef))[1]!;
+            assert.equal(digest.threadId, h.rootThreadId);
+            assert.include(digest.text, "2 new");
+            assert.include(digest.text, "Second result");
           }),
         );
-
-        const afterCoalesced = yield* Ref.get(h.sendsRef);
-        assert.equal(afterCoalesced[2]?.threadId, w1.threadId);
-        assert.include(afterCoalesced[2]?.text ?? "", "2 new message(s) while busy");
-        const sinceMatch = afterCoalesced[2]?.text.match(/since="([^"]+)"/);
-        assert.isDefined(sinceMatch?.[1]);
-        const readMissed = yield* store.listMessagesPage({
-          swarmId,
-          channelId: arch.id,
-          afterIso: sinceMatch![1]!,
-        });
-        assert.equal(readMissed.messages.length, 2);
       }).pipe(Effect.provide(h.layer));
     }),
 );
@@ -1448,10 +1485,11 @@ it.effect(
           title: "DB Worker 1",
           prompt: "Migrate",
         });
+        const task = yield* runtime.createTask({ swarmId, title: "Run integration tests" });
         const w2 = yield* runtime.spawnSwarmChat({
           swarmId,
           title: "DB Worker 2",
-          prompt: "Test",
+          taskId: task.key,
         });
 
         const acq1 = yield* runtime.acquireLock({
@@ -1464,6 +1502,17 @@ it.effect(
         assert.isTrue(acq1.acquired);
         assert.isFalse(acq1.queued);
 
+        const paused = yield* runtime.spawnSwarmChat({
+          swarmId,
+          title: "Paused worker",
+          prompt: "Check database",
+        });
+        yield* runtime.acquireLock({
+          swarmId,
+          resource: "docker-db",
+          threadId: paused.threadId,
+          label: "Paused worker",
+        });
         const acq2 = yield* runtime.acquireLock({
           swarmId,
           resource: "docker-db",
@@ -1473,7 +1522,66 @@ it.effect(
         assert.isFalse(acq2.acquired);
         assert.isTrue(acq2.queued);
 
-        // Releasing wakes promoted FIFO waiter immediately.
+        yield* runtime.subscribeBoard({
+          swarmId,
+          threadId: h.rootThreadId,
+          kind: "thread",
+          target: w2.threadId,
+          oneShot: true,
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
+            yield* Queue.offer(domainEventsQueue, {
+              id: "wait-for-resource" as never,
+              threadId: w2.threadId,
+              occurredAt: DateTime.makeUnsafe("2026-01-03T12:01:00.000Z"),
+              type: "run.updated",
+              payload: {
+                id: RunId.make("run-wait"),
+                threadId: w2.threadId,
+                status: "completed",
+              } as never,
+            });
+            yield* h.waitForSends(1);
+            yield* Ref.update(h.shellsRef, (shells) =>
+              shells.map((shell) =>
+                shell.id === w2.threadId
+                  ? { ...shell, status: "completed" as const, activeRunId: null }
+                  : shell,
+              ),
+            );
+            yield* TestClock.adjust(Duration.minutes(6));
+            yield* runtime.heartbeatTickNow();
+            const current = yield* runtime.getCapacity(swarmId);
+            assert.equal(
+              current.tasks.find((t) => t.key === task.key)?.assigneeThreadId,
+              w2.threadId,
+            );
+            assert.equal(current.locks?.[0]?.waiters[1]?.threadId, w2.threadId);
+            assert.equal(current.chats.find((c) => c.threadId === w2.threadId)?.status, "waiting");
+            assert.isFalse((yield* Ref.get(h.sendsRef)).some((s) => s.text.includes("Stranded")));
+          }),
+        );
+        yield* Ref.set(h.sendsRef, []);
+        const pausedId = ProviderInstanceId.make("paused-provider");
+        yield* Ref.update(h.shellsRef, (shells) =>
+          shells.map((s) =>
+            s.id === paused.threadId ? { ...s, providerInstanceId: pausedId } : s,
+          ),
+        );
+        const store = yield* BoardStore;
+        yield* store.updateSwarmState({
+          swarmId,
+          pausedProviders: {
+            [pausedId]: {
+              reason: "hard_limit",
+              pausedAt: IsoDateTime.make("1970-01-01T00:06:00.000Z"),
+              resetsAt: null,
+            },
+          },
+        });
+        // Skip the paused provider without tying up the resource for another lease.
         const rel1 = yield* runtime.releaseLock({
           swarmId,
           resource: "docker-db",
@@ -2032,214 +2140,6 @@ it.effect(
 );
 
 it.effect(
-  "maintains hidden reusable dashboard reporter excluded from chats and only updates on manual refresh",
-  () =>
-    Effect.gen(function* () {
-      const domainEventsQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-      const h = makeRuntimeHarness({ domainEventsQueue });
-      return yield* Effect.gen(function* () {
-        const runtime = yield* SwarmRuntimeService;
-        const snap = yield* runtime.createSwarm({
-          rootThreadId: h.rootThreadId,
-          projectId: h.projectId,
-          title: "Dashboard swarm",
-          limits: defaultSwarmLimits(),
-        });
-        const swarmId = snap.swarm.id;
-
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
-
-            const task = yield* runtime.createTask({
-              swarmId,
-              title: "Complete work",
-            });
-            yield* runtime.updateTask({
-              swarmId,
-              taskId: task.id,
-              status: "done",
-            });
-            yield* runtime.postMessage({
-              swarmId,
-              channelId: "general",
-              authorThreadId: h.rootThreadId,
-              authorLabel: "Orchestrator",
-              body: "Milestone reached",
-            });
-            yield* TestClock.adjust(Duration.minutes(6));
-            yield* Effect.yieldNow;
-
-            const launchedBeforeManual = yield* Ref.get(h.launchedInputsRef);
-            assert.isUndefined(
-              launchedBeforeManual.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG)),
-            );
-
-            const firstSnap = yield* runtime.refreshDashboard(swarmId);
-            assert.isTrue(firstSnap.dashboardUpdating);
-            const launched1 = yield* Ref.get(h.launchedInputsRef);
-            const dashThread = launched1.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG));
-            assert.isDefined(dashThread);
-            // Hidden dashboard thread is excluded from normal chats.
-            assert.isFalse(
-              firstSnap.chats.some(
-                (c) =>
-                  c.title === "Swarm Dashboard Reporter" || c.threadId === dashThread!.threadId,
-              ),
-            );
-
-            yield* Ref.update(h.threadMessagesByThreadRef, (m) => {
-              const next = new Map(m);
-              next.set(dashThread!.threadId, [
-                {
-                  role: "assistant",
-                  text: "```html\n<!doctype html><html><body><h1>Live Progress</h1></body></html>\n```",
-                },
-              ]);
-              return next;
-            });
-
-            const updatedFiber = yield* runtime.subscribeByRootThread(h.rootThreadId).pipe(
-              Stream.filter(
-                (s): s is NonNullable<typeof s> =>
-                  s !== null && s.swarm.dashboardUpdateCount === 1 && s.dashboardUpdating === false,
-              ),
-              Stream.runHead,
-              Effect.forkChild({ startImmediately: true }),
-            );
-
-            yield* Queue.offer(domainEventsQueue, {
-              id: "evt-dash-complete-1" as never,
-              threadId: dashThread!.threadId,
-              occurredAt: DateTime.makeUnsafe("2026-01-03T12:05:00.000Z"),
-              type: "run.updated",
-              payload: {
-                id: RunId.make("run-dash-1"),
-                threadId: dashThread!.threadId,
-                status: "completed",
-              } as never,
-            });
-            const updatedOpt = yield* Fiber.join(updatedFiber);
-            assert.equal(updatedOpt._tag, "Some");
-            if (updatedOpt._tag === "Some" && updatedOpt.value !== null) {
-              assert.include(updatedOpt.value.swarm.dashboardHtml ?? "", "<h1>Live Progress</h1>");
-              assert.equal(updatedOpt.value.swarm.dashboardUpdateCount, 1);
-              assert.isNumber(updatedOpt.value.swarm.dashboardLastDurationMs);
-              assert.isAtLeast(updatedOpt.value.swarm.dashboardLastDurationMs ?? -1, 0);
-            }
-
-            yield* Effect.all(
-              [runtime.refreshDashboard(swarmId), runtime.refreshDashboard(swarmId)],
-              { concurrency: "unbounded" },
-            );
-            const sends = yield* Ref.get(h.sendsRef);
-            const dashSends = sends.filter(
-              (s) => s.threadId === dashThread!.threadId && s.freshContext === true,
-            );
-            assert.equal(dashSends.length, 1);
-            const launchedAfterReuse = yield* Ref.get(h.launchedInputsRef);
-            assert.equal(
-              launchedAfterReuse.filter((l) => l.tags.includes(SWARM_DASHBOARD_TAG)).length,
-              1,
-            );
-
-            const secondCompleteFiber = yield* runtime.subscribeByRootThread(h.rootThreadId).pipe(
-              Stream.filter(
-                (s): s is NonNullable<typeof s> =>
-                  s !== null && s.swarm.dashboardUpdateCount === 2 && s.dashboardUpdating === false,
-              ),
-              Stream.runHead,
-              Effect.forkChild({ startImmediately: true }),
-            );
-            yield* Queue.offer(domainEventsQueue, {
-              id: "evt-dash-complete-2" as never,
-              threadId: dashThread!.threadId,
-              occurredAt: DateTime.makeUnsafe("2026-01-03T12:06:00.000Z"),
-              type: "run.updated",
-              payload: {
-                id: RunId.make("run-dash-2"),
-                threadId: dashThread!.threadId,
-                status: "completed",
-              } as never,
-            });
-            yield* Fiber.join(secondCompleteFiber);
-            yield* runtime.control({ swarmId, action: "finish", summary: "All done" });
-            yield* TestClock.adjust(Duration.minutes(6));
-            yield* Effect.yieldNow;
-            const dashSendsAfterFinish = (yield* Ref.get(h.sendsRef)).filter(
-              (s) => s.threadId === dashThread!.threadId && s.freshContext === true,
-            );
-            assert.equal(dashSendsAfterFinish.length, 1);
-          }),
-        );
-      }).pipe(Effect.provide(h.layer));
-    }),
-);
-
-it.effect(
-  "serializes Stop with in-flight dashboard reporter launch so the reporter is interrupted before Stop returns",
-  () =>
-    Effect.gen(function* () {
-      const launchEntered = yield* Deferred.make<void>();
-      const releaseLaunch = yield* Deferred.make<void>();
-      const h = makeRuntimeHarness({
-        onBeforeLaunch: (input) =>
-          input.tags?.includes(SWARM_DASHBOARD_TAG)
-            ? Deferred.succeed(launchEntered, undefined).pipe(
-                Effect.andThen(Deferred.await(releaseLaunch)),
-              )
-            : Effect.void,
-      });
-
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SwarmRuntimeService;
-          yield* runtime.start().pipe(Effect.provideService(ServerActivation, Effect.void));
-          yield* TestClock.adjust(Duration.minutes(10));
-
-          const limits = defaultSwarmLimits();
-          const created = yield* runtime.createSwarm({
-            rootThreadId: h.rootThreadId,
-            projectId: h.projectId,
-            title: "Stop Race Swarm",
-            limits,
-          });
-          const swarmId = created.swarm.id;
-
-          const refreshFiber = yield* Effect.forkChild(runtime.refreshDashboard(swarmId));
-          yield* Deferred.await(launchEntered);
-
-          const stopFiber = yield* Effect.forkChild(runtime.control({ swarmId, action: "stop" }));
-          yield* Effect.yieldNow;
-          // Stop waits on the per-swarm dashboard dispatch lock until launch finishes.
-          assert.isUndefined(stopFiber.pollUnsafe());
-
-          yield* Deferred.succeed(releaseLaunch, undefined);
-          yield* Fiber.join(refreshFiber);
-          const stoppedSnapshot = yield* Fiber.join(stopFiber);
-          assert.equal(stoppedSnapshot.swarm.status, "stopped");
-          assert.equal(stoppedSnapshot.dashboardUpdating, false);
-
-          const launched = yield* Ref.get(h.launchedInputsRef);
-          const dashThread = launched.find((l) => l.tags.includes(SWARM_DASHBOARD_TAG));
-          assert.isDefined(dashThread);
-          const interrupted = yield* Ref.get(h.interruptedThreadIdsRef);
-          assert.include(interrupted, dashThread!.threadId);
-
-          yield* runtime.refreshDashboard(swarmId);
-          yield* runtime.control({ swarmId, action: "resume", skipSelfWake: true });
-          yield* TestClock.adjust(Duration.minutes(6));
-          yield* Effect.yieldNow;
-          const dashSendsAfterResume = (yield* Ref.get(h.sendsRef)).filter(
-            (s) => s.threadId === dashThread!.threadId,
-          );
-          assert.equal(dashSendsAfterResume.length, 0);
-        }),
-      ).pipe(Effect.provide(h.layer));
-    }),
-);
-
-it.effect(
   "auto-replies to blocking swarm child questions, dismisses non-blocking ones, and leaves root, delegated, and fork threads untouched",
   () =>
     Effect.gen(function* () {
@@ -2263,7 +2163,6 @@ it.effect(
           prompt: "Run verification",
         });
 
-        const dashThreadId = ThreadId.make("thread-dashboard-1");
         const delegatedChildId = ThreadId.make("thread-delegated-child-1");
         const sideChatId = ThreadId.make("thread-side-chat-1");
         const mockModelSelection: ModelSelection = {
@@ -2272,25 +2171,6 @@ it.effect(
         };
         yield* Ref.update(h.shellsRef, (list) => [
           ...list,
-          {
-            id: dashThreadId,
-            projectId: h.projectId,
-            title: "Swarm Dashboard Reporter",
-            providerInstanceId: mockModelSelection.instanceId,
-            modelSelection: mockModelSelection,
-            status: "running",
-            activeRunId: RunId.make("run-dash-q"),
-            deletedAt: null,
-            lineage: {
-              parentThreadId: h.rootThreadId,
-              relationshipToParent: "subagent",
-              rootThreadId: h.rootThreadId,
-            },
-            forkedFrom: null,
-            tags: [swarmTagForId(swarmId), SWARM_DASHBOARD_TAG],
-            createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
-            updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
-          } as unknown as OrchestrationV2ThreadShell,
           {
             id: delegatedChildId,
             projectId: h.projectId,
@@ -2335,8 +2215,6 @@ it.effect(
         const workerLiveReq = RuntimeRequestId.make("req-worker-live-1");
         const workerDelayedLiveReq = RuntimeRequestId.make("req-worker-delayed-live-2");
         const workerAsyncReq = RuntimeRequestId.make("req-worker-async-3");
-        const dashLiveReq = RuntimeRequestId.make("req-dash-live-1");
-        const dashAsyncReq = RuntimeRequestId.make("req-dash-async-2");
         const delegatedReq = RuntimeRequestId.make("req-delegated-1");
         const sideChatReq = RuntimeRequestId.make("req-sidechat-1");
         const rootReq = RuntimeRequestId.make("req-root-1");
@@ -2372,14 +2250,6 @@ it.effect(
               type: "user_input_request",
               requestId: workerLiveReq,
               questions: [{ id: "strategy", question: "Should I upload the verified bundle?" }],
-            },
-          ]);
-          next.set(dashThreadId, [
-            {
-              id: TurnItemId.make("item-dash-live"),
-              type: "user_input_request",
-              requestId: dashLiveReq,
-              questions: [{ id: "format", question: "Which layout should the dashboard use?" }],
             },
           ]);
           return next;
@@ -2504,30 +2374,6 @@ it.effect(
                 responseCapability: { type: "live", providerSessionId: "sess-1" },
               } as never,
             });
-            yield* seedRequest(dashThreadId, dashLiveReq, "live");
-            yield* Queue.offer(domainEventsQueue, {
-              id: "evt-dash-live" as never,
-              threadId: dashThreadId,
-              occurredAt: DateTime.makeUnsafe("2026-01-03T12:03:30.000Z"),
-              type: "runtime-request.updated",
-              payload: {
-                id: dashLiveReq,
-                kind: "user_input",
-                status: "pending",
-                responseCapability: { type: "live", providerSessionId: "sess-dash" },
-              } as never,
-            });
-            yield* h.waitForDispatch((cmds) =>
-              cmds.some(
-                (cmd) =>
-                  cmd.type === "runtime-request.respond" &&
-                  cmd.threadId === dashThreadId &&
-                  cmd.requestId === dashLiveReq &&
-                  ((cmd.answers as Record<string, string> | undefined)?.format ?? "").includes(
-                    "HTML dashboard",
-                  ),
-              ),
-            );
             assert.isFalse(
               (yield* Ref.get(h.dispatchedCommandsRef)).some(
                 (cmd) => cmd.requestId === workerDelayedLiveReq,
@@ -2566,28 +2412,6 @@ it.effect(
                   cmd.threadId === worker.threadId &&
                   cmd.requestId === workerDelayedLiveReq &&
                   typeof (cmd.answers as Record<string, string> | undefined)?.scope === "string",
-              ),
-            );
-
-            yield* seedRequest(dashThreadId, dashAsyncReq, "message");
-            yield* Queue.offer(domainEventsQueue, {
-              id: "evt-dash-async" as never,
-              threadId: dashThreadId,
-              occurredAt: DateTime.makeUnsafe("2026-01-03T12:04:00.000Z"),
-              type: "runtime-request.updated",
-              payload: {
-                id: dashAsyncReq,
-                kind: "user_input",
-                status: "pending",
-                responseCapability: { type: "message" },
-              } as never,
-            });
-            yield* h.waitForDispatch((cmds) =>
-              cmds.some(
-                (cmd) =>
-                  cmd.type === "thread.user-input.dismiss" &&
-                  cmd.threadId === dashThreadId &&
-                  cmd.requestId === dashAsyncReq,
               ),
             );
 
@@ -2634,11 +2458,8 @@ it.effect(
             assert.isFalse(finalDispatches.some((cmd) => cmd.requestId === delegatedReq));
             assert.isFalse(finalDispatches.some((cmd) => cmd.requestId === sideChatReq));
 
-            // 5. After pausing/finishing the swarm, worker questions are no longer auto-consumed,
-            // while dashboard reporter questions still resolve cleanly.
             yield* runtime.control({ swarmId, action: "pause" });
             const pausedWorkerReq = RuntimeRequestId.make("req-paused-worker");
-            const pausedDashReq = RuntimeRequestId.make("req-paused-dash");
             yield* seedRequest(worker.threadId, pausedWorkerReq, "message");
             yield* Queue.offer(domainEventsQueue, {
               id: "evt-paused-worker" as never,
@@ -2652,27 +2473,6 @@ it.effect(
                 responseCapability: { type: "message" },
               } as never,
             });
-            yield* seedRequest(dashThreadId, pausedDashReq, "message");
-            yield* Queue.offer(domainEventsQueue, {
-              id: "evt-paused-dash" as never,
-              threadId: dashThreadId,
-              occurredAt: DateTime.makeUnsafe("2026-01-03T12:07:05.000Z"),
-              type: "runtime-request.updated",
-              payload: {
-                id: pausedDashReq,
-                kind: "user_input",
-                status: "pending",
-                responseCapability: { type: "message" },
-              } as never,
-            });
-            yield* h.waitForDispatch((cmds) =>
-              cmds.some(
-                (cmd) =>
-                  cmd.type === "thread.user-input.dismiss" &&
-                  cmd.threadId === dashThreadId &&
-                  cmd.requestId === pausedDashReq,
-              ),
-            );
             assert.isFalse(
               (yield* Ref.get(h.dispatchedCommandsRef)).some(
                 (cmd) => cmd.requestId === pausedWorkerReq,
@@ -5010,16 +4810,16 @@ it.effect(
           authorLabel: "API Worker",
           body: "@W-2 third ping",
         });
-        const capped = yield* runtime.postMessageWithDelivery({
+        const fourth = yield* runtime.postMessageWithDelivery({
           swarmId,
           channelId: "general",
           parentMessageId: threadRoot.id,
           authorThreadId: w1.threadId,
           authorLabel: "API Worker",
-          body: "@W-2 fourth ping should hit cap",
+          body: "@W-2 fourth ping",
         });
-        assert.equal((yield* Ref.get(h.sendsRef)).length, 2);
-        assert.include(capped.deliveryNote ?? "", "per-thread peer wake limit reached");
+        assert.equal((yield* Ref.get(h.sendsRef)).length, 3);
+        assert.isUndefined(fourth.deliveryNote);
 
         yield* runtime.postMessageWithDelivery({
           swarmId,
@@ -5041,7 +4841,7 @@ it.effect(
         assert.isUndefined(afterReset.deliveryNote);
         const sendsAfterReset = yield* Ref.get(h.sendsRef);
         assert.isTrue(sendsAfterReset.some((s) => s.threadId === w2.threadId));
-        assert.isTrue(sendsAfterReset.some((s) => s.threadId === h.rootThreadId));
+        assert.isFalse(sendsAfterReset.some((s) => s.threadId === h.rootThreadId));
 
         yield* runtime.subscribeBoard({
           swarmId,

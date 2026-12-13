@@ -131,21 +131,13 @@ describe("swarm thread tags", () => {
 
     const decodedLegacy = decodeSwarmRecord(baseRecord);
     expect(decodedLegacy.brief).toBe("");
-    expect(decodedLegacy.dashboardHtml).toBeNull();
-    expect(decodedLegacy.dashboardUpdatedAt).toBeNull();
-    expect(decodedLegacy.dashboardUpdateCount).toBe(0);
     expect(decodedLegacy.limits).toEqual(defaultSwarmLimits("codex"));
 
     const decodedModern = decodeSwarmRecord({
       ...baseRecord,
       brief: "Keep the ship floating.",
-      dashboardHtml: "<h1>Hi</h1>",
-      dashboardUpdatedAt: "2026-01-01T00:05:00.000Z",
-      dashboardUpdateCount: 3,
     });
     expect(decodedModern.brief).toBe("Keep the ship floating.");
-    expect(decodedModern.dashboardHtml).toBe("<h1>Hi</h1>");
-    expect(decodedModern.dashboardUpdateCount).toBe(3);
 
     const decodedDefaults = decodeSwarmDefaults({
       maxCpuPercent: 80,
@@ -156,7 +148,6 @@ describe("swarm thread tags", () => {
     expect(decodedDefaults).toEqual(DEFAULT_SWARM_DEFAULTS);
     expect(decodedDefaults.modelBuckets).toEqual([]);
     expect(decodedDefaults.modelPolicyNote).toBe("");
-    expect(decodedDefaults.dashboardModel).toBeNull();
     expect(DEFAULT_SWARM_HEARTBEAT_INTERVAL_SEC).toBe(180);
     expect(DEFAULT_SWARM_ADVISOR_INTERVAL_SEC).toBe(7200);
     expect(defaultSwarmLimits("codex")).toEqual({

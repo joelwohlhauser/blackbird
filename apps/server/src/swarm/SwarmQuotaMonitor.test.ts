@@ -815,6 +815,66 @@ it.effect("wakes orchestrator when a non-paused enabled provider resets weekly q
   }).pipe(Effect.provide(h.layer));
 });
 
+it.effect("groups exhausted subscriptions until reset and ignores transient 429s", () => {
+  const provider = ProviderInstanceId.make("codex");
+  const h = makeHarness({
+    providers: [makeProvider({ id: provider, driver: "codex", label: "Codex", weeklyPercent: 20 })],
+  });
+  return Effect.gen(function* () {
+    const store = yield* BoardStore;
+    const monitor = yield* SwarmQuotaMonitor;
+    const { swarm } = yield* store.createSwarm({
+      rootThreadId: ThreadId.make("root"),
+      projectId: ProjectId.make("project"),
+      title: "Quota",
+      limits: defaultSwarmLimits(provider),
+      heartbeatIntervalSec: 180,
+    });
+    const failure = {
+      class: "usage_limit",
+      code: "429",
+      retryable: true,
+      message: "429 Too Many Requests",
+    } as const;
+    assert.isFalse(
+      yield* monitor.reportExhaustion(swarm.id, provider, ThreadId.make("first"), failure),
+    );
+    for (const id of ["first", "second"]) {
+      const threadId = ThreadId.make(id);
+      const task = yield* store.createTask({ swarmId: swarm.id, title: id });
+      yield* store.claimTask({ swarmId: swarm.id, taskId: task.id, threadId });
+      assert.isTrue(
+        yield* monitor.reportExhaustion(swarm.id, provider, threadId, {
+          ...failure,
+          ...(id === "first"
+            ? { code: "usageLimitExceeded" }
+            : { message: "API key subscription quota exhausted, resets at 1970-01-01T00:10:00Z." }),
+        }),
+      );
+    }
+    yield* monitor.evaluateNow();
+    const current = yield* store.requireSwarm(swarm.id);
+    assert.deepEqual(current.pausedProviders[provider]?.affectedTaskKeys, ["TASK-1", "TASK-2"]);
+    assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
+    assert.equal(
+      (yield* monitor.checkSpawnAdmission(current, provider).pipe(Effect.flip)).code,
+      "budget_exceeded",
+    );
+    yield* TestClock.adjust("5 minutes");
+    yield* monitor.evaluateNow();
+    assert.equal(
+      (yield* store.requireSwarm(swarm.id)).pausedProviders[provider]?.resetsAt,
+      "1970-01-01T00:10:00.000Z",
+    );
+    yield* TestClock.adjust("5 minutes");
+    yield* monitor.evaluateNow();
+    const recovered = yield* store.requireSwarm(swarm.id);
+    yield* monitor.checkSpawnAdmission(recovered, provider);
+    assert.equal(recovered.status, "running");
+    assert.equal((yield* Ref.get(h.sendsRef)).length, 2);
+  }).pipe(Effect.provide(h.layer));
+});
+
 it.effect(
   "sends 5-minute graceful wrap-up before halting running workers on hard cap (<99%), excludes dashboard thread, and halts >=99% immediately",
   () => {

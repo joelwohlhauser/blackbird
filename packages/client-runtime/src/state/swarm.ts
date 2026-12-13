@@ -57,11 +57,6 @@ export function createSwarmEnvironmentAtoms<R, E>(
       tag: WS_METHODS.swarmUpdateContext,
       scheduler: mutationScheduler,
     }),
-    refreshDashboard: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:swarm:refresh-dashboard",
-      tag: WS_METHODS.swarmRefreshDashboard,
-      scheduler: mutationScheduler,
-    }),
     refreshQuotas: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:swarm:refresh-quotas",
       tag: WS_METHODS.swarmRefreshQuotas,

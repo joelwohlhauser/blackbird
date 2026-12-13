@@ -9,7 +9,9 @@ import {
   defaultSwarmLimits,
   MessageId,
   ProjectId,
+  SWARM_DASHBOARD_TAG,
   SwarmRequestError,
+  swarmTagForId,
   NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
@@ -1273,6 +1275,7 @@ it.effect.each([
   "start-guard",
   "quota",
   "wake",
+  "retired-reporter",
 ] as const)("handles %s before the provider turn starts", (scenario) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:run-execution-settings-failure");
@@ -1293,7 +1296,8 @@ it.effect.each([
     const writes = yield* Ref.make<ReadonlyArray<ReadonlyArray<OrchestrationV2DomainEvent>>>([]);
     const wake = scenario === "wake";
     const blocked = scenario === "quota" || wake;
-    const prepare = scenario === "start-guard" || blocked;
+    const retired = scenario === "retired-reporter";
+    const prepare = scenario === "start-guard" || blocked || retired;
     const restarts: ProviderAdapter.ProviderAdapterV2InterruptInput[] = [];
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
@@ -1357,7 +1361,10 @@ it.effect.each([
       const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
       yield* runExecution.startRootRun({
         commandId: CommandId.make("command:run-execution-settings-failure"),
-        appThread: rootAppThread(threadId),
+        appThread: {
+          ...rootAppThread(threadId),
+          tags: retired ? [swarmTagForId("legacy"), SWARM_DASHBOARD_TAG] : undefined,
+        },
         providerSessionId,
         session: {
           events: Stream.never,
@@ -1459,7 +1466,11 @@ it.effect.each([
     if (errorItem?.type === "turn-item.updated" && errorItem.payload.type === "error") {
       assert.equal(
         errorItem.payload.failure.message,
-        blocked ? "Target is unavailable." : "Run preparation failed.",
+        retired
+          ? "This swarm reporter is retired."
+          : blocked
+            ? "Target is unavailable."
+            : "Run preparation failed.",
       );
     }
   }),

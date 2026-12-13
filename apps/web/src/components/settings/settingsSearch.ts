@@ -578,7 +578,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Swarms"),
     to: "/settings/swarms",
     scope: "environment",
-    searchTerms: [msg("swarm model buckets policy guidance dashboard reporter board")],
+    searchTerms: [msg("swarm model buckets policy guidance board")],
   },
   {
     id: "boring-sidebar",

@@ -75,7 +75,7 @@ export interface McpProviderSessionConfig {
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
   /** True for read-only Swarm Advisor threads that may invoke Blackbird's board/swarm tools without interactive prompts. */
   readonly allowReadOnlySwarmBoardTools?: boolean | undefined;
-  /** True for isolated internal swarm threads (Advisor, Dashboard) that must not inherit external user/project MCP servers. */
+  /** Isolated swarm threads must not inherit external user/project MCP servers. */
   readonly isolateExternalMcpServers?: boolean | undefined;
 }
 

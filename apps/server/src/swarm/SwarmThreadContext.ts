@@ -14,7 +14,7 @@ export const makeSwarmContextReader = Effect.gen(function* () {
   return Effect.fn("SwarmThreadContext.read")(function* (
     thread: Pick<OrchestrationV2AppThread, "id" | "tags">,
   ) {
-    if (!board) return undefined;
+    if (!board || hasSwarmDashboardTag(thread.tags)) return undefined;
     const id = extractSwarmIdFromTags(thread.tags);
     const swarm = Option.getOrUndefined(
       yield* id ? board.getSwarm(id) : board.getSwarmByRootThread(thread.id),
@@ -23,11 +23,9 @@ export const makeSwarmContextReader = Effect.gen(function* () {
     const role =
       swarm.rootThreadId === thread.id
         ? "orchestrator"
-        : hasSwarmDashboardTag(thread.tags)
-          ? "dashboard"
-          : hasSwarmAdvisorTag(thread.tags)
-            ? "advisor"
-            : "worker";
+        : hasSwarmAdvisorTag(thread.tags)
+          ? "advisor"
+          : "worker";
     return resolveSwarmContext(swarm.context, role);
   });
 });

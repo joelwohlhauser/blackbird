@@ -4,10 +4,14 @@ import {
   DEFAULT_SWARM_DEFAULTS,
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   SWARM_ADVISOR_TAG,
   SWARM_COORDINATOR_TAG,
+  SWARM_DASHBOARD_TAG,
   SwarmId,
+  SwarmRequestError,
+  type SwarmSnapshot,
   ThreadId,
   defaultSwarmLimits,
   swarmDepthTag,
@@ -28,6 +32,42 @@ import { SwarmToolkit } from "./tools.ts";
 
 const swarmId = SwarmId.make("swarm-mcp-1");
 const rootThreadId = ThreadId.make("thread-root-mcp");
+
+const snapshot = {
+  swarm: {
+    id: swarmId,
+    rootThreadId,
+    projectId: ProjectId.make("proj-1"),
+    title: "MCP Swarm",
+    brief: "",
+    status: "running",
+    limits: defaultSwarmLimits(),
+    heartbeatIntervalSec: 180,
+    nextHeartbeatAt: null,
+    pausedProviders: {},
+    completionSummary: null,
+    createdAt: "2026-01-03T12:00:00.000Z",
+    updatedAt: "2026-01-03T12:00:00.000Z",
+  },
+  channels: [],
+  messages: [],
+  tasks: [],
+  comments: [],
+  chats: [],
+  quotas: [],
+  compute: {
+    cpuPercent: 10,
+    memoryPercent: 20,
+    cpuCount: 8,
+    totalMemoryBytes: 16_000_000_000,
+    availableMemoryBytes: 12_000_000_000,
+    maxCpuPercent: 50,
+    maxMemoryPercent: 50,
+    sliceName: null,
+    linuxCgroupActive: false,
+  },
+  samples: [],
+} satisfies SwarmSnapshot;
 
 const handlersWith = (
   runtime: Partial<SwarmRuntimeService.SwarmRuntimeService["Service"]>,
@@ -126,45 +166,7 @@ it.effect(
       }).pipe(
         Effect.provide(
           handlersWith({
-            getSnapshotByRootThread: () =>
-              Effect.succeedSome({
-                swarm: {
-                  id: swarmId,
-                  rootThreadId,
-                  projectId: ProjectId.make("proj-1"),
-                  title: "MCP Swarm",
-                  brief: "",
-                  status: "running",
-                  limits: defaultSwarmLimits(),
-                  heartbeatIntervalSec: 180,
-                  nextHeartbeatAt: null,
-                  pausedProviders: {},
-                  completionSummary: null,
-                  dashboardHtml: null,
-                  dashboardUpdatedAt: null,
-                  dashboardUpdateCount: 0,
-                  createdAt: "2026-01-03T12:00:00.000Z" as never,
-                  updatedAt: "2026-01-03T12:00:00.000Z" as never,
-                },
-                channels: [],
-                messages: [],
-                tasks: [],
-                comments: [],
-                chats: [],
-                quotas: [],
-                compute: {
-                  cpuPercent: 10,
-                  memoryPercent: 20,
-                  cpuCount: 8,
-                  totalMemoryBytes: 16_000_000_000,
-                  availableMemoryBytes: 12_000_000_000,
-                  maxCpuPercent: 50,
-                  maxMemoryPercent: 50,
-                  sliceName: null,
-                  linuxCgroupActive: false,
-                },
-                samples: [],
-              }),
+            getCapacity: () => Effect.succeed(snapshot),
             spawnSwarmChat: (input) =>
               Effect.sync(() => {
                 spawnResultCalls.push(input);
@@ -183,42 +185,8 @@ it.effect(
               Effect.sync(() => {
                 briefCalls.push(input);
                 return {
-                  swarm: {
-                    id: swarmId,
-                    rootThreadId,
-                    projectId: ProjectId.make("proj-1"),
-                    title: "MCP Swarm",
-                    brief: input.brief,
-                    status: "running",
-                    limits: defaultSwarmLimits(),
-                    heartbeatIntervalSec: 180,
-                    nextHeartbeatAt: null,
-                    pausedProviders: {},
-                    completionSummary: null,
-                    dashboardHtml: null,
-                    dashboardUpdatedAt: null,
-                    dashboardUpdateCount: 0,
-                    createdAt: "2026-01-03T12:00:00.000Z" as never,
-                    updatedAt: "2026-01-03T12:00:00.000Z" as never,
-                  },
-                  channels: [],
-                  messages: [],
-                  tasks: [],
-                  comments: [],
-                  chats: [],
-                  quotas: [],
-                  compute: {
-                    cpuPercent: 10,
-                    memoryPercent: 20,
-                    cpuCount: 8,
-                    totalMemoryBytes: 16_000_000_000,
-                    availableMemoryBytes: 12_000_000_000,
-                    maxCpuPercent: 50,
-                    maxMemoryPercent: 50,
-                    sliceName: null,
-                    linuxCgroupActive: false,
-                  },
-                  samples: [],
+                  ...snapshot,
+                  swarm: { ...snapshot.swarm, brief: input.brief },
                 };
               }),
             createChannel: (input) =>
@@ -353,7 +321,7 @@ it.effect(
 );
 
 it.effect(
-  "caps settled chats in swarm status by default, supports optional prompt + reset_session, and delegates board read pagination",
+  "summarizes active work and capacity, keeps account details private and allows explicit history",
   () =>
     Effect.gen(function* () {
       const readCalls: Array<unknown> = [];
@@ -361,22 +329,15 @@ it.effect(
       const controlCalls: Array<unknown> = [];
 
       const baseSwarm = {
-        id: swarmId,
-        rootThreadId,
-        projectId: ProjectId.make("proj-1"),
-        title: "MCP Swarm",
-        brief: "",
-        status: "running" as const,
-        limits: defaultSwarmLimits(),
-        heartbeatIntervalSec: 180,
-        nextHeartbeatAt: null,
-        pausedProviders: {},
-        completionSummary: null,
-        dashboardHtml: null,
-        dashboardUpdatedAt: null,
-        dashboardUpdateCount: 0,
-        createdAt: "2026-01-03T12:00:00.000Z" as never,
-        updatedAt: "2026-01-03T12:00:00.000Z" as never,
+        ...snapshot.swarm,
+        brief: "Full brief",
+        pausedProviders: {
+          codex: {
+            reason: "rate_limit" as const,
+            pausedAt: "2026-01-03T12:00:00.000Z",
+            resetsAt: null,
+          },
+        },
       };
       const makeChat = (
         idx: number,
@@ -389,6 +350,7 @@ it.effect(
       ) => ({
         threadId: ThreadId.make(`thread-c-${idx}`),
         title: `Chat ${idx}`,
+        workerKey: `W-${idx}`,
         isOrchestrator: opts.isOrchestrator ?? false,
         role: opts.role ?? (opts.isOrchestrator ? "orchestrator" : "worker"),
         depth: opts.isOrchestrator ? 0 : 1,
@@ -414,15 +376,40 @@ it.effect(
         ),
       ];
 
+      const queuedId = ThreadId.make("thread-c-10");
+      const timestamp = baseSwarm.createdAt;
+      const task = {
+        id: "task-1",
+        swarmId,
+        key: "TASK-1",
+        title: "Review",
+        description: "Full task",
+        status: "open",
+        priority: "high",
+        labels: [],
+        assigneeThreadId: null,
+        leaseExpiresAt: null,
+        claimEpoch: 0,
+        branchName: null,
+        worktreePath: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      } as const;
       const results = yield* Effect.gen(function* () {
         const toolkit = yield* SwarmToolkit;
         const statusDefault = yield* toolkit
           .handle("t3_swarm", { action: "status" })
           .pipe(Stream.unwrap, Stream.runCollect);
+        const statusFull = yield* toolkit
+          .handle("t3_swarm", { action: "status", full: true })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const since = yield* toolkit
+          .handle("t3_swarm", { action: "status", since: "2026-01-03T12:20:00.000Z" })
+          .pipe(Stream.unwrap, Stream.runCollect);
         const statusAll = yield* toolkit
           .handle("t3_swarm", { action: "status", includeSettledChats: true })
           .pipe(Stream.unwrap, Stream.runCollect);
-        yield* toolkit
+        const spawn = yield* toolkit
           .handle("t3_swarm", { action: "spawn_chat", title: "Task Only", taskId: "SWM-1" })
           .pipe(Stream.unwrap, Stream.runCollect);
         yield* toolkit
@@ -438,31 +425,62 @@ it.effect(
             full: true,
           })
           .pipe(Stream.unwrap, Stream.runCollect);
-        return { statusDefault, statusAll, boardRead };
+        return { statusDefault, statusFull, statusAll, since, spawn, boardRead };
       }).pipe(
         Effect.provide(
           handlersWith({
-            getSnapshot: () =>
+            getCapacity: () =>
               Effect.succeed({
                 swarm: baseSwarm,
-                channels: [],
-                messages: [],
-                tasks: [],
-                comments: [],
+                tasks: [
+                  task,
+                  { ...task, key: "TASK-2", status: "blocked" },
+                  { ...task, key: "TASK-3", blockedBy: ["TASK-2"] },
+                  { ...task, key: "TASK-4", status: "in_progress", assigneeThreadId: queuedId },
+                  { ...task, key: "TASK-5", status: "done" },
+                ],
+                locks: [
+                  {
+                    swarmId,
+                    resource: "build",
+                    holderThreadId: ThreadId.make("thread-c-2"),
+                    holderLabel: "W-2",
+                    reason: "",
+                    leaseExpiresAt: timestamp,
+                    acquiredAt: timestamp,
+                    updatedAt: timestamp,
+                    waiters: [
+                      { threadId: queuedId, label: "W-10", reason: "", queuedAt: timestamp },
+                    ],
+                  },
+                ],
                 chats,
-                quotas: [],
-                compute: {
-                  cpuPercent: 10,
-                  memoryPercent: 20,
-                  cpuCount: 8,
-                  totalMemoryBytes: 16_000_000_000,
-                  availableMemoryBytes: 12_000_000_000,
-                  maxCpuPercent: 50,
-                  maxMemoryPercent: 50,
-                  sliceName: null,
-                  linuxCgroupActive: false,
-                },
-                samples: [],
+                quotas: [
+                  {
+                    providerInstanceId: "codex",
+                    driver: ProviderDriverKind.make("codex"),
+                    label: "Codex",
+                    enabled: true,
+                    softLimitPercent: 60,
+                    hardLimitPercent: 80,
+                    weeklyUsedPercent: 10,
+                    weeklyResetsAt: null,
+                    weeklyBurnRatePerHour: null,
+                    sessionUsedPercent: 20,
+                    sessionResetsAt: null,
+                    state: "ok",
+                    accounts: [
+                      {
+                        key: "private-key",
+                        label: "private-label",
+                        email: "private@example.org",
+                        weeklyUsedPercent: 10,
+                        weeklyResetsAt: null,
+                      },
+                    ],
+                  },
+                ],
+                compute: snapshot.compute,
               }),
             spawnSwarmChat: (input) =>
               Effect.sync(() => {
@@ -482,25 +500,8 @@ it.effect(
               Effect.sync(() => {
                 controlCalls.push(input);
                 return {
+                  ...snapshot,
                   swarm: baseSwarm,
-                  channels: [],
-                  messages: [],
-                  tasks: [],
-                  comments: [],
-                  chats: [],
-                  quotas: [],
-                  compute: {
-                    cpuPercent: 10,
-                    memoryPercent: 20,
-                    cpuCount: 8,
-                    totalMemoryBytes: 16_000_000_000,
-                    availableMemoryBytes: 12_000_000_000,
-                    maxCpuPercent: 50,
-                    maxMemoryPercent: 50,
-                    sliceName: null,
-                    linuxCgroupActive: false,
-                  },
-                  samples: [],
                 };
               }),
             readBoard: (input) =>
@@ -512,25 +513,42 @@ it.effect(
         ),
       );
 
-      const defaultPayload = Array.from(results.statusDefault).at(-1) as {
-        readonly result: {
-          readonly chats: ReadonlyArray<{ threadId: string }>;
-          readonly totalChatCount: number;
-        };
-      };
-      expect(defaultPayload.result.totalChatCount).toBe(15);
-      // 3 pinned (orchestrator + coordinator + running) + 10 newest settled = 13 chats
-      expect(defaultPayload.result.chats).toHaveLength(13);
-      expect(defaultPayload.result.chats.some((c) => c.threadId === "thread-c-10")).toBe(false);
-      expect(defaultPayload.result.chats.some((c) => c.threadId === "thread-c-21")).toBe(true);
-
-      const allPayload = Array.from(results.statusAll).at(-1) as {
-        readonly result: {
-          readonly chats: ReadonlyArray<unknown>;
-          readonly totalChatCount: number;
-        };
-      };
-      expect(allPayload.result.chats).toHaveLength(15);
+      const compact = Array.from(results.statusDefault).at(-1)?.result;
+      expect(compact).toMatchObject({
+        totalChatCount: 15,
+        capacity: {
+          activeWorkers: 2,
+          waitingWorkers: 1,
+          totalWorkers: 14,
+          providers: [
+            { providerInstanceId: "codex", available: false, pause: { reason: "rate_limit" } },
+          ],
+        },
+        workers: [
+          { worker: "W-2", status: "running" },
+          { worker: "W-10", status: "waiting", waitingFor: ["build"] },
+        ],
+        readyTasks: [{ key: "TASK-1" }],
+        needsAttention: [{ key: "TASK-2" }],
+        recentTasks: [{ key: "TASK-5" }],
+      });
+      expect(compact).not.toHaveProperty("swarm");
+      expect(compact).not.toHaveProperty("chats");
+      expect(JSON.stringify(compact)).not.toContain("Full task");
+      expect(JSON.stringify(results)).not.toContain("private");
+      expect(compact).toHaveProperty("recentWorkers.length", 5);
+      expect(Array.from(results.since).at(-1)?.result).toMatchObject({
+        recentWorkers: [{ worker: "W-21" }],
+        recentTasks: [],
+      });
+      expect(Array.from(results.spawn).at(-1)?.result).toMatchObject({
+        spawned: { workerKey: "W-1" },
+        capacity: { activeWorkers: 2, waitingWorkers: 1, compute: { cpuPercent: 10 } },
+      });
+      const full = Array.from(results.statusFull).at(-1)?.result;
+      expect(full).toMatchObject({ swarm: { brief: "Full brief" } });
+      expect(full).toHaveProperty("chats.length", 14);
+      expect(Array.from(results.statusAll).at(-1)?.result).toHaveProperty("chats.length", 15);
 
       expect(spawnCalls).toHaveLength(1);
       expect(spawnCalls[0]).toMatchObject({ taskId: "SWM-1", callerDepth: 0 });
@@ -600,6 +618,8 @@ it.effect(
         Effect.provide(
           handlersWith(
             {
+              getCapacity: () =>
+                Effect.fail(new SwarmRequestError({ message: "Capacity unavailable" })),
               spawnSwarmChat: (input) =>
                 Effect.sync(() => {
                   coordSpawns.push(input);
@@ -651,6 +671,9 @@ it.effect(
         ),
       );
 
+      expect(Array.from(coordResults.spawnOk).at(-1)?.result).toMatchObject({
+        spawned: { threadId: workerId },
+      });
       expect(coordSpawns).toHaveLength(1);
       expect(coordSpawns[0]).toMatchObject({ role: "worker", callerDepth: 1 });
       expect(
@@ -815,12 +838,7 @@ it.effect(
       const updatedInputs: Array<unknown> = [];
       const assignedInputs: Array<unknown> = [];
       const baseSwarm = {
-        id: swarmId,
-        rootThreadId,
-        projectId: ProjectId.make("proj-1"),
-        title: "MCP Swarm v2.1",
-        brief: "",
-        status: "running" as const,
+        ...snapshot.swarm,
         limits: {
           ...defaultSwarmLimits(),
           providerQuotas: {
@@ -838,15 +856,6 @@ it.effect(
             },
           },
         },
-        heartbeatIntervalSec: 180,
-        nextHeartbeatAt: null,
-        pausedProviders: {},
-        completionSummary: null,
-        dashboardHtml: null,
-        dashboardUpdatedAt: null,
-        dashboardUpdateCount: 0,
-        createdAt: "2026-01-03T12:00:00.000Z" as never,
-        updatedAt: "2026-01-03T12:00:00.000Z" as never,
       };
 
       const res = yield* Effect.gen(function* () {
@@ -859,7 +868,7 @@ it.effect(
           })
           .pipe(Stream.unwrap, Stream.runCollect);
         const status = yield* toolkit
-          .handle("t3_swarm", { action: "status" })
+          .handle("t3_swarm", { action: "status", full: true })
           .pipe(Stream.unwrap, Stream.runCollect);
         yield* toolkit
           .handle("t3_board", {
@@ -901,27 +910,10 @@ it.effect(
                   role: "worker" as const,
                   depth: 1,
                 }),
-              getSnapshot: () =>
+              getCapacity: () =>
                 Effect.succeed({
+                  ...snapshot,
                   swarm: baseSwarm,
-                  channels: [],
-                  messages: [],
-                  tasks: [],
-                  comments: [],
-                  chats: [],
-                  quotas: [],
-                  compute: {
-                    cpuPercent: 10,
-                    memoryPercent: 20,
-                    cpuCount: 8,
-                    totalMemoryBytes: 16_000_000_000,
-                    availableMemoryBytes: 12_000_000_000,
-                    maxCpuPercent: 50,
-                    maxMemoryPercent: 50,
-                    sliceName: null,
-                    linuxCgroupActive: false,
-                  },
-                  samples: [],
                 }),
               createTask: (input) =>
                 Effect.sync(() => {
@@ -1042,6 +1034,24 @@ it.effect(
     }),
 );
 
+it.effect("keeps retired reporters read-only and confined to their own swarm", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* SwarmToolkit;
+    const crossSwarm = yield* toolkit
+      .handle("t3_swarm", { action: "status", swarmId: "other" })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    const post = yield* toolkit
+      .handle("t3_board", { action: "post", channel: "general", body: "Not allowed" })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(Array.from(crossSwarm).at(-1)?.result).toMatchObject({ code: "capability_denied" });
+    expect(Array.from(post).at(-1)?.result).toMatchObject({ code: "capability_denied" });
+  }).pipe(
+    Effect.provide(
+      handlersWith({}, {}, { [rootThreadId]: [SWARM_DASHBOARD_TAG, swarmTagForId(swarmId)] }),
+    ),
+  ),
+);
+
 it.effect(
   "enforces Swarm Advisor read-only MCP boundaries: allows reads and top-level #advisor posts, denies other channels and all other writes",
   () =>
@@ -1076,24 +1086,7 @@ it.effect(
             }),
           getSnapshot: () =>
             Effect.succeed({
-              swarm: {
-                id: swarmId,
-                rootThreadId,
-                projectId: ProjectId.make("proj-1"),
-                title: "MCP Swarm",
-                brief: "",
-                status: "running" as const,
-                limits: defaultSwarmLimits(),
-                heartbeatIntervalSec: 180,
-                nextHeartbeatAt: null,
-                pausedProviders: {},
-                completionSummary: null,
-                dashboardHtml: null,
-                dashboardUpdatedAt: null,
-                dashboardUpdateCount: 0,
-                createdAt: "2026-01-03T12:00:00.000Z" as never,
-                updatedAt: "2026-01-03T12:00:00.000Z" as never,
-              },
+              ...snapshot,
               channels: [
                 {
                   id: "ch-general",
@@ -1110,23 +1103,6 @@ it.effect(
                   createdAt: "2026-01-03T12:00:00.000Z" as never,
                 },
               ],
-              messages: [],
-              tasks: [],
-              comments: [],
-              chats: [],
-              quotas: [],
-              compute: {
-                cpuPercent: 10,
-                memoryPercent: 20,
-                cpuCount: 8,
-                totalMemoryBytes: 16_000_000_000,
-                availableMemoryBytes: 12_000_000_000,
-                maxCpuPercent: 50,
-                maxMemoryPercent: 50,
-                sliceName: null,
-                linuxCgroupActive: false,
-              },
-              samples: [],
             }),
         },
         {

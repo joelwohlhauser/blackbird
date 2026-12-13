@@ -6,7 +6,6 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { resolveStorage } from "./lib/storage";
 
 export type SwarmRailSection =
-  | { readonly kind: "dashboard" }
   | { readonly kind: "brief" }
   | { readonly kind: "context" }
   | { readonly kind: "tasks" }
@@ -51,7 +50,7 @@ export interface SwarmTabUiState {
 }
 
 const DEFAULT_SWARM_TAB_UI_STATE: SwarmTabUiState = {
-  section: { kind: "dashboard" },
+  section: { kind: "brief" },
   taskFilter: "in_progress",
   selectedTaskId: null,
   openThreadMessageId: null,
@@ -63,6 +62,10 @@ const DEFAULT_SWARM_TAB_UI_STATE: SwarmTabUiState = {
   hiddenQuotaProviders: [],
   sidebarCollapsed: null,
 };
+
+function restoreSection(section: SwarmRailSection | { kind: "dashboard" } | undefined) {
+  return !section || section.kind === "dashboard" ? DEFAULT_SWARM_TAB_UI_STATE.section : section;
+}
 
 const MAX_PERSISTED_SWARMS = 64;
 
@@ -128,7 +131,7 @@ export const useSwarmTabStore = create<SwarmTabStoreState>()(
           byKey: Object.fromEntries(
             Object.entries(stored?.byKey ?? {}).map(([key, entry]) => [
               key,
-              { ...DEFAULT_SWARM_TAB_UI_STATE, ...entry },
+              { ...DEFAULT_SWARM_TAB_UI_STATE, ...entry, section: restoreSection(entry.section) },
             ]),
           ),
         };

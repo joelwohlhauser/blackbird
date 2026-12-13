@@ -37,9 +37,6 @@ function makeSwarmData(overrides?: {
       nextHeartbeatAt: now,
       pausedProviders: {},
       completionSummary: null,
-      dashboardHtml: null,
-      dashboardUpdatedAt: null,
-      dashboardUpdateCount: 0,
       createdAt: now,
       updatedAt: now,
     },
@@ -258,7 +255,7 @@ it("keeps root and worker prompt prefix identical when tasks, locks, and direct-
   assert.notInclude(coordPrompt, 'spawn_chat", role="worker"');
 });
 
-it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, notes discipline, and dashboard reporter context", () => {
+it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, notes discipline, and Advisor context", () => {
   const data = makeSwarmData();
   const withProviders: SwarmStoredData = {
     ...data,
@@ -375,16 +372,6 @@ it("includes model policy tiers, reset guidance, short IDs, softTimeoutMinutes, 
     workerPrompt,
     "do NOT post separate waking `#general` alerts for routine layout friction",
   );
-
-  const dashboardPrompt = buildSwarmAgentContext(withProviders, {
-    threadId: ThreadId.make("thread-dash-1"),
-    isRoot: false,
-    isDashboard: true,
-  });
-  assert.include(dashboardPrompt, "Swarm Dashboard Reporter");
-  assert.include(dashboardPrompt, "NEVER edit files");
-  assert.include(dashboardPrompt, "ask user questions");
-  assert.include(dashboardPrompt, "<!doctype html><html>...</html>");
 
   const advisorPrompt = buildSwarmAgentContext(withProviders, {
     threadId: ThreadId.make("thread-advisor-1"),

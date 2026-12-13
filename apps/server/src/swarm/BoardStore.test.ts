@@ -321,13 +321,12 @@ it.effect("persists swarms and board items to boards.sqlite across restarts", ()
       projectInstructions: false,
     });
     assert.deepEqual(resolveSwarmContext(context, "orchestrator")?.mcpServers, ["notes"]);
-    for (const role of ["advisor", "dashboard"] as const) {
-      assert.deepEqual(resolveSwarmContext(context, role), {
-        ...DEFAULT_SWARM_CONTEXT.shared,
-        role,
-        instructions: "Shared",
-      });
-    }
+
+    assert.deepEqual(resolveSwarmContext(context, "advisor"), {
+      ...DEFAULT_SWARM_CONTEXT.shared,
+      role: "advisor",
+      instructions: "Shared",
+    });
     assert.equal(reloaded.swarm.title, "Persistent swarm");
     assert.equal(reloaded.swarm.heartbeatIntervalSec, 120);
     assert.equal(reloaded.tasks[0]?.title, "Survive restart");
@@ -428,9 +427,6 @@ it.effect("migrates legacy swarms table lacking a brief column", () =>
       assert.isUndefined(loaded.before.value.context);
       assert.isUndefined(loaded.after.context);
       assert.equal(loaded.before.value.brief, "");
-      assert.equal(loaded.before.value.dashboardHtml, null);
-      assert.equal(loaded.before.value.dashboardUpdatedAt, null);
-      assert.equal(loaded.before.value.dashboardUpdateCount, 0);
     }
     assert.equal(loaded.after.brief, "Migrated swarm brief");
   }).pipe(Effect.provide(NodeServices.layer)),
@@ -594,6 +590,19 @@ it.effect(
       assert.isFalse(lockC.acquired);
       assert.equal(lockC.lock.waiters.length, 2);
 
+      const past = yield* store.createTask({ swarmId: swarm.id, title: "Earlier work" });
+      yield* store.updateTask({
+        swarmId: swarm.id,
+        taskId: past.id,
+        status: "done",
+        assigneeThreadId: threadB,
+      });
+      yield* store.updateTask({
+        swarmId: swarm.id,
+        taskId: past.id,
+        title: "Earlier work reviewed",
+      });
+
       // Releasing A promotes B immediately
       const releasedA = yield* store.releaseLock({
         swarmId: swarm.id,
@@ -606,6 +615,49 @@ it.effect(
       assert.equal(releasedA.lock?.holderThreadId, threadB);
       assert.equal(releasedA.lock?.waiters.length, 1);
 
+      const queuedTask = yield* store.createTask({
+        swarmId: swarm.id,
+        title: "Waiting for database",
+      });
+      yield* store.claimTask({
+        swarmId: swarm.id,
+        taskId: queuedTask.id,
+        threadId: threadC,
+        nowIso: t0,
+      });
+      const afterRestart = IsoDateTime.make("2026-01-01T12:06:00.000Z");
+      yield* store.reclaimExpiredLeases(swarm.id, afterRestart);
+      const competingClaim = store
+        .claimTask({
+          swarmId: swarm.id,
+          taskId: queuedTask.id,
+          threadId: threadA,
+          nowIso: afterRestart,
+        })
+        .pipe(Effect.flip);
+      assert.equal((yield* competingClaim).code, "claim_lost");
+      assert.equal((yield* store.getTask(swarm.id, queuedTask.id)).assigneeThreadId, threadC);
+
+      assert.equal(
+        yield* store.renewLocksForThread({
+          swarmId: swarm.id,
+          threadId: threadB,
+          nowIso: afterRestart,
+        }),
+        0,
+      );
+      const retry = yield* store.acquireLock({
+        swarmId: swarm.id,
+        resource: "docker:postgres",
+        threadId: threadB,
+        label: "B",
+        nowIso: afterRestart,
+      });
+      assert.isTrue(retry.queued);
+      assert.deepEqual(
+        retry.lock.waiters.map((w) => w.threadId),
+        [threadC, threadB],
+      );
       // Expiring B's lease promotes C automatically
       const reclaimed = yield* store.reclaimExpiredLocks(
         swarm.id,
@@ -613,6 +665,15 @@ it.effect(
       );
       assert.equal(reclaimed.length, 1);
       assert.equal(reclaimed[0]?.grantedTo?.threadId, threadC);
+      yield* store.reclaimExpiredLeases(swarm.id, afterRestart);
+      assert.equal((yield* competingClaim).code, "claim_lost");
+      yield* store.releaseLock({
+        swarmId: swarm.id,
+        resource: "docker:postgres",
+        threadId: threadB,
+        nowIso: afterRestart,
+      });
+      assert.equal((yield* store.getTask(swarm.id, queuedTask.id)).assigneeThreadId, threadC);
 
       // Releasing for thread C deletes the lock
       const releasedC = yield* store.releaseLocksForThread({
@@ -624,6 +685,20 @@ it.effect(
       assert.equal(releasedC[0]?.grantedTo, null);
       assert.equal((yield* store.listLocks(swarm.id)).length, 0);
 
+      const request = {
+        swarmId: swarm.id,
+        resource: "db",
+        threadId: threadA,
+        label: "A",
+        nowIso: t0,
+      };
+      yield* store.acquireLock(request);
+      yield* store.acquireLock({ ...request, threadId: threadB, label: "B" });
+      yield* store.acquireLock({ ...request, nowIso: afterRestart });
+      const cancelled = yield* store.releaseLock({ ...request, nowIso: afterRestart });
+      assert.equal(cancelled.grantedTo?.threadId, threadB);
+      assert.deepEqual(cancelled.lock?.waiters, []);
+
       // Cascade purge clears subscriptions & edit counts
       yield* store.purgeByRootThreadIds([rootThreadId]);
       assert.equal(yield* store.getOrchestratorDirectEditCount(swarm.id), 0);
@@ -631,7 +706,7 @@ it.effect(
 );
 
 it.effect(
-  "allocates W-N worker keys, persists dashboard HTML/counts, and manages task softTimeoutMinutes & wrap-up timestamps",
+  "allocates W-N worker keys, and manages task softTimeoutMinutes & wrap-up timestamps",
   () =>
     Effect.gen(function* () {
       const store = yield* BoardStore;
@@ -647,32 +722,8 @@ it.effect(
         heartbeatIntervalSec: 180,
       });
 
-      assert.equal(swarm.dashboardHtml, null);
-      assert.equal(swarm.dashboardUpdatedAt, null);
-      assert.equal(swarm.dashboardUpdateCount, 0);
-
       assert.equal(yield* store.allocateWorkerKey(swarm.id), "W-1");
       assert.equal(yield* store.allocateWorkerKey(swarm.id), "W-2");
-
-      const d1 = yield* store.updateSwarmDashboard({
-        swarmId: swarm.id,
-        html: "<h1>Run 1</h1>",
-        updatedAt: IsoDateTime.make("2026-01-01T10:00:00.000Z"),
-        durationMs: 14_250,
-      });
-      assert.equal(d1.dashboardHtml, "<h1>Run 1</h1>");
-      assert.equal(d1.dashboardUpdatedAt, IsoDateTime.make("2026-01-01T10:00:00.000Z"));
-      assert.equal(d1.dashboardUpdateCount, 1);
-      assert.equal(d1.dashboardLastDurationMs, 14_250);
-
-      const d2 = yield* store.updateSwarmDashboard({
-        swarmId: swarm.id,
-        html: "<h1>Run 2</h1>",
-        updatedAt: IsoDateTime.make("2026-01-01T10:06:00.000Z"),
-        durationMs: 9_100,
-      });
-      assert.equal(d2.dashboardUpdateCount, 2);
-      assert.equal(d2.dashboardLastDurationMs, 9_100);
 
       const badTimeoutExit = yield* Effect.exit(
         store.createTask({

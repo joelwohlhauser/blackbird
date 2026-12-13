@@ -4,6 +4,8 @@ import {
   IsoDateTime,
   MessageId,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2ProviderFailure,
+  type ThreadId,
   ProviderInstanceId,
   type ServerProvider,
   SWARM_RUNNING_TAG,
@@ -79,6 +81,12 @@ export class SwarmQuotaMonitor extends Context.Service<
       input: SwarmUpdateLimitsInput,
       managesProviders: boolean,
     ) => Effect.Effect<void, SwarmRequestError>;
+    readonly reportExhaustion: (
+      swarmId: SwarmId,
+      providerId: ProviderInstanceId,
+      threadId: ThreadId,
+      failure: OrchestrationV2ProviderFailure,
+    ) => Effect.Effect<boolean, SwarmRequestError>;
     readonly evaluateNow: () => Effect.Effect<void>;
     readonly evaluateSwarmNow: (
       swarmId: SwarmId,
@@ -499,6 +507,68 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
   });
 
+  const reportExhaustion = Effect.fn("SwarmQuotaMonitor.reportExhaustion")(function* (
+    swarmId: SwarmId,
+    providerId: ProviderInstanceId,
+    threadId: ThreadId,
+    failure: OrchestrationV2ProviderFailure,
+  ) {
+    if (failure.class !== "usage_limit") return false;
+    const exhausted =
+      /subscription quota exhausted|usage limit (?:reached|exceeded)|(?:hit|reached) your (?:(?:usage|session|weekly) )?limit|5-hour limit reached/i.test(
+        failure.message,
+      );
+    if (
+      !exhausted &&
+      failure.code !== "usage_limit_reached" &&
+      failure.code !== "usageLimitExceeded"
+    )
+      return false;
+    // Some proxies only put the subscription reset in the error message.
+    const reset =
+      failure.resetAt ??
+      /resets? at (\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))/i.exec(failure.message)?.[1];
+    return yield* evaluateSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const swarm = yield* boardStore.requireSwarm(swarmId);
+        if (
+          (swarm.status !== "running" && swarm.status !== "paused_budget") ||
+          !swarm.limits.providerQuotas[providerId]?.enabled
+        )
+          return false;
+        const now = yield* Clock.currentTimeMillis;
+        const until = reset ? Date.parse(reset) : now + 5 * 60_000;
+        if (!Number.isFinite(until) || until <= now) return false;
+        const pause = swarm.pausedProviders[providerId];
+        if (pause && !pause.affectedTaskKeys) return false;
+        const keys = (yield* boardStore.listTasks(swarmId, "in_progress"))
+          .filter((task) => task.assigneeThreadId === threadId)
+          .map((task) => task.key);
+        const affectedTaskKeys = [...new Set([...(pause?.affectedTaskKeys ?? []), ...keys])];
+        const resetsAt = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(until)));
+        yield* boardStore.updateSwarmState({
+          swarmId,
+          pausedProviders: {
+            ...swarm.pausedProviders,
+            [providerId]: {
+              reason: "rate_limit",
+              pausedAt:
+                pause?.pausedAt ?? IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(now))),
+              resetsAt: reset ? resetsAt : (pause?.resetsAt ?? resetsAt),
+              affectedTaskKeys,
+            },
+          },
+        });
+        if (!pause) {
+          const notice = `${providerId} exhausted its subscription quota. New work is paused until ${resetsAt}. Check swarm status for affected tasks${keys.length ? " including " + keys.join(", ") : ""}.`;
+          yield* postGeneralSystemNotice(swarmId, notice);
+          yield* wakeOrchestrator(swarm, `[Swarm Quota] ${notice}`);
+        }
+        return true;
+      }),
+    );
+  });
+
   const reconcileSwarm = Effect.fn("SwarmQuotaMonitor.reconcileSwarm")(function* (
     swarm: SwarmRecord,
     providers: ReadonlyArray<ServerProvider>,
@@ -619,8 +689,15 @@ const make = Effect.gen(function* () {
           };
           newlyHardLimited.push(quota);
         }
+      } else if (
+        quota.enabled &&
+        existingPause?.affectedTaskKeys &&
+        existingPause.resetsAt &&
+        Date.parse(existingPause.resetsAt) > nowMs
+      ) {
+        continue;
       } else if (quota.enabled && quota.burnPaused) {
-        if (existingPause?.reason !== "rate_limit") {
+        if (existingPause?.reason !== "rate_limit" || existingPause.affectedTaskKeys) {
           notifications.push(
             `${quota.label} burn paused until ${quota.burnPaused === "session" ? "the 5h reset" : "routing and usage are verified"}.`,
           );
@@ -786,7 +863,12 @@ const make = Effect.gen(function* () {
     }
 
     if (resumedProviders.length > 0) {
-      const labels = resumedProviders.map((q) => q.label).join(", ");
+      const labels = resumedProviders
+        .map((q) => {
+          const keys = swarm.pausedProviders[q.providerInstanceId]?.affectedTaskKeys;
+          return keys?.length ? `${q.label} (${keys.join(", ")})` : q.label;
+        })
+        .join(", ");
       yield* postGeneralSystemNotice(
         swarm.id,
         `Provider quota recovered for **${labels}**.${wokeFromBudget ? " Swarm automatically resumed." : ""}`,
@@ -1115,6 +1197,7 @@ const make = Effect.gen(function* () {
   });
 
   return SwarmQuotaMonitor.of({
+    reportExhaustion,
     saveLimits,
     evaluateNow: Effect.fn("SwarmQuotaMonitor.evaluateNow")(() => evaluateAllActive),
     evaluateSwarmNow: evaluateOne,

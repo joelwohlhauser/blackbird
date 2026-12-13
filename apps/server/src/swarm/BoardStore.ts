@@ -162,10 +162,6 @@ interface SwarmRow {
   readonly completion_summary: string | null;
   readonly next_task_seq: number;
   readonly next_worker_seq?: number | undefined;
-  readonly dashboard_html?: string | null | undefined;
-  readonly dashboard_updated_at?: string | null | undefined;
-  readonly dashboard_last_duration_ms?: number | null | undefined;
-  readonly dashboard_update_count?: number | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -392,12 +388,6 @@ const decodeSwarmRow = (row: SwarmRow): SwarmRecord => ({
     {},
   ),
   completionSummary: row.completion_summary,
-  dashboardHtml: row.dashboard_html ?? null,
-  dashboardUpdatedAt:
-    row.dashboard_updated_at == null ? null : IsoDateTime.make(row.dashboard_updated_at),
-  dashboardLastDurationMs:
-    row.dashboard_last_duration_ms == null ? null : Number(row.dashboard_last_duration_ms),
-  dashboardUpdateCount: Number(row.dashboard_update_count ?? 0),
   createdAt: IsoDateTime.make(row.created_at),
   updatedAt: IsoDateTime.make(row.updated_at),
 });
@@ -583,12 +573,6 @@ export class BoardStore extends Context.Service<
       readonly swarmId: SwarmId;
       readonly brief: string;
     }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
-    readonly updateSwarmDashboard: (input: {
-      readonly swarmId: SwarmId;
-      readonly html: string;
-      readonly updatedAt?: IsoDateTime | undefined;
-      readonly durationMs?: number | null | undefined;
-    }) => Effect.Effect<SwarmRecord, SwarmRequestError>;
     readonly allocateWorkerKey: (swarmId: SwarmId) => Effect.Effect<string, SwarmRequestError>;
     readonly updateSwarmState: (input: {
       readonly swarmId: SwarmId;
@@ -684,6 +668,10 @@ export class BoardStore extends Context.Service<
       swarmId: SwarmId,
       taskIdOrKey: string,
     ) => Effect.Effect<BoardTask, SwarmRequestError>;
+    readonly getClaimableTask: (input: {
+      readonly swarmId: SwarmId;
+      readonly taskId: string;
+    }) => Effect.Effect<BoardTask, SwarmRequestError>;
     readonly listTasks: (
       swarmId: SwarmId,
       status?: BoardTaskStatus,
@@ -820,6 +808,7 @@ export class BoardStore extends Context.Service<
       readonly nowIso?: IsoDateTime | undefined;
     }) => Effect.Effect<{ readonly released: boolean } & BoardLockHandoff, SwarmRequestError>;
     readonly releaseLocksForThread: (input: {
+      readonly keepWaiting?: boolean;
       readonly swarmId: SwarmId;
       readonly threadId: ThreadId;
       readonly nowIso?: IsoDateTime | undefined;
@@ -887,12 +876,32 @@ const make = Effect.gen(function* () {
     effect: Effect.Effect<A, SwarmRequestError | SqlError>,
   ): Effect.Effect<A, SwarmRequestError> => effect.pipe(Effect.catchTags({ SqlError: Effect.die }));
 
+  const removeWaiter = Effect.fn("BoardStore.removeWaiter")(function* (
+    swarmId: SwarmId,
+    threadId: ThreadId,
+    now: IsoDateTime,
+  ) {
+    const locks = yield* sql<LockRow>`
+      SELECT * FROM board_locks WHERE swarm_id = ${swarmId} AND waiters_json != '[]'
+    `;
+    for (const row of locks) {
+      const waiters = parseJsonRecord<ReadonlyArray<BoardLockWaiter>>(row.waiters_json, []);
+      const remaining = waiters.filter((waiter) => waiter.threadId !== threadId);
+      if (remaining.length !== waiters.length) {
+        yield* sql`
+          UPDATE board_locks SET waiters_json = ${encodeUnknownJson(remaining)}, updated_at = ${now}
+          WHERE swarm_id = ${swarmId} AND resource = ${row.resource}
+        `;
+        yield* emit({ swarmId, kind: "lock" });
+      }
+    }
+  });
+
   const promoteOrDeleteLockRow = Effect.fn("BoardStore.promoteOrDeleteLockRow")(function* (
     row: LockRow,
     now: IsoDateTime,
-    leaseTtlMs: number,
+    waiters = parseJsonRecord<ReadonlyArray<BoardLockWaiter>>(row.waiters_json, []),
   ) {
-    const waiters = parseJsonRecord<ReadonlyArray<BoardLockWaiter>>(row.waiters_json, []);
     const [nextWaiter, ...remainingWaiters] = waiters;
     if (!nextWaiter) {
       yield* sql`
@@ -904,7 +913,7 @@ const make = Effect.gen(function* () {
         lock: null,
       } satisfies BoardLockHandoff;
     }
-    const nextLease = addMsIso(now, leaseTtlMs);
+    const nextLease = addMsIso(now, DEFAULT_LOCK_TTL_MS);
     const waitersJson = encodeUnknownJson(remainingWaiters);
     const updatedRows = yield* sql<LockRow>`
       UPDATE board_locks
@@ -1183,7 +1192,60 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const lockProtectsTask = (now: IsoDateTime) => sql`EXISTS (
+    SELECT 1 FROM board_locks AS l
+    WHERE l.swarm_id = board_tasks.swarm_id
+      AND (
+        (l.holder_thread_id = board_tasks.assignee_thread_id AND l.lease_expires_at > ${now})
+        OR EXISTS (
+          SELECT 1 FROM json_each(l.waiters_json)
+          WHERE json_extract(value, '$.threadId') = board_tasks.assignee_thread_id
+        )
+      )
+  )`;
+
+  const getClaimableTask = Effect.fn("BoardStore.getClaimableTask")(function* (
+    input: { readonly swarmId: SwarmId; readonly taskId: string; readonly threadId?: ThreadId },
+    at?: IsoDateTime,
+  ) {
+    const now = at ?? (yield* nowIso());
+    const rows = yield* sql<TaskRow & { lock_protected: number }>`
+      SELECT *, ${lockProtectsTask(now)} AS lock_protected FROM board_tasks
+      WHERE swarm_id = ${input.swarmId}
+        AND (task_id = ${input.taskId} OR UPPER(task_key) = UPPER(${input.taskId}))
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    const existingRow = rows[0];
+    if (!existingRow) {
+      return yield* new SwarmRequestError({
+        code: "not_found",
+        message: `Task "${input.taskId}" was not found in swarm "${input.swarmId}".`,
+      });
+    }
+    const existing = decodeTaskRow(existingRow);
+    if (existing.status === "done" || existing.status === "cancelled") {
+      return yield* new SwarmRequestError({
+        code: "claim_lost",
+        message: `Task "${existing.key}" is already ${existing.status}.`,
+      });
+    }
+    if (
+      existing.assigneeThreadId !== null &&
+      existing.assigneeThreadId !== input.threadId &&
+      ((existing.leaseExpiresAt !== null && existing.leaseExpiresAt > now) ||
+        (existing.status === "in_progress" && existingRow.lock_protected === 1))
+    ) {
+      return yield* new SwarmRequestError({
+        code: "claim_lost",
+        message: `Task "${existing.key}" is currently claimed by thread "${existing.assigneeThreadId}".`,
+      });
+    }
+
+    return existing;
+  });
+
   return BoardStore.of({
+    getClaimableTask,
     changes: Stream.fromPubSub(changesPubSub),
 
     createSwarm,
@@ -1547,34 +1609,6 @@ const make = Effect.gen(function* () {
             const rows = yield* sql<SwarmRow>`
               UPDATE swarms
               SET brief = ${brief},
-                  updated_at = ${updatedAt}
-              WHERE swarm_id = ${input.swarmId}
-              RETURNING *
-            `;
-            return decodeSwarmRow(rows[0]!);
-          }),
-        ),
-      );
-      yield* emit({ swarmId: updated.id, kind: "swarm" });
-      return updated;
-    }),
-
-    updateSwarmDashboard: Effect.fn("BoardStore.updateSwarmDashboard")(function* (input) {
-      const updatedAt = input.updatedAt ?? (yield* nowIso());
-      const updated = yield* mapTxError(
-        sql.withTransaction(
-          Effect.gen(function* () {
-            yield* requireSwarmRow(input.swarmId);
-            const durationMs =
-              input.durationMs == null || !Number.isFinite(input.durationMs)
-                ? null
-                : Math.max(0, Math.round(input.durationMs));
-            const rows = yield* sql<SwarmRow>`
-              UPDATE swarms
-              SET dashboard_html = ${input.html},
-                  dashboard_updated_at = ${updatedAt},
-                  dashboard_last_duration_ms = ${durationMs},
-                  dashboard_update_count = dashboard_update_count + 1,
                   updated_at = ${updatedAt}
               WHERE swarm_id = ${input.swarmId}
               RETURNING *
@@ -2520,6 +2554,13 @@ const make = Effect.gen(function* () {
             yield* sql`
               UPDATE swarms SET updated_at = ${updatedAt} WHERE swarm_id = ${input.swarmId}
             `;
+            if (
+              existing.status === "in_progress" &&
+              existing.assigneeThreadId &&
+              (assigneeChanged || shouldClearLease)
+            ) {
+              yield* removeWaiter(input.swarmId, existing.assigneeThreadId, updatedAt);
+            }
             return decodeTaskRow(savedRows[0]);
           }),
         ),
@@ -2548,26 +2589,7 @@ const make = Effect.gen(function* () {
       const claimed = yield* mapTxError(
         sql.withTransaction(
           Effect.gen(function* () {
-            const rows = yield* sql<TaskRow>`
-              SELECT * FROM board_tasks
-              WHERE swarm_id = ${input.swarmId}
-                AND (task_id = ${input.taskId} OR UPPER(task_key) = UPPER(${input.taskId}))
-              LIMIT 1
-            `;
-            const existingRow = rows[0];
-            if (!existingRow) {
-              return yield* new SwarmRequestError({
-                code: "not_found",
-                message: `Task "${input.taskId}" was not found in swarm "${input.swarmId}".`,
-              });
-            }
-            const existing = decodeTaskRow(existingRow);
-            if (existing.status === "done" || existing.status === "cancelled") {
-              return yield* new SwarmRequestError({
-                code: "claim_lost",
-                message: `Task "${existing.key}" is already ${existing.status}.`,
-              });
-            }
+            const existing = yield* getClaimableTask(input, now);
             if (
               input.expectedClaimEpoch !== undefined &&
               existing.claimEpoch !== input.expectedClaimEpoch
@@ -2594,20 +2616,8 @@ const make = Effect.gen(function* () {
                   AND claim_epoch = ${existing.claimEpoch}
                 RETURNING *
               `;
-              return decodeTaskRow(renewedRows[0] ?? existingRow);
+              return renewedRows[0] ? decodeTaskRow(renewedRows[0]) : existing;
             }
-            if (
-              existing.assigneeThreadId !== null &&
-              existing.assigneeThreadId !== input.threadId &&
-              existing.leaseExpiresAt !== null &&
-              existing.leaseExpiresAt > now
-            ) {
-              return yield* new SwarmRequestError({
-                code: "claim_lost",
-                message: `Task "${existing.key}" is currently claimed by thread "${existing.assigneeThreadId}".`,
-              });
-            }
-
             const updatedRows = yield* sql<TaskRow>`
               UPDATE board_tasks
               SET status = 'in_progress',
@@ -2686,8 +2696,10 @@ const make = Effect.gen(function* () {
       const resetStatusToOpen = input.resetStatusToOpen ?? true;
       const releasedRows = yield* sql
         .withTransaction(
-          resetStatusToOpen
-            ? sql<TaskRow>`
+          Effect.gen(function* () {
+            yield* removeWaiter(input.swarmId, input.threadId, updatedAt);
+            return yield* resetStatusToOpen
+              ? sql<TaskRow>`
                 UPDATE board_tasks
                 SET status = 'open',
                     assignee_thread_id = NULL,
@@ -2701,7 +2713,7 @@ const make = Effect.gen(function* () {
                   AND status = 'in_progress'
                 RETURNING *
               `
-            : sql<TaskRow>`
+              : sql<TaskRow>`
                 UPDATE board_tasks
                 SET lease_expires_at = NULL,
                     claimed_at = NULL,
@@ -2712,7 +2724,8 @@ const make = Effect.gen(function* () {
                   AND assignee_thread_id = ${input.threadId}
                   AND status = 'in_progress'
                 RETURNING *
-              `,
+              `;
+          }),
         )
         .pipe(Effect.orDie);
       const tasks = releasedRows.map(decodeTaskRow);
@@ -2738,6 +2751,7 @@ const make = Effect.gen(function* () {
           AND status = 'in_progress'
           AND lease_expires_at IS NOT NULL
           AND lease_expires_at <= ${now}
+          AND NOT ${lockProtectsTask(now)}
         RETURNING *
       `.pipe(Effect.orDie);
         const tasks = reclaimedRows.map(decodeTaskRow);
@@ -3055,7 +3069,9 @@ const make = Effect.gen(function* () {
               [],
             );
             const canClaim =
-              existing.holder_thread_id === input.threadId || existing.lease_expires_at <= now;
+              existing.lease_expires_at > now
+                ? existing.holder_thread_id === input.threadId
+                : !existingWaiters.length || existingWaiters[0]?.threadId === input.threadId;
 
             if (canClaim) {
               const remainingWaiters = existingWaiters.filter((w) => w.threadId !== input.threadId);
@@ -3131,15 +3147,15 @@ const make = Effect.gen(function* () {
                 lock: null,
               };
             }
-            if (existing.holder_thread_id === input.threadId) {
-              const handoff = yield* promoteOrDeleteLockRow(existing, now, DEFAULT_LOCK_TTL_MS);
-              return { released: true, ...handoff };
-            }
             const waiters = parseJsonRecord<ReadonlyArray<BoardLockWaiter>>(
               existing.waiters_json,
               [],
             );
             const filtered = waiters.filter((w) => w.threadId !== input.threadId);
+            if (existing.holder_thread_id === input.threadId) {
+              const handoff = yield* promoteOrDeleteLockRow(existing, now, filtered);
+              return { released: true, ...handoff };
+            }
             if (filtered.length !== waiters.length) {
               const waitersJson = encodeUnknownJson(filtered);
               const updatedRows = yield* sql<LockRow>`
@@ -3175,29 +3191,13 @@ const make = Effect.gen(function* () {
       const handoffs = yield* sql
         .withTransaction(
           Effect.gen(function* () {
+            if (!input.keepWaiting) yield* removeWaiter(input.swarmId, input.threadId, now);
             const heldRows = yield* sql<LockRow>`
-              SELECT * FROM board_locks WHERE swarm_id = ${input.swarmId}
+              SELECT * FROM board_locks WHERE swarm_id = ${input.swarmId} AND holder_thread_id = ${input.threadId}
             `;
             const results: Array<BoardLockHandoff> = [];
             for (const row of heldRows) {
-              if (row.holder_thread_id === input.threadId) {
-                results.push(yield* promoteOrDeleteLockRow(row, now, DEFAULT_LOCK_TTL_MS));
-              } else {
-                const waiters = parseJsonRecord<ReadonlyArray<BoardLockWaiter>>(
-                  row.waiters_json,
-                  [],
-                );
-                const filtered = waiters.filter((w) => w.threadId !== input.threadId);
-                if (filtered.length !== waiters.length) {
-                  const waitersJson = encodeUnknownJson(filtered);
-                  yield* sql`
-                    UPDATE board_locks
-                    SET waiters_json = ${waitersJson},
-                        updated_at = ${now}
-                    WHERE swarm_id = ${input.swarmId} AND resource = ${row.resource}
-                  `;
-                }
-              }
+              results.push(yield* promoteOrDeleteLockRow(row, now));
             }
             return results;
           }),
@@ -3219,6 +3219,7 @@ const make = Effect.gen(function* () {
             updated_at = ${now}
         WHERE swarm_id = ${input.swarmId}
           AND holder_thread_id = ${input.threadId}
+          AND (lease_expires_at > ${now} OR waiters_json = '[]')
         RETURNING resource
       `.pipe(Effect.orDie);
       return rows.length;
@@ -3236,7 +3237,7 @@ const make = Effect.gen(function* () {
             `;
               const results: Array<BoardLockHandoff> = [];
               for (const row of expiredRows) {
-                results.push(yield* promoteOrDeleteLockRow(row, now, DEFAULT_LOCK_TTL_MS));
+                results.push(yield* promoteOrDeleteLockRow(row, now));
               }
               return results;
             }),
