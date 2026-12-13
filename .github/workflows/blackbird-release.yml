@@ -160,7 +160,7 @@ jobs:
           fi
           authorization=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$authorization"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $authorization" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git -c gc.autoPackLimit=5 -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $authorization" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git checkout --force --detach FETCH_HEAD
           rm -rf release release-cli release-publish .desktop-build.lock
@@ -261,6 +261,8 @@ jobs:
 
       - name: Build signed DMG and update ZIP
         env:
+          TMPDIR: ${{ runner.temp }}
+          npm_config_cache: ${{ runner.temp }}/npm-cache
           BLACKBIRD_SELF_SIGNED: "true"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.mac_resource_monitor_cache.outputs.cache-hit == 'true' && 'true' || 'false' }}
         run: |
