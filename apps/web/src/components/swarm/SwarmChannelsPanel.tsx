@@ -6,8 +6,8 @@ import type {
   EnvironmentId,
   IsoDateTime,
   ScopedThreadRef,
+  SwarmStatus,
 } from "@t3tools/contracts";
-import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -18,42 +18,30 @@ import {
   SendIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { Badge } from "../ui/badge";
+import { isEditableFocused } from "~/lib/editableFocus";
+import { useClientSettings } from "~/hooks/useSettings";
+import { formatDayAwareTimestamp, formatRelativeTimeLabel } from "~/timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 
-function formatRelativeReplyTime(
-  iso: IsoDateTime,
-  nowMs: number,
-  gt: ReturnType<typeof useGT>,
-  m: ReturnType<typeof useMessages>,
-): string {
-  const targetMs = Date.parse(iso);
-  if (!Number.isFinite(targetMs)) return "";
-  const diffMs = Math.max(0, nowMs - targetMs);
-  if (diffMs < 60_000) return gt`just now`;
-  return gt`${{ duration: formatDuration(diffMs, m) }} ago`;
+interface MessageDraft {
+  readonly body: string;
+  readonly status: "idle" | "posting" | "failed";
 }
 
 const CHANNEL_PAGE_SIZE = 50;
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
-
 export function SwarmChannelsPanel({
   channel,
+  swarmStatus,
   messages,
   onPostMessage,
   onLoadThread,
-  openThreadMessageId = null,
+  openThreadMessageId,
   onOpenThreadMessageIdChange,
   isCompact = false,
   cwd,
@@ -61,6 +49,7 @@ export function SwarmChannelsPanel({
   threadRef,
 }: {
   readonly channel: BoardChannel | null;
+  readonly swarmStatus: SwarmStatus;
   readonly messages: ReadonlyArray<BoardMessage>;
   readonly onPostMessage: (input: {
     readonly channelId: string;
@@ -77,8 +66,8 @@ export function SwarmChannelsPanel({
         },
       ) => Promise<BoardGetThreadResult | null>)
     | undefined;
-  readonly openThreadMessageId?: string | null | undefined;
-  readonly onOpenThreadMessageIdChange?: ((messageId: string | null) => void) | undefined;
+  readonly openThreadMessageId: string | null;
+  readonly onOpenThreadMessageIdChange: (messageId: string | null) => void;
   readonly isCompact?: boolean | undefined;
   readonly cwd?: string | undefined;
   readonly environmentId?: EnvironmentId | undefined;
@@ -86,13 +75,9 @@ export function SwarmChannelsPanel({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [body, setBody] = useState("");
-  const [posting, setPosting] = useState(false);
-  const [replyDraftsByParentId, setReplyDraftsByParentId] = useState<
-    Readonly<Record<string, string>>
-  >({});
-  const [postingReply, setPostingReply] = useState(false);
-  const [localThreadId, setLocalThreadId] = useState<string | null>(null);
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const composerId = useId();
+  const [drafts, setDrafts] = useState<Readonly<Record<string, MessageDraft>>>({});
   const [exitingParent, setExitingParent] = useState<BoardMessage | null>(null);
   const [loadedThreads, setLoadedThreads] = useState<
     Readonly<Record<string, BoardGetThreadResult>>
@@ -101,7 +86,8 @@ export function SwarmChannelsPanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const threadMessagesRef = useRef<HTMLDivElement | null>(null);
-  const compactThreadRef = useRef<HTMLDivElement | null>(null);
+  const threadDrawerRef = useRef<HTMLDivElement | null>(null);
+  const threadTriggerRef = useRef<HTMLButtonElement | null>(null);
   const stickToBottomRef = useRef(true);
   const prevChannelIdRef = useRef<string | null>(null);
   const [feedWindow, setFeedWindow] = useState<{
@@ -118,18 +104,13 @@ export function SwarmChannelsPanel({
     return () => window.clearInterval(id);
   }, []);
 
-  const effectiveThreadId = onOpenThreadMessageIdChange ? openThreadMessageId : localThreadId;
   const setThreadId = (nextId: string | null) => {
     if (nextId === null && selectedParent) {
       setExitingParent(selectedParent);
     } else if (nextId !== null) {
       setExitingParent(null);
     }
-    if (onOpenThreadMessageIdChange) {
-      onOpenThreadMessageIdChange(nextId);
-    } else {
-      setLocalThreadId(nextId);
-    }
+    onOpenThreadMessageIdChange(nextId);
   };
 
   const channelId = channel?.id ?? null;
@@ -155,10 +136,10 @@ export function SwarmChannelsPanel({
   const visibleTopLevelMessages = topLevelMessages.slice(feedStart);
   const hiddenOlderCount = feedStart;
 
-  const snapshotSelectedParent = effectiveThreadId
-    ? (topLevelMessages.find((msg) => msg.id === effectiveThreadId) ?? null)
+  const snapshotSelectedParent = openThreadMessageId
+    ? (topLevelMessages.find((msg) => msg.id === openThreadMessageId) ?? null)
     : null;
-  const loadedThread = effectiveThreadId ? (loadedThreads[effectiveThreadId] ?? null) : null;
+  const loadedThread = openThreadMessageId ? (loadedThreads[openThreadMessageId] ?? null) : null;
   const loadedMatchesChannel =
     loadedThread !== null && channelId !== null && loadedThread.parent.channelId === channelId;
   const selectedParent =
@@ -181,25 +162,25 @@ export function SwarmChannelsPanel({
 
   const needsThreadFetch =
     Boolean(onLoadThread) &&
-    effectiveThreadId !== null &&
+    openThreadMessageId !== null &&
     (snapshotSelectedParent === null ||
-      (repliesByParentId.get(effectiveThreadId)?.length ?? 0) <
+      (repliesByParentId.get(openThreadMessageId)?.length ?? 0) <
         (snapshotSelectedParent.replyCount ?? 0));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads an older or truncated thread by ID when opened from history outside the 500-message snapshot window
   useEffect(() => {
-    if (!needsThreadFetch || !onLoadThread || !effectiveThreadId) return;
+    if (!needsThreadFetch || !onLoadThread || !openThreadMessageId) return;
     let cancelled = false;
-    void onLoadThread(effectiveThreadId)
+    void onLoadThread(openThreadMessageId)
       .then((result) => {
         if (cancelled || result === null) return;
-        setLoadedThreads((prev) => ({ ...prev, [effectiveThreadId]: result }));
+        setLoadedThreads((prev) => ({ ...prev, [openThreadMessageId]: result }));
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [effectiveThreadId, needsThreadFetch, onLoadThread]);
+  }, [openThreadMessageId, needsThreadFetch, onLoadThread]);
 
   const lastTopLevelId = topLevelMessages.at(-1)?.id ?? null;
   const lastReplyId = activeReplies.at(-1)?.id ?? null;
@@ -234,11 +215,15 @@ export function SwarmChannelsPanel({
     }
   }, [activeParentId, lastReplyId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves keyboard focus into the compact thread overlay only when it opens or switches threads
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- move focus after the feed becomes inert or interactive again
   useEffect(() => {
-    if (!isCompact || !activeParentId) return;
-    compactThreadRef.current?.focus({ preventScroll: true });
-  }, [isCompact, activeParentId]);
+    if (activeParentId) {
+      threadDrawerRef.current?.focus({ preventScroll: true });
+    } else if (exitingParent) {
+      threadTriggerRef.current?.focus({ preventScroll: true });
+      threadTriggerRef.current = null;
+    }
+  }, [activeParentId, exitingParent]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the outgoing thread drawer if CSS transitionend does not fire (e.g. reduced motion)
   useEffect(() => {
@@ -255,44 +240,87 @@ export function SwarmChannelsPanel({
     );
   }
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = body.trim();
-    if (!trimmed || posting) return;
-    setPosting(true);
-    try {
-      await onPostMessage({ channelId: channel.id, body: trimmed });
-      stickToBottomRef.current = true;
-      setBody("");
-      setPosting(false);
-    } catch {
-      setPosting(false);
-    }
-  };
+  const renderComposer = (parentMessageId?: string) => {
+    const isReply = parentMessageId !== undefined;
+    const target = isReply ? `thread:${parentMessageId}` : `channel:${channel.id}`;
+    const draft = drafts[target];
+    const body = draft?.body ?? "";
+    const posting = draft?.status === "posting";
+    const hintId = `${composerId}-${isReply ? "reply" : "post"}`;
+    const placeholder = isReply ? gt`Reply in thread…` : gt`Message #${{ name: channel.name }}…`;
+    const setDraft = (next: MessageDraft) => setDrafts((prev) => ({ ...prev, [target]: next }));
+    const handleSubmit = async (event: React.FormEvent) => {
+      event.preventDefault();
+      const trimmed = body.trim();
+      if (!trimmed || posting) return;
+      setDraft({ body, status: "posting" });
+      try {
+        await onPostMessage({
+          channelId: channel.id,
+          body: trimmed,
+          ...(isReply ? { parentMessageId } : {}),
+        });
+        if (!isReply && prevChannelIdRef.current === channel.id) stickToBottomRef.current = true;
+        setDrafts((prev) => {
+          const current = prev[target];
+          const next = { ...prev };
+          if (current && current.body !== body) {
+            next[target] = { body: current.body, status: "idle" };
+          } else {
+            delete next[target];
+          }
+          return next;
+        });
+      } catch {
+        setDrafts((prev) => ({
+          ...prev,
+          [target]: { body: prev[target]?.body ?? body, status: "failed" } satisfies MessageDraft,
+        }));
+      }
+    };
 
-  const handleReplySubmit = async (event: React.FormEvent, targetParentId: string) => {
-    event.preventDefault();
-    const submittedText = replyDraftsByParentId[targetParentId] ?? "";
-    const trimmed = submittedText.trim();
-    if (!trimmed || postingReply) return;
-    setPostingReply(true);
-    try {
-      await onPostMessage({
-        channelId: channel.id,
-        body: trimmed,
-        parentMessageId: targetParentId,
-      });
-      // Only clear if the user hasn't edited the draft while the request was in flight.
-      setReplyDraftsByParentId((prev) => {
-        if (prev[targetParentId] !== submittedText) return prev;
-        const next = { ...prev };
-        delete next[targetParentId];
-        return next;
-      });
-      setPostingReply(false);
-    } catch {
-      setPostingReply(false);
-    }
+    return (
+      <form
+        onSubmit={(event) => void handleSubmit(event)}
+        className="shrink-0 space-y-1.5 border-t border-border/50 pt-2.5"
+      >
+        <div className="flex items-center gap-2">
+          <Input
+            size="sm"
+            className="min-w-0 flex-1"
+            aria-label={placeholder}
+            aria-describedby={hintId}
+            placeholder={placeholder}
+            value={body}
+            onChange={(event) =>
+              setDraft({ body: event.target.value, status: posting ? "posting" : "idle" })
+            }
+          />
+          <Button type="submit" size="sm" disabled={!body.trim() || posting}>
+            <SendIcon className="size-3.5" />
+            {posting ? gt`Sending…` : isReply ? gt`Reply` : gt`Send`}
+          </Button>
+        </div>
+        <p id={hintId} className="text-2xs wrap-anywhere text-muted-foreground">
+          {swarmStatus === "completed" || swarmStatus === "stopped"
+            ? gt`Only the Orchestrator can be notified.`
+            : swarmStatus !== "running"
+              ? gt`This message won't wake any agents.`
+              : isReply
+                ? gt`Replies wake active workers in this thread and @mentioned agents. The Orchestrator also wakes if it joined or no worker is reached.`
+                : gt`Posts wake the Orchestrator, active subscribers and @mentioned agents.`}
+          {channel.name === "advisor" && swarmStatus === "running" ? (
+            <> {gt`This won't wake the Advisor.`}</>
+          ) : null}
+        </p>
+        {draft?.status === "failed" ? (
+          <p
+            role="alert"
+            className="text-xs text-destructive-foreground"
+          >{gt`Message not sent. Try again.`}</p>
+        ) : null}
+      </form>
+    );
   };
 
   const handleLoadMoreReplies = async (parentId: string, cursor: BoardThreadCursor) => {
@@ -347,60 +375,72 @@ export function SwarmChannelsPanel({
     });
   };
 
-  const renderAuthorBadges = (msgItem: BoardMessage) => {
-    const isUser = msgItem.authorThreadId === null && msgItem.authorLabel === "User";
-    const isAdvisor = msgItem.authorLabel === "Advisor";
-    return (
-      <>
-        {isUser ? (
-          <Badge variant="outline" size="sm" className="shrink-0">
-            {gt`You`}
-          </Badge>
-        ) : null}
-        {isAdvisor ? (
-          <Badge variant="info" size="sm" className="shrink-0">
-            {gt`Advisor`}
-          </Badge>
-        ) : null}
-      </>
-    );
-  };
+  const authorName = (label: string) => (label === "User" ? gt`You` : label);
+
+  const renderTimestamp = (createdAt: IsoDateTime) => (
+    <time dateTime={createdAt} className="text-2xs text-muted-foreground tabular-nums">
+      {formatDayAwareTimestamp(createdAt, timestampFormat, nowMs, undefined, m)}
+    </time>
+  );
+
+  const renderMessage = (message: BoardMessage) => (
+    <>
+      <div className="mb-1 flex min-w-0 flex-wrap items-baseline gap-x-2">
+        <span className="min-w-0 font-medium wrap-anywhere text-foreground">
+          {message.authorThreadId === null ? authorName(message.authorLabel) : message.authorLabel}
+        </span>
+        {renderTimestamp(message.createdAt)}
+      </div>
+      <SwarmMarkdown
+        text={message.body}
+        cwd={cwd}
+        environmentId={environmentId}
+        threadRef={threadRef}
+      />
+    </>
+  );
 
   const renderThreadDrawer = (parent: BoardMessage) => {
-    const replies = getMergedReplies(parent.id);
-    const replyDraft = replyDraftsByParentId[parent.id] ?? "";
+    const loaded = loadedThreads[parent.id];
+    const fallbackLast = loaded?.replies.at(-1);
+    const cursor =
+      loaded?.nextCursor !== undefined
+        ? loaded.nextCursor
+        : loaded?.hasMore && fallbackLast
+          ? { afterIso: fallbackLast.createdAt, afterMessageId: fallbackLast.id }
+          : null;
+    const count = Math.max(parent.replyCount ?? 0, activeReplies.length);
     return (
       <div
+        ref={threadDrawerRef}
+        tabIndex={-1}
+        role="region"
+        aria-label={gt`Thread in #${{ name: channel.name }}`}
+        inert={!isThreadOpen}
         data-swarm-thread-drawer
         onKeyDown={(event) => {
-          if (event.key === "Escape" && !isEditableTarget(event.target)) {
+          if (event.key === "Escape" && !isEditableFocused(event.target)) {
             event.preventDefault();
             event.stopPropagation();
             setThreadId(null);
           }
         }}
-        className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border border-border/60 bg-card/30"
+        className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border border-border bg-card p-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {isCompact ? (
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={gt`Back to channel`}
-                onClick={() => setThreadId(null)}
-              >
-                <ArrowLeftIcon className="size-3.5" />
-              </Button>
-            ) : null}
-            <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate text-xs font-medium text-foreground">{gt`Thread`}</span>
-            <span className="truncate text-2xs text-muted-foreground">#{channel.name}</span>
-          </div>
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 pb-2">
+          {isCompact ? (
+            <Button size="xs" variant="ghost" onClick={() => setThreadId(null)}>
+              <ArrowLeftIcon className="size-3.5" />
+              {gt`Back to channel`}
+            </Button>
+          ) : (
+            <span className="font-medium text-foreground">{gt`Thread`}</span>
+          )}
+          <span className="min-w-0 flex-1 wrap-anywhere text-muted-foreground">
+            #{channel.name}
+          </span>
           {!isCompact ? (
             <Button
-              type="button"
               size="icon-xs"
               variant="ghost"
               aria-label={gt`Close thread`}
@@ -410,126 +450,52 @@ export function SwarmChannelsPanel({
             </Button>
           ) : null}
         </div>
-
         <div
           ref={threadMessagesRef}
           data-swarm-thread-replies
-          className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden p-3"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pr-1"
         >
-          <div className="rounded-lg border border-border/60 bg-background/60 px-3 py-2 text-xs">
-            <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate font-medium text-foreground">{parent.authorLabel}</span>
-                {renderAuthorBadges(parent)}
-              </div>
-              <span className="shrink-0 text-2xs text-muted-foreground">
-                {new Date(parent.createdAt).toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </span>
-            </div>
-            <SwarmMarkdown
-              text={parent.body}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-            />
-          </div>
-
+          <div className="py-3">{renderMessage(parent)}</div>
           <div className="flex items-center gap-2 text-2xs text-muted-foreground">
             <span className="shrink-0">
-              {replies.length === 1 ? gt`1 reply` : gt`${{ count: replies.length }} replies`}
+              {count === 0
+                ? gt`No replies yet.`
+                : count === 1
+                  ? gt`1 reply`
+                  : gt`${{ count }} replies`}
             </span>
-            <div className="h-px flex-1 bg-border/50" />
+            <div className="h-px flex-1 bg-border/60" />
           </div>
-
-          {replies.length === 0 ? (
-            <p className="py-2 text-center text-2xs text-muted-foreground">
-              {gt`No replies yet. Replies notify only participants in this thread and @mentioned agents.`}
-            </p>
-          ) : (
-            <>
-              {replies.map((reply) => (
-                <div
-                  key={reply.id}
-                  data-swarm-thread-reply-id={reply.id}
-                  className="rounded-lg border border-border/45 bg-card/40 px-3 py-2 text-xs"
-                >
-                  <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-medium text-foreground">
-                        {reply.authorLabel}
-                      </span>
-                      {renderAuthorBadges(reply)}
-                    </div>
-                    <span className="shrink-0 text-2xs text-muted-foreground">
-                      {new Date(reply.createdAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  </div>
-                  <SwarmMarkdown
-                    text={reply.body}
-                    cwd={cwd}
-                    environmentId={environmentId}
-                    threadRef={threadRef}
-                  />
-                </div>
-              ))}
-              {(() => {
-                const loaded = loadedThreads[parent.id];
-                const fallbackLast = loaded?.replies.at(-1);
-                const cursor =
-                  loaded?.nextCursor !== undefined
-                    ? loaded.nextCursor
-                    : loaded?.hasMore && fallbackLast
-                      ? { afterIso: fallbackLast.createdAt, afterMessageId: fallbackLast.id }
-                      : null;
-                return loaded?.hasMore && cursor && onLoadThread ? (
-                  <div className="flex justify-center pt-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={loadingMoreThreadId === parent.id}
-                      onClick={() => void handleLoadMoreReplies(parent.id, cursor)}
-                    >
-                      {loadingMoreThreadId === parent.id ? gt`Loading…` : gt`Load more replies`}
-                    </Button>
-                  </div>
-                ) : null;
-              })()}
-            </>
-          )}
+          <div className="divide-y divide-border/40">
+            {activeReplies.map((reply) => (
+              <div key={reply.id} data-swarm-thread-reply-id={reply.id} className="py-2.5">
+                {renderMessage(reply)}
+              </div>
+            ))}
+          </div>
+          {loaded?.hasMore && cursor && onLoadThread ? (
+            <div className="flex justify-center py-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={loadingMoreThreadId === parent.id}
+                onClick={() => void handleLoadMoreReplies(parent.id, cursor)}
+              >
+                {loadingMoreThreadId === parent.id ? gt`Loading…` : gt`Load more replies`}
+              </Button>
+            </div>
+          ) : null}
         </div>
-
-        <form
-          onSubmit={(e) => void handleReplySubmit(e, parent.id)}
-          className="flex shrink-0 gap-2 border-t border-border/50 p-2.5"
-        >
-          <Input
-            size="sm"
-            className="flex-1"
-            placeholder={gt`Reply in thread…`}
-            value={replyDraft}
-            onChange={(e) => {
-              const value = e.target.value;
-              setReplyDraftsByParentId((prev) => ({ ...prev, [parent.id]: value }));
-            }}
-          />
-          <Button type="submit" size="sm" disabled={!replyDraft.trim() || postingReply}>
-            <SendIcon className="size-3.5" />
-            {gt`Reply`}
-          </Button>
-        </form>
+        {renderComposer(parent.id)}
       </div>
     );
   };
 
   const renderChannelFeed = () => (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+    <div
+      inert={isCompact && isThreadOpen}
+      className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border border-border bg-card/60 p-3"
+    >
       <div className="min-w-0 border-b border-border/50 pb-2">
         <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
           {channel.name === "advisor" ? (
@@ -537,7 +503,7 @@ export function SwarmChannelsPanel({
           ) : (
             <HashIcon className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <span className="min-w-0 truncate">{channel.name}</span>
+          <span className="min-w-0 wrap-anywhere">{channel.name}</span>
         </div>
         {channel.description ? (
           <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">
@@ -560,17 +526,17 @@ export function SwarmChannelsPanel({
           }
           if (el.scrollTop < el.clientHeight) showOlderMessages();
         }}
-        className="min-h-0 min-w-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden pr-1"
+        className="min-h-0 min-w-0 flex-1 divide-y divide-border/50 overflow-x-hidden overflow-y-auto pr-1"
       >
         {hiddenOlderCount > 0 ? (
-          <div className="flex justify-center">
+          <div className="flex justify-center py-1.5">
             <Button type="button" size="xs" variant="ghost" onClick={showOlderMessages}>
               {gt`Show older messages`}
             </Button>
           </div>
         ) : null}
         {topLevelMessages.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
+          <div className="px-2 py-6 text-center text-xs wrap-anywhere text-muted-foreground">
             {channel.name === "general"
               ? gt`Post instructions here to steer the Orchestrator and swarm.`
               : channel.name === "advisor"
@@ -584,166 +550,90 @@ export function SwarmChannelsPanel({
               return (
                 <div
                   key={msgItem.id}
-                  className="flex min-w-0 items-start justify-between gap-2 rounded-md border border-border/40 bg-muted/25 px-3 py-1.5 text-2xs text-muted-foreground"
+                  className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-2 py-2 text-2xs text-muted-foreground"
                 >
                   <SwarmMarkdown
                     text={msgItem.body}
                     cwd={cwd}
                     environmentId={environmentId}
                     threadRef={threadRef}
-                    className="flex-1 text-2xs text-muted-foreground"
+                    className="min-w-0 flex-auto text-2xs text-muted-foreground"
                   />
-                  <span className="shrink-0">
-                    {new Date(msgItem.createdAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
+                  {renderTimestamp(msgItem.createdAt)}
                 </div>
               );
             }
 
             const threadReplies = repliesByParentId.get(msgItem.id) ?? [];
-            const replyCount = Math.max(threadReplies.length, msgItem.replyCount ?? 0);
-            const lastReplyAt = threadReplies.at(-1)?.createdAt ?? msgItem.lastReplyAt ?? null;
-            const participantLabels =
-              threadReplies.length > 0
-                ? Array.from(new Set(threadReplies.map((r) => r.authorLabel)))
-                : (msgItem.replyParticipantLabels ?? []);
+            const count = Math.max(threadReplies.length, msgItem.replyCount ?? 0);
+            const lastReplyAt = msgItem.lastReplyAt ?? threadReplies.at(-1)?.createdAt;
+            const participants = Array.from(
+              new Set([
+                ...(msgItem.replyParticipantLabels ?? []),
+                ...threadReplies.map((reply) => reply.authorLabel),
+              ]),
+            );
             const isSelected = activeParentId === msgItem.id;
 
             return (
               <div
                 key={msgItem.id}
                 data-swarm-message-id={msgItem.id}
-                className={`group min-w-0 rounded-lg border px-3 py-2 text-xs transition-colors ${
-                  isSelected ? "border-primary/45 bg-accent/30" : "border-border/50 bg-card/40"
-                }`}
+                className={`min-w-0 border-l-2 py-2.5 pr-1 pl-2 text-xs ${isSelected ? "border-l-primary bg-accent/30" : "border-l-transparent"}`}
               >
-                <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate font-medium text-foreground">
-                      {msgItem.authorLabel}
-                    </span>
-                    {renderAuthorBadges(msgItem)}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setThreadId(msgItem.id)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring group-hover:opacity-100"
-                    >
-                      <MessageSquareIcon className="size-3" />
-                      {gt`Reply in thread`}
-                    </button>
-                    <span className="text-2xs text-muted-foreground">
-                      {new Date(msgItem.createdAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  </div>
-                </div>
-                <SwarmMarkdown
-                  text={msgItem.body}
-                  cwd={cwd}
-                  environmentId={environmentId}
-                  threadRef={threadRef}
-                />
-                {replyCount > 0 ? (
-                  <button
-                    type="button"
-                    data-swarm-thread-summary={msgItem.id}
-                    onClick={() => setThreadId(msgItem.id)}
-                    className="mt-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border/50 bg-background/50 px-2.5 py-1.5 text-left text-2xs transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                {renderMessage(msgItem)}
+                <button
+                  type="button"
+                  data-swarm-thread-summary={count > 0 ? msgItem.id : undefined}
+                  aria-expanded={isSelected}
+                  onClick={(event) => {
+                    threadTriggerRef.current = event.currentTarget;
+                    setThreadId(isSelected ? null : msgItem.id);
+                  }}
+                  className="mt-1 flex min-h-6 max-w-full cursor-pointer flex-wrap items-center gap-x-2 rounded px-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-9"
+                >
+                  <span
+                    className={`inline-flex items-center gap-1 font-medium ${count > 0 ? "text-foreground" : ""}`}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground">
-                        <MessageSquareIcon className="size-3 text-muted-foreground" />
-                        {replyCount === 1 ? gt`1 reply` : gt`${{ count: replyCount }} replies`}
-                      </span>
-                      {participantLabels.length > 0 ? (
-                        <span className="truncate text-muted-foreground">
-                          {participantLabels.slice(0, 3).join(", ")}
-                        </span>
-                      ) : null}
-                      {lastReplyAt ? (
-                        <span className="shrink-0 text-muted-foreground">
-                          {gt`Last reply ${{ time: formatRelativeReplyTime(lastReplyAt, nowMs, gt, m) }}`}
-                        </span>
-                      ) : null}
+                    <MessageSquareIcon className="size-3 shrink-0" />
+                    {count === 0
+                      ? gt`Reply in thread`
+                      : count === 1
+                        ? gt`1 reply`
+                        : gt`${{ count }} replies`}
+                  </span>
+                  {participants.length > 0 ? (
+                    <span className="min-w-0 wrap-anywhere">
+                      {participants.slice(0, 3).map(authorName).join(", ")}
+                      {participants.length > 3 ? ` +${participants.length - 3}` : null}
                     </span>
-                    <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
-                  </button>
-                ) : null}
+                  ) : null}
+                  {lastReplyAt ? (
+                    <time dateTime={lastReplyAt}>
+                      {gt`Last reply ${{ time: formatRelativeTimeLabel(lastReplyAt, nowMs, m) }}`}
+                    </time>
+                  ) : null}
+                  {count > 0 ? <ChevronRightIcon className="size-3 shrink-0" /> : null}
+                </button>
               </div>
             );
           })
         )}
       </div>
-
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex gap-2">
-        <Input
-          size="sm"
-          className="flex-1"
-          placeholder={
-            channel.name === "general"
-              ? gt`Message #general (wakes Orchestrator)…`
-              : channel.name === "advisor"
-                ? gt`Message #advisor (wakes Orchestrator, not Advisor)…`
-                : gt`Message #${{ name: channel.name }}…`
-          }
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-        />
-        <Button type="submit" size="sm" disabled={!body.trim() || posting}>
-          <SendIcon className="size-3.5" />
-          {gt`Send`}
-        </Button>
-      </form>
+      {renderComposer()}
     </div>
   );
 
-  const compactOverlayActive = isCompact && isThreadOpen;
-
   return (
-    <div className="relative flex h-full min-h-0 min-w-0 flex-col">
-      <div
-        aria-hidden={compactOverlayActive || undefined}
-        inert={compactOverlayActive || undefined}
-        className="flex min-h-0 min-w-0 flex-1 flex-col"
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <SwarmDetailSplit
+        compact={isCompact}
+        open={isThreadOpen}
+        onClosed={() => setExitingParent(null)}
+        detail={displayParent ? renderThreadDrawer(displayParent) : null}
       >
-        {isCompact ? (
-          renderChannelFeed()
-        ) : (
-          <SwarmDetailSplit
-            open={isThreadOpen}
-            onClosed={() => setExitingParent(null)}
-            detail={displayParent ? renderThreadDrawer(displayParent) : null}
-          >
-            {renderChannelFeed()}
-          </SwarmDetailSplit>
-        )}
-      </div>
-
-      {isCompact && displayParent ? (
-        <div
-          ref={compactThreadRef}
-          tabIndex={-1}
-          onTransitionEnd={(event) => {
-            if (!isThreadOpen && event.target === event.currentTarget) {
-              setExitingParent(null);
-            }
-          }}
-          className={`absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col bg-background transition-[opacity,transform] duration-200 ease-out focus:outline-none starting:translate-x-3 starting:opacity-0 ${
-            isThreadOpen
-              ? "translate-x-0 opacity-100"
-              : "pointer-events-none translate-x-3 opacity-0"
-          }`}
-        >
-          {renderThreadDrawer(displayParent)}
-        </div>
-      ) : null}
+        {renderChannelFeed()}
+      </SwarmDetailSplit>
     </div>
   );
 }

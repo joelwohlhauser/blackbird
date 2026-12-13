@@ -11,17 +11,30 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ArrowLeftIcon, GitBranchIcon, LockIcon, PlusIcon, SendIcon, XIcon } from "lucide-react";
+import {
+  ArrowDownWideNarrowIcon,
+  ArrowLeftIcon,
+  GitBranchIcon,
+  LockIcon,
+  PlusIcon,
+  SearchIcon,
+  SendIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { isEditableFocused } from "~/lib/editableFocus";
+import { toastManager } from "../ui/toast";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SwarmDetailSplit } from "./SwarmDetailSplit";
+import { SwarmFilterTabs } from "./SwarmFilterTabs";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 
 const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
@@ -33,6 +46,8 @@ const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
 ];
 
 const TASK_PRIORITIES: ReadonlyArray<BoardTaskPriority> = ["low", "medium", "high", "urgent"];
+
+const TASK_SORTS = ["board", "newest", "priority"] as const;
 
 function statusVariant(status: BoardTaskStatus) {
   switch (status) {
@@ -117,11 +132,8 @@ function TaskPriorityIcon({ priority }: { readonly priority: BoardTaskPriority }
   );
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+function findTaskRow(list: HTMLDivElement | null, taskId: string) {
+  return list?.querySelector<HTMLElement>(`[data-swarm-task-id="${CSS.escape(taskId)}"]`);
 }
 
 export function SwarmTasksPanel({
@@ -129,9 +141,9 @@ export function SwarmTasksPanel({
   comments,
   chats,
   locks = [],
-  filter: controlledFilter,
+  filter: rawFilter,
   onFilterChange,
-  selectedTaskId: controlledSelectedTaskId,
+  selectedTaskId,
   onSelectTaskId,
   isCompact = false,
   onCreateTask,
@@ -146,10 +158,10 @@ export function SwarmTasksPanel({
   readonly comments: ReadonlyArray<BoardTaskComment>;
   readonly chats: ReadonlyArray<SwarmChatSummary>;
   readonly locks?: ReadonlyArray<BoardResourceLock>;
-  readonly filter?: BoardTaskStatus | "all" | undefined;
-  readonly onFilterChange?: ((next: BoardTaskStatus | "all") => void) | undefined;
-  readonly selectedTaskId?: string | null | undefined;
-  readonly onSelectTaskId?: ((taskId: string | null) => void) | undefined;
+  readonly filter: BoardTaskStatus | "all";
+  readonly onFilterChange: (next: BoardTaskStatus | "all") => void;
+  readonly selectedTaskId: string | null;
+  readonly onSelectTaskId: (taskId: string | null) => void;
   readonly isCompact?: boolean | undefined;
   readonly onCreateTask: (input: {
     readonly title: string;
@@ -168,55 +180,61 @@ export function SwarmTasksPanel({
   readonly threadRef?: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
-  const [uncontrolledFilter, setUncontrolledFilter] = useState<BoardTaskStatus | "all">(
-    "in_progress",
-  );
-  const [uncontrolledSelectedTaskId, setUncontrolledSelectedTaskId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<(typeof TASK_SORTS)[number]>("board");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newPriority, setNewPriority] = useState<BoardTaskPriority>("medium");
-  const [commentBody, setCommentBody] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [exitingTask, setExitingTask] = useState<BoardTask | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const compactDetailsRef = useRef<HTMLDivElement | null>(null);
 
-  const rawFilter = controlledFilter ?? uncontrolledFilter;
   const filter: BoardTaskStatus | "all" =
     rawFilter === "all" || TASK_STATUSES.includes(rawFilter) ? rawFilter : "open";
-  const selectedTaskId =
-    controlledSelectedTaskId !== undefined ? controlledSelectedTaskId : uncontrolledSelectedTaskId;
-
-  const setFilter = (next: BoardTaskStatus | "all") => {
-    if (onFilterChange) onFilterChange(next);
-    else setUncontrolledFilter(next);
-  };
-
-  const setSelectedTaskId = (next: string | null) => {
-    if (onSelectTaskId) onSelectTaskId(next);
-    else setUncontrolledSelectedTaskId(next);
-  };
-
   const chatByThreadId = new Map(chats.map((chat) => [chat.threadId, chat]));
+  const sortLabels = {
+    board: gt`Board order`,
+    newest: gt`Newest first`,
+    priority: gt`Priority`,
+  };
+  const matchesSearch = (task: BoardTask, query: string) => {
+    if (!query) return true;
+    const worker = task.assigneeThreadId ? chatByThreadId.get(task.assigneeThreadId) : undefined;
+    return [task.key, task.title, worker?.workerKey, worker?.title].some((field) =>
+      field?.toLowerCase().includes(query),
+    );
+  };
+  const query = search.trim().toLowerCase();
   const doneKeys = new Set<string>();
-  const countByStatus = new Map<BoardTaskStatus, number>();
-  for (const status of TASK_STATUSES) {
-    countByStatus.set(status, 0);
-  }
+  const countByStatus: Record<BoardTaskStatus | "all", number> = {
+    open: 0,
+    in_progress: 0,
+    blocked: 0,
+    done: 0,
+    cancelled: 0,
+    all: 0,
+  };
   const visibleTasks: BoardTask[] = [];
   for (const task of tasks) {
-    countByStatus.set(task.status, (countByStatus.get(task.status) ?? 0) + 1);
     if (task.status === "done") {
       doneKeys.add(task.key.toUpperCase());
     }
+    if (!matchesSearch(task, query)) continue;
+    countByStatus.all += 1;
+    countByStatus[task.status] += 1;
     if (filter === "all" || task.status === filter) {
       visibleTasks.push(task);
     }
   }
-  if (filter === "open") {
+  if (sort === "priority" || (sort === "board" && filter === "open")) {
     visibleTasks.sort((left, right) => compareBoardTaskPriority(left.priority, right.priority));
+  } else if (sort === "newest") {
+    visibleTasks.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
   }
 
   const selectedIndex = selectedTaskId
@@ -226,6 +244,7 @@ export function SwarmTasksPanel({
   const openTaskId = selectedTask?.id ?? null;
   const displayTask = selectedTask ?? exitingTask;
   const isDetailsOpen = selectedTask !== null;
+  const commentBody = displayTask ? (drafts[displayTask.id] ?? "") : "";
   const selectedComments = displayTask ? comments.filter((c) => c.taskId === displayTask.id) : [];
 
   const selectTask = (nextId: string | null, restoreFocus = false) => {
@@ -235,15 +254,10 @@ export function SwarmTasksPanel({
     } else if (nextId !== null) {
       setExitingTask(null);
     }
-    setSelectedTaskId(nextId);
+    onSelectTaskId(nextId);
     if (restoreFocus) {
       const focusTarget = () => {
-        const previousRow =
-          previousTaskId && listRef.current
-            ? listRef.current.querySelector<HTMLElement>(
-                `[data-swarm-task-id="${CSS.escape(previousTaskId)}"]`,
-              )
-            : null;
+        const previousRow = previousTaskId ? findTaskRow(listRef.current, previousTaskId) : null;
         if (previousRow && !previousRow.closest("[inert]")) {
           previousRow.focus({ preventScroll: true });
         } else {
@@ -270,11 +284,28 @@ export function SwarmTasksPanel({
     return () => window.clearTimeout(timer);
   }, [exitingTask, selectedTask]);
 
+  const changeSearch = (next: string) => {
+    setSearch(next);
+    if (
+      selectedTaskId &&
+      (!selectedTask || !matchesSearch(selectedTask, next.trim().toLowerCase()))
+    ) {
+      selectTask(null);
+    }
+  };
+
   const handlePanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
-    if (isEditableEventTarget(event.target)) {
+    if (!(event.target instanceof HTMLElement) || !event.currentTarget.contains(event.target))
+      return;
+    const searching = event.target === searchRef.current;
+    if (isEditableFocused(event.target) && !searching) return;
+    if (searching && event.key === "Escape" && search) {
+      event.preventDefault();
+      event.stopPropagation();
+      changeSearch("");
       return;
     }
     if (event.key === "Escape") {
@@ -291,39 +322,27 @@ export function SwarmTasksPanel({
       }
       return;
     }
-    if (visibleTasks.length === 0) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      const nextIndex =
-        selectedIndex < 0 ? 0 : Math.min(visibleTasks.length - 1, selectedIndex + 1);
-      const nextTask = visibleTasks[nextIndex];
-      if (nextTask) {
-        selectTask(nextTask.id);
-      }
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      const nextIndex =
-        selectedIndex < 0 ? visibleTasks.length - 1 : Math.max(0, selectedIndex - 1);
-      const nextTask = visibleTasks[nextIndex];
-      if (nextTask) {
-        selectTask(nextTask.id);
-      }
-    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.target.closest("[aria-haspopup]")) return;
+    const lastIndex = visibleTasks.length - 1;
+    const nextIndex =
+      event.key === "ArrowDown"
+        ? Math.min(lastIndex, selectedIndex + 1)
+        : selectedIndex < 0
+          ? lastIndex
+          : Math.max(0, selectedIndex - 1);
+    const nextTask = visibleTasks[nextIndex];
+    if (!nextTask) return;
+    event.preventDefault();
+    event.stopPropagation();
+    selectTask(nextTask.id);
+    if (!isCompact) findTaskRow(listRef.current, nextTask.id)?.focus();
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the keyboard-selected task row into view inside the list container
   useEffect(() => {
     if (!openTaskId) return;
-    const listEl = listRef.current;
-    if (!listEl) return;
-    const row = listEl.querySelector<HTMLElement>(
-      `[data-swarm-task-id="${CSS.escape(openTaskId)}"]`,
-    );
-    row?.scrollIntoView({ block: "nearest" });
+    findTaskRow(listRef.current, openTaskId)?.scrollIntoView({ block: "nearest" });
   }, [listRef, openTaskId]);
 
   const handleCreate = async (event: React.FormEvent) => {
@@ -340,11 +359,13 @@ export function SwarmTasksPanel({
       setNewTitle("");
       setNewDescription("");
       setComposerOpen(false);
-      setSubmitting(false);
     } catch (error) {
-      setSubmitting(false);
-      throw error;
+      toastManager.add({
+        type: "error",
+        title: error instanceof Error ? error.message : gt`Something went wrong.`,
+      });
     }
+    setSubmitting(false);
   };
 
   const handleComment = async (event: React.FormEvent) => {
@@ -354,23 +375,50 @@ export function SwarmTasksPanel({
     setSubmitting(true);
     try {
       await onAddComment(selectedTask.id, trimmed);
-      setCommentBody("");
-      setSubmitting(false);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[selectedTask.id];
+        return next;
+      });
     } catch (error) {
-      setSubmitting(false);
-      throw error;
+      toastManager.add({
+        type: "error",
+        title: error instanceof Error ? error.message : gt`Something went wrong.`,
+      });
     }
+    setSubmitting(false);
   };
 
-  const renderDetailsCard = (task: BoardTask, open: boolean) => (
+  const renderAssignee = (assigneeId: ThreadId | null) => {
+    if (!assigneeId) return <span>{gt`Unassigned`}</span>;
+    const assignee = chatByThreadId.get(assigneeId);
+    return (
+      <Button
+        size="xs"
+        variant="link"
+        className="min-w-0 max-w-full"
+        data-swarm-task-assignee={assigneeId}
+        onClick={() => onOpenChat(assigneeId)}
+      >
+        {assignee?.workerKey ? (
+          <Badge size="sm" variant="info">
+            <span className="font-mono">{assignee.workerKey}</span>
+          </Badge>
+        ) : null}
+        <span className="truncate">{assignee?.title ?? assigneeId}</span>
+      </Button>
+    );
+  };
+
+  const renderDetails = (task: BoardTask, open: boolean) => (
     <div
       data-swarm-task-details={open ? "" : undefined}
       data-swarm-task-details-exiting={!open ? "" : undefined}
       aria-hidden={!open || undefined}
       inert={!open || undefined}
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-card/40 p-3 transition-[opacity,transform] duration-200 ease-out starting:translate-x-2 starting:opacity-0"
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card/70 p-3 transition-[opacity,transform] duration-200 ease-out starting:translate-x-2 starting:opacity-0"
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2.5">
         <div className="flex items-center gap-2">
           {isCompact ? (
             <Button type="button" size="xs" variant="ghost" onClick={() => selectTask(null, true)}>
@@ -380,22 +428,22 @@ export function SwarmTasksPanel({
           ) : null}
           <span className="font-mono text-xs text-muted-foreground">{task.key}</span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <Select
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Select<BoardTaskStatus>
             value={task.status}
             onValueChange={(value) => {
               if (value) {
                 void onUpdateTask({
                   taskId: task.id,
-                  status: value as BoardTaskStatus,
+                  status: value,
                 });
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-32">
-              <SelectValue />
+            <SelectTrigger size="compact" variant="ghost" aria-label={gt`Task status`}>
+              <SelectValue>{statusLabel(task.status, gt)}</SelectValue>
             </SelectTrigger>
-            <SelectPopup>
+            <SelectPopup matchTriggerWidth={false}>
               {TASK_STATUSES.map((s) => (
                 <SelectItem key={s} value={s}>
                   {statusLabel(s, gt)}
@@ -403,21 +451,22 @@ export function SwarmTasksPanel({
               ))}
             </SelectPopup>
           </Select>
-          <Select
+          <Select<BoardTaskPriority>
             value={task.priority}
             onValueChange={(value) => {
               if (value) {
                 void onUpdateTask({
                   taskId: task.id,
-                  priority: value as BoardTaskPriority,
+                  priority: value,
                 });
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-28">
-              <SelectValue />
+            <SelectTrigger size="compact" variant="ghost" aria-label={gt`Priority`}>
+              <TaskPriorityIcon priority={task.priority} />
+              <SelectValue>{priorityLabel(task.priority, gt)}</SelectValue>
             </SelectTrigger>
-            <SelectPopup>
+            <SelectPopup matchTriggerWidth={false}>
               {TASK_PRIORITIES.map((p) => (
                 <SelectItem key={p} value={p}>
                   <span className="inline-flex items-center gap-1.5">
@@ -445,34 +494,12 @@ export function SwarmTasksPanel({
       <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5">
         <div className="space-y-2 border-b border-border/50 pb-3">
           <h3 className="text-sm font-medium wrap-anywhere text-foreground">{task.title}</h3>
-          {task.description ? (
-            <SwarmMarkdown
-              text={task.description}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-              className="text-muted-foreground"
-            />
-          ) : null}
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-            {task.assigneeThreadId ? (
-              <Button
-                size="xs"
-                variant="outline"
-                className="min-w-0 max-w-full"
-                onClick={() => onOpenChat(task.assigneeThreadId!)}
-              >
-                <span className="truncate">
-                  {chatByThreadId.get(task.assigneeThreadId)?.title ?? task.assigneeThreadId}
-                </span>
-              </Button>
-            ) : (
-              <span>{gt`Unassigned`}</span>
-            )}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+            {renderAssignee(task.assigneeThreadId)}
             {task.branchName ? (
               <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono">
                 <GitBranchIcon className="size-3 shrink-0" />
-                <span className="truncate">{task.branchName}</span>
+                <span className="wrap-anywhere">{task.branchName}</span>
               </span>
             ) : null}
             {task.leaseExpiresAt ? (
@@ -496,14 +523,23 @@ export function SwarmTasksPanel({
               );
             })}
           </div>
+          {task.description ? (
+            <SwarmMarkdown
+              text={task.description}
+              cwd={cwd}
+              environmentId={environmentId}
+              threadRef={threadRef}
+              className="text-muted-foreground"
+            />
+          ) : null}
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-3">
           {selectedComments.length === 0 ? (
             <p className="text-xs text-muted-foreground">{gt`No comments yet.`}</p>
           ) : (
             selectedComments.map((comment) => (
-              <div key={comment.id} className="min-w-0 rounded-md bg-muted/30 p-2 text-xs">
+              <div key={comment.id} className="min-w-0 text-xs">
                 <div className="mb-1 flex min-w-0 items-center justify-between gap-2 text-2xs text-muted-foreground">
                   <span className="truncate font-medium text-foreground">
                     {comment.authorLabel}
@@ -534,9 +570,14 @@ export function SwarmTasksPanel({
         <Input
           size="sm"
           className="flex-1"
-          placeholder={gt`Comment on task (wakes assignee)…`}
+          aria-label={gt`Add comment`}
+          placeholder={gt`Add comment`}
           value={commentBody}
-          onChange={(e) => setCommentBody(e.target.value)}
+          readOnly={submitting}
+          onChange={(e) => {
+            const body = e.target.value;
+            setDrafts((prev) => ({ ...prev, [task.id]: body }));
+          }}
         />
         <Button
           type="submit"
@@ -551,81 +592,104 @@ export function SwarmTasksPanel({
   );
 
   const renderTaskList = () => (
-    <div ref={listRef} className="min-w-0 space-y-1 overflow-y-auto overflow-x-hidden pr-0.5">
+    <div ref={listRef} data-swarm-task-list className="min-w-0 overflow-y-auto overflow-x-hidden">
       {visibleTasks.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt`No tasks match this filter.`}
-        </div>
+        <p role="status" className="p-6 text-center text-xs text-muted-foreground">
+          {tasks.length === 0 ? gt`No tasks yet.` : gt`No tasks match this filter.`}
+        </p>
       ) : (
-        visibleTasks.map((task) => {
-          const isSelected = selectedTask?.id === task.id;
-          return (
-            <button
-              key={task.id}
-              type="button"
-              data-swarm-task-id={task.id}
-              data-selected={isSelected ? "true" : undefined}
-              onClick={() => selectTask(isSelected ? null : task.id)}
-              className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                isSelected
-                  ? "border-primary/60 bg-accent/60"
-                  : "border-border/60 bg-card/40 hover:border-border hover:bg-accent/40"
-              }`}
-            >
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span
-                      className="inline-flex shrink-0 items-center"
-                      data-swarm-task-priority={task.priority}
-                    />
-                  }
-                >
-                  <TaskPriorityIcon priority={task.priority} />
-                </TooltipTrigger>
-                <TooltipPopup>{priorityLabel(task.priority, gt)}</TooltipPopup>
-              </Tooltip>
-              <span className="shrink-0 font-mono text-2xs text-muted-foreground">{task.key}</span>
-              <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                {task.title}
-              </span>
-              {!isCompact && task.blockedBy && task.blockedBy.length > 0 ? (
-                <span className="inline-flex shrink-0 items-center gap-1">
-                  {task.blockedBy.slice(0, 2).map((dep) => {
-                    const resolved = doneKeys.has(dep.toUpperCase());
-                    return (
-                      <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
-                        <span className={resolved ? "line-through opacity-65" : undefined}>
-                          {gt`after ${{ key: dep }}`}
-                        </span>
-                      </Badge>
-                    );
-                  })}
-                  {task.blockedBy.length > 2 ? (
-                    <span className="font-mono text-3xs text-muted-foreground">
-                      +{task.blockedBy.length - 2}
-                    </span>
-                  ) : null}
-                </span>
-              ) : null}
-              {!isCompact && task.branchName ? (
+        <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-x-2 gap-y-1.5">
+          {visibleTasks.map((task) => {
+            const isSelected = selectedTask?.id === task.id;
+            const assignee = task.assigneeThreadId
+              ? chatByThreadId.get(task.assigneeThreadId)
+              : undefined;
+            return (
+              <button
+                key={task.id}
+                type="button"
+                data-swarm-task-id={task.id}
+                data-selected={isSelected ? "true" : undefined}
+                onClick={() => selectTask(isSelected ? null : task.id)}
+                aria-expanded={isSelected}
+                className="col-span-full grid min-h-10 cursor-pointer grid-cols-subgrid items-center rounded-lg border border-border/75 bg-card/60 px-2.5 py-2 text-left transition-colors hover:border-foreground/20 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-selected:border-info/55 data-selected:bg-info/10"
+              >
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <span className="inline-flex shrink-0 items-center text-muted-foreground" />
+                      <span
+                        className="inline-flex shrink-0 items-center"
+                        data-swarm-task-priority={task.priority}
+                      />
                     }
                   >
-                    <GitBranchIcon className="size-3" />
+                    <TaskPriorityIcon priority={task.priority} />
+                    <span className="sr-only">{priorityLabel(task.priority, gt)}</span>
                   </TooltipTrigger>
-                  <TooltipPopup variant="code">{task.branchName}</TooltipPopup>
+                  <TooltipPopup>{priorityLabel(task.priority, gt)}</TooltipPopup>
                 </Tooltip>
-              ) : null}
-              <Badge variant={statusVariant(task.status)} size="sm" className="shrink-0">
-                {statusLabel(task.status, gt)}
-              </Badge>
-            </button>
-          );
-        })
+                <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                  {task.key}
+                </span>
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 flex-1 basis-32 truncate text-xs font-medium text-foreground">
+                    {task.title}
+                  </span>
+                  {!isCompact && task.blockedBy && task.blockedBy.length > 0 ? (
+                    <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+                      {task.blockedBy.slice(0, 2).map((dep) => {
+                        const resolved = doneKeys.has(dep.toUpperCase());
+                        return (
+                          <Badge key={dep} variant={resolved ? "outline" : "warning"} size="sm">
+                            <span className={resolved ? "line-through opacity-65" : undefined}>
+                              {gt`after ${{ key: dep }}`}
+                            </span>
+                          </Badge>
+                        );
+                      })}
+                      {task.blockedBy.length > 2 ? (
+                        <span className="font-mono text-3xs text-muted-foreground">
+                          +{task.blockedBy.length - 2}
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
+                  {!isCompact && task.branchName ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span className="inline-flex shrink-0 items-center text-muted-foreground" />
+                        }
+                      >
+                        <GitBranchIcon className="size-3" />
+                      </TooltipTrigger>
+                      <TooltipPopup variant="code">{task.branchName}</TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+                </span>
+                {filter === "all" ? (
+                  <Badge
+                    variant={statusVariant(task.status)}
+                    size="sm"
+                    className="justify-self-end"
+                  >
+                    {statusLabel(task.status, gt)}
+                  </Badge>
+                ) : (
+                  <span className="max-w-24 truncate text-right text-2xs text-muted-foreground">
+                    {assignee?.workerKey ? (
+                      <Badge size="sm" variant="info">
+                        <span className="font-mono">{assignee.workerKey}</span>
+                      </Badge>
+                    ) : (
+                      (assignee?.title ?? task.assigneeThreadId ?? gt`Unassigned`)
+                    )}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -638,57 +702,97 @@ export function SwarmTasksPanel({
       tabIndex={-1}
       onKeyDown={handlePanelKeyDown}
       data-swarm-tasks-panel
-      className="relative flex h-full min-h-0 min-w-0 flex-col focus:outline-none"
+      className="@container relative flex h-full min-h-0 min-w-0 flex-col focus:outline-none"
     >
       <div
         aria-hidden={compactOverlayActive || undefined}
         inert={compactOverlayActive || undefined}
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium text-foreground">{gt`Tasks`}</h3>
-            <p className="text-xs text-muted-foreground">
-              {gt`Track swarm tasks, priorities, and dependencies.`}
-            </p>
+        <div>
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
+            <h3 className="mr-auto text-sm font-medium text-foreground">{gt`Tasks`}</h3>
+            <div className="order-last w-full @md:order-none @md:w-52">
+              <InputGroup>
+                <InputGroupAddon>
+                  <SearchIcon className="size-3.5 text-muted-foreground" />
+                </InputGroupAddon>
+                <InputGroupInput
+                  ref={searchRef}
+                  type="search"
+                  size="compact"
+                  aria-label={gt`Search tasks`}
+                  placeholder={gt`Search tasks`}
+                  value={search}
+                  onChange={(event) => changeSearch(event.target.value)}
+                />
+                {search ? (
+                  <InputGroupAddon align="inline-end" inset="pill">
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label={gt`Clear search`}
+                      onClick={() => {
+                        changeSearch("");
+                        searchRef.current?.focus();
+                      }}
+                    >
+                      <XIcon className="size-3.5" />
+                    </Button>
+                  </InputGroupAddon>
+                ) : null}
+              </InputGroup>
+            </div>
+            <Menu>
+              <MenuTrigger
+                render={<Button size="compact" variant="ghost-muted" />}
+                aria-label={gt`Sort tasks`}
+              >
+                <ArrowDownWideNarrowIcon />
+                {sort === "board"
+                  ? gt({ context: "verb, button that sorts a list" })`Sort`
+                  : sortLabels[sort]}
+              </MenuTrigger>
+              <MenuPopup align="end" width="content">
+                <MenuRadioGroup value={sort} onValueChange={setSort}>
+                  {TASK_SORTS.map((value) => (
+                    <MenuRadioItem key={value} value={value}>
+                      {sortLabels[value]}
+                    </MenuRadioItem>
+                  ))}
+                </MenuRadioGroup>
+              </MenuPopup>
+            </Menu>
+            <Button
+              size="compact"
+              variant="outline"
+              aria-expanded={composerOpen}
+              onClick={() => setComposerOpen((v) => !v)}
+            >
+              <PlusIcon />
+              {gt`New task`}
+            </Button>
           </div>
-          <Button size="xs" variant="outline" onClick={() => setComposerOpen((v) => !v)}>
-            <PlusIcon className="size-3.5" />
-            {gt`New task`}
-          </Button>
-        </div>
-
-        <ToggleGroup
-          variant="segmented"
-          value={[filter]}
-          onValueChange={(next) => {
-            const value = next[0];
-            if (value) {
-              setFilter(value as BoardTaskStatus | "all");
+          <SwarmFilterTabs
+            data-swarm-task-tabs
+            label={gt`Task status`}
+            value={filter}
+            onChange={(next) => {
+              onFilterChange(next);
               selectTask(null);
-            }
-          }}
-          className="max-w-full flex-wrap"
-          data-swarm-task-tabs
-        >
-          {([...TASK_STATUSES, "all"] as const).map((status) => {
-            const count = status === "all" ? tasks.length : (countByStatus.get(status) ?? 0);
-            const label = status === "all" ? gt`All` : statusLabel(status, gt);
-            return (
-              <Toggle key={status} value={status}>
-                <span className="inline-flex items-baseline gap-1.5">
-                  <span>{label}</span>
-                  <span className="text-2xs tabular-nums opacity-60">{count}</span>
-                </span>
-              </Toggle>
-            );
-          })}
-        </ToggleGroup>
+            }}
+            options={([...TASK_STATUSES, "all"] as const).map((status) => ({
+              value: status,
+              label: status === "all" ? gt`All` : statusLabel(status, gt),
+              count: countByStatus[status],
+            }))}
+          />
+        </div>
 
         {composerOpen ? (
           <form
             onSubmit={(e) => void handleCreate(e)}
-            className="space-y-2 rounded-lg border border-border/70 bg-card/50 p-3"
+            className="space-y-2 rounded-lg border border-border bg-card/70 p-3"
           >
             <div className="flex flex-wrap gap-2">
               <Input
@@ -698,14 +802,14 @@ export function SwarmTasksPanel({
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
               />
-              <Select
+              <Select<BoardTaskPriority>
                 value={newPriority}
                 onValueChange={(value) => {
-                  if (value) setNewPriority(value as BoardTaskPriority);
+                  if (value) setNewPriority(value);
                 }}
               >
-                <SelectTrigger size="sm" className="w-32">
-                  <SelectValue />
+                <SelectTrigger size="sm" className="w-32" aria-label={gt`Priority`}>
+                  <SelectValue>{priorityLabel(newPriority, gt)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   {TASK_PRIORITIES.map((priority) => (
@@ -742,7 +846,7 @@ export function SwarmTasksPanel({
         ) : null}
 
         {locks.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-2xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
             <span className="inline-flex items-center gap-1 font-medium text-foreground">
               <LockIcon className="size-3 shrink-0" />
               {gt`Locks`}
@@ -770,7 +874,7 @@ export function SwarmTasksPanel({
           <SwarmDetailSplit
             open={isDetailsOpen}
             onClosed={() => setExitingTask(null)}
-            detail={displayTask ? renderDetailsCard(displayTask, isDetailsOpen) : null}
+            detail={displayTask ? renderDetails(displayTask, isDetailsOpen) : null}
           >
             {renderTaskList()}
           </SwarmDetailSplit>
@@ -792,7 +896,7 @@ export function SwarmTasksPanel({
               : "pointer-events-none translate-x-3 opacity-0"
           }`}
         >
-          {renderDetailsCard(displayTask, isDetailsOpen)}
+          {renderDetails(displayTask, isDetailsOpen)}
         </div>
       ) : null}
     </div>

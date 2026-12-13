@@ -2,14 +2,15 @@ import { useAtomValue } from "@effect/atom-react";
 import type { BoardTask, EnvironmentId, SwarmChatSummary, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { GitBranchIcon } from "lucide-react";
-import { useState } from "react";
 
 import { deriveProviderInstanceEntries } from "~/providerInstances";
 import { serverEnvironment } from "~/state/server";
 import { type SwarmAgentStatusFilter } from "~/swarmTabStore";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { Badge } from "../ui/badge";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SwarmFilterTabs } from "./SwarmFilterTabs";
 
 type ConcreteAgentBucket = Exclude<SwarmAgentStatusFilter, "all">;
 
@@ -153,29 +154,20 @@ export function SwarmChatsPanel({
   environmentId,
   chats,
   tasks,
-  filter: controlledFilter,
+  filter,
   onFilterChange,
   onOpenChat,
+  onOpenTask,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly chats: ReadonlyArray<SwarmChatSummary>;
   readonly tasks: ReadonlyArray<BoardTask>;
-  readonly filter?: SwarmAgentStatusFilter | undefined;
-  readonly onFilterChange?: ((next: SwarmAgentStatusFilter) => void) | undefined;
+  readonly filter: SwarmAgentStatusFilter;
+  readonly onFilterChange: (next: SwarmAgentStatusFilter) => void;
   readonly onOpenChat: (threadId: ThreadId) => void;
+  readonly onOpenTask: (task: BoardTask) => void;
 }) {
   const gt = useGT();
-  const [uncontrolledFilter, setUncontrolledFilter] = useState<SwarmAgentStatusFilter>("running");
-  const filter = controlledFilter ?? uncontrolledFilter;
-  const setFilter = (next: SwarmAgentStatusFilter) => {
-    if (onFilterChange) onFilterChange(next);
-    else setUncontrolledFilter(next);
-  };
-
-  const participantChats = chats
-    .filter((chat) => !chat.isOrchestrator)
-    .toSorted(compareAgentsNewestFirst);
-
   const countByBucket: Record<ConcreteAgentBucket, number> = {
     running: 0,
     waiting: 0,
@@ -184,7 +176,7 @@ export function SwarmChatsPanel({
     idle: 0,
   };
   const visibleChats: SwarmChatSummary[] = [];
-  for (const chat of participantChats) {
+  for (const chat of chats) {
     const bucket = agentStatusBucket(chat.status);
     countByBucket[bucket] += 1;
     if (filter === "all" || bucket === filter) {
@@ -192,6 +184,7 @@ export function SwarmChatsPanel({
     }
   }
 
+  visibleChats.sort(compareAgentsNewestFirst);
   const tasksByThreadId = new Map<ThreadId, BoardTask[]>();
   for (const task of tasks) {
     if (!task.assigneeThreadId || task.status === "cancelled") continue;
@@ -204,114 +197,114 @@ export function SwarmChatsPanel({
   }
 
   return (
-    <div className="min-w-0 space-y-3">
-      <div>
-        <h3 className="text-sm font-medium text-foreground">{gt`Agents`}</h3>
-        <p className="text-xs text-muted-foreground">
-          {gt`Spawned worker threads coordinated by this swarm.`}
-        </p>
-      </div>
-
-      <ToggleGroup
-        variant="segmented"
-        value={[filter]}
-        onValueChange={(next) => {
-          const value = next[0];
-          if (value) setFilter(value as SwarmAgentStatusFilter);
-        }}
-        className="max-w-full flex-wrap"
+    <div className="@container min-w-0">
+      <h3 className="mb-2 text-sm font-medium text-foreground">{gt`Agents`}</h3>
+      <SwarmFilterTabs
         data-swarm-agent-tabs
-      >
-        {AGENT_FILTER_TABS.map((tab) => {
-          const count = tab === "all" ? participantChats.length : countByBucket[tab];
-          return (
-            <Toggle key={tab} value={tab}>
-              <span className="inline-flex items-baseline gap-1.5">
-                <span>{agentFilterLabel(tab, gt)}</span>
-                <span className="text-2xs tabular-nums opacity-60">{count}</span>
-              </span>
-            </Toggle>
-          );
-        })}
-      </ToggleGroup>
+        label={gt`Agent status`}
+        value={filter}
+        onChange={onFilterChange}
+        options={AGENT_FILTER_TABS.map((tab) => ({
+          value: tab,
+          label: agentFilterLabel(tab, gt),
+          count: tab === "all" ? chats.length : countByBucket[tab],
+        }))}
+      />
 
-      {participantChats.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt`No agents yet.`}
-        </div>
-      ) : visibleChats.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-          {gt`No agents match this filter.`}
-        </div>
+      {visibleChats.length === 0 ? (
+        <p className="p-6 text-center text-xs text-muted-foreground">
+          {chats.length === 0 ? gt`No agents yet.` : gt`No agents match this filter.`}
+        </p>
       ) : (
-        <div className="space-y-1.5">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] mt-3 gap-x-3 gap-y-1.5 @lg:grid-cols-[auto_minmax(0,1fr)_auto_fit-content(35%)]">
           {visibleChats.map((chat) => {
-            const assignedTasks = tasksByThreadId.get(chat.threadId) ?? [];
+            const assignedTasks = tasksByThreadId.get(chat.threadId);
             return (
-              <button
+              <div
                 key={chat.threadId}
-                type="button"
-                data-swarm-agent-row={chat.threadId}
-                onClick={() => onOpenChat(chat.threadId)}
-                className="flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-lg border border-border/70 bg-card/50 px-3 py-2 text-left transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="relative col-span-full grid grid-cols-subgrid items-center rounded-lg border border-border/75 bg-card/60 px-2.5 transition-colors hover:border-foreground/20 hover:bg-accent/60"
               >
-                <div className="flex w-full min-w-0 items-center gap-2">
-                  <span
-                    className={`size-2 shrink-0 rounded-full ${chatStatusColor(chat.status)}`}
-                  />
-                  {chat.workerKey ? (
-                    <Badge variant="outline" size="sm" className="shrink-0">
-                      <span className="font-mono">{chat.workerKey}</span>
-                    </Badge>
-                  ) : null}
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                <button
+                  type="button"
+                  data-swarm-agent-row={chat.threadId}
+                  onClick={() => onOpenChat(chat.threadId)}
+                  className="col-span-3 grid cursor-pointer grid-cols-subgrid items-baseline gap-y-1 py-2.5 text-left text-xs focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                >
+                  <span className="inline-flex items-center gap-2 font-mono font-medium">
+                    <span
+                      className={`size-1.5 shrink-0 rounded-full ${chatStatusColor(chat.status)}`}
+                    />
+                    {chat.workerKey}
+                  </span>
+                  <span className="line-clamp-2 font-medium wrap-anywhere text-foreground">
                     {chat.title}
                   </span>
-                  <Badge variant="outline" size="sm" className="shrink-0">
-                    {environmentId && chat.providerInstanceId ? (
-                      <AgentProvider
-                        environmentId={environmentId}
-                        instanceId={chat.providerInstanceId}
-                      />
-                    ) : null}
-                    <span>{chat.modelLabel}</span>
-                  </Badge>
-                </div>
-                <div className="flex w-full min-w-0 items-center gap-2 overflow-hidden text-2xs text-muted-foreground">
-                  <span className="shrink-0">{agentStatusText(chat.status, gt)}</span>
-                  {chat.branch ? (
-                    <span className="inline-flex min-w-0 items-center gap-1">
-                      <GitBranchIcon className="size-3 shrink-0" />
-                      <span className="truncate">{chat.branch}</span>
-                    </span>
-                  ) : null}
-                  {assignedTasks.length > 0 ? (
-                    <span className="ml-auto flex shrink-0 items-center gap-1">
-                      {assignedTasks.slice(0, 2).map((t) => (
-                        <Badge
-                          key={t.id}
-                          variant={t.status === "done" ? "outline" : "secondary"}
-                          size="sm"
-                          className="shrink-0"
-                        >
-                          <span
-                            className={
-                              t.status === "done" ? "font-mono text-muted-foreground" : "font-mono"
-                            }
-                          >
-                            {t.key}
-                          </span>
-                        </Badge>
-                      ))}
-                      {assignedTasks.length > 2 ? (
-                        <span className="font-mono text-3xs text-muted-foreground">
-                          +{assignedTasks.length - 2}
-                        </span>
+                  <span className="text-right text-2xs text-muted-foreground">
+                    {chat.status !== filter ? agentStatusText(chat.status, gt) : null}
+                  </span>
+                  <span className="col-start-2 col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1 truncate">
+                      {environmentId && chat.providerInstanceId ? (
+                        <AgentProvider
+                          environmentId={environmentId}
+                          instanceId={chat.providerInstanceId}
+                        />
                       ) : null}
+                      <span className="truncate">{chat.modelLabel}</span>
                     </span>
-                  ) : null}
-                </div>
-              </button>
+                    {chat.branch ? (
+                      <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono">
+                        <GitBranchIcon className="size-3 shrink-0" />
+                        <span className="truncate">{chat.branch}</span>
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+                {assignedTasks ? (
+                  <div className="col-span-2 col-start-2 flex min-w-0 flex-wrap pb-1.5 @lg:col-span-1 @lg:col-start-4 @lg:justify-end @lg:py-1.5">
+                    {assignedTasks.slice(0, 2).map((task) => (
+                      <Tooltip key={task.id}>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              data-swarm-agent-task={task.id}
+                              variant={task.status === "done" ? "ghost-muted" : "link"}
+                              size="xs"
+                              aria-label={`${task.key} ${task.title}`}
+                              onClick={() => onOpenTask(task)}
+                            />
+                          }
+                        >
+                          <span className="font-mono">{task.key}</span>
+                        </TooltipTrigger>
+                        <TooltipPopup>{task.title}</TooltipPopup>
+                      </Tooltip>
+                    ))}
+                    {assignedTasks.length > 2 ? (
+                      <Menu>
+                        <MenuTrigger
+                          render={<Button size="xs" variant="ghost-muted" />}
+                          aria-label={gt`More assigned tasks`}
+                        >
+                          +{assignedTasks.length - 2}
+                        </MenuTrigger>
+                        <MenuPopup align="end">
+                          {assignedTasks.slice(2).map((task) => (
+                            <MenuItem
+                              key={task.id}
+                              data-swarm-agent-task={task.id}
+                              onClick={() => onOpenTask(task)}
+                            >
+                              <span className="font-mono text-2xs">{task.key}</span>
+                              <MenuItemLabel>{task.title}</MenuItemLabel>
+                            </MenuItem>
+                          ))}
+                        </MenuPopup>
+                      </Menu>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
             );
           })}
         </div>

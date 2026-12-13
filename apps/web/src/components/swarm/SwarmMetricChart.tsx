@@ -124,6 +124,7 @@ export function SwarmChartRangeToggle({
   return (
     <ToggleGroup
       variant="segmented"
+      className="@max-sm/compute:max-w-full @max-sm/compute:flex-wrap"
       value={[timeRange.preset]}
       onValueChange={(nextValues) => {
         const nextPreset = nextValues[0] as SwarmChartRangePreset | undefined;
@@ -187,7 +188,6 @@ const VIEW_WIDTH = 1000;
 const VIEW_HEIGHT = 100;
 const Y_TICK_STEPS = [5, 10, 20, 25] as const;
 const MAX_Y_INTERVALS = 5;
-const THRESHOLD_LABEL_HEIGHT = 12;
 
 interface PercentScale {
   readonly lo: number;
@@ -314,28 +314,6 @@ export function SwarmMetricChart({
     };
   });
 
-  const endLabelTops: Array<number> = [];
-  const startLabelTops: Array<number> = [];
-  const collides = (tops: ReadonlyArray<number>, top: number) =>
-    tops.some((other) => Math.abs(other - top) < THRESHOLD_LABEL_HEIGHT);
-  const thresholdMarks = thresholds.map((t) => {
-    const lineTop = yFraction(t.value) * height;
-    const above = lineTop - THRESHOLD_LABEL_HEIGHT;
-    const preferredTop = above >= 0 ? above : lineTop + 1;
-    let align: "start" | "end" = "end";
-    let labelTop = preferredTop;
-    if (!collides(endLabelTops, preferredTop)) {
-      endLabelTops.push(preferredTop);
-    } else if (!collides(startLabelTops, preferredTop)) {
-      align = "start";
-      startLabelTops.push(preferredTop);
-    } else {
-      labelTop = Math.min(height - THRESHOLD_LABEL_HEIGHT, lineTop + 1);
-      endLabelTops.push(labelTop);
-    }
-    return { ...t, lineTop, labelTop, align };
-  });
-
   const firstTime =
     firstVisibleMs !== undefined && Number.isFinite(firstVisibleMs)
       ? formatAxisTime(firstVisibleMs, includeDateOnAxis)
@@ -369,10 +347,14 @@ export function SwarmMetricChart({
     return null;
   };
 
-  const hoverTimeLabel =
-    activeHoverX !== null && activeHoverMs !== null && Number.isFinite(activeHoverMs)
-      ? formatAxisTime(activeHoverMs, includeDateOnAxis)
-      : null;
+  const timeLabel =
+    activeHoverMs !== null && Number.isFinite(activeHoverMs)
+      ? formatAxisTime(activeHoverMs, true)
+      : gt`Latest readings`;
+  const readings = series.map((entry) => {
+    const value = legendValue(entry);
+    return { ...entry, reading: value !== null ? `${value.toFixed(1)}%` : gt`n/a` };
+  });
 
   const handlePlotMove = (event: React.MouseEvent<HTMLDivElement>) => {
     if (visibleIndices.length === 0) return;
@@ -392,10 +374,10 @@ export function SwarmMetricChart({
   };
 
   return (
-    <div className="@container/swarm-chart min-w-0 overflow-hidden rounded-lg border border-border/70 bg-card/50 p-3.5">
+    <div className="@container/swarm-chart min-w-0 rounded-lg border border-border bg-card/60 p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h4 className="text-xs font-medium text-foreground">{title}</h4>
+          <h3 className="text-sm font-medium text-foreground">{title}</h3>
           {subtitle ? <p className="text-2xs text-muted-foreground">{subtitle}</p> : null}
         </div>
         {timeRange && onTimeRangeChange ? (
@@ -413,7 +395,7 @@ export function SwarmMetricChart({
 
       {!hasPoints ? (
         <div
-          className="flex items-center justify-center rounded border border-dashed border-border/60 text-xs text-muted-foreground"
+          className="flex items-center justify-center text-center text-xs text-muted-foreground"
           style={{ height }}
         >
           {timestamps.length > 0 && timeRange && timeRange.preset !== "all"
@@ -422,13 +404,13 @@ export function SwarmMetricChart({
         </div>
       ) : (
         <div className="flex flex-col gap-3 @2xl/swarm-chart:flex-row @2xl/swarm-chart:gap-5">
-          <div className="min-w-0 flex-1 pt-1.5">
+          <div className="@container/plot min-w-0 flex-1 pt-2">
             <div className="flex gap-2">
               <div aria-hidden className="relative w-8 shrink-0" style={{ height }}>
                 {scale.ticks.map((tick) => (
                   <span
                     key={tick}
-                    className="absolute right-0 -translate-y-1/2 text-3xs text-muted-foreground tabular-nums"
+                    className="absolute right-0 -translate-y-1/2 text-2xs text-muted-foreground tabular-nums"
                     style={{ top: percentStyle(yFraction(tick)) }}
                   >
                     {tick}%
@@ -436,9 +418,10 @@ export function SwarmMetricChart({
                 ))}
               </div>
               <div
-                className="relative min-w-0 flex-1 select-none"
+                className="relative min-w-0 flex-1 select-none outline-ring has-focus-visible:outline-2"
                 style={{ height }}
                 onMouseMove={handlePlotMove}
+                onPointerDown={handlePlotMove}
                 onMouseLeave={() => setHoveredIdx(null)}
               >
                 {scale.ticks.map((tick) => (
@@ -450,19 +433,13 @@ export function SwarmMetricChart({
                   />
                 ))}
 
-                {thresholdMarks.map((mark) => (
-                  <div key={mark.label} aria-hidden className="pointer-events-none">
-                    <div
-                      className="absolute inset-x-0 border-t border-dashed opacity-70"
-                      style={{ top: mark.lineTop, borderColor: mark.color }}
-                    />
-                    <span
-                      className={`absolute text-3xs leading-3 ${mark.align === "end" ? "right-0" : "left-1"}`}
-                      style={{ top: mark.labelTop, color: mark.color }}
-                    >
-                      {mark.label}
-                    </span>
-                  </div>
+                {thresholds.map((mark) => (
+                  <div
+                    key={mark.label}
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 border-t border-dashed opacity-70"
+                    style={{ top: percentStyle(yFraction(mark.value)), borderColor: mark.color }}
+                  />
                 ))}
 
                 <svg
@@ -487,6 +464,23 @@ export function SwarmMetricChart({
                     ) : null,
                   )}
                 </svg>
+                {visibleIndices.length > 1 ? (
+                  <input
+                    type="range"
+                    className="sr-only"
+                    min={0}
+                    max={visibleIndices.length - 1}
+                    value={activeHoverPos ?? visibleIndices.length - 1}
+                    aria-label={title}
+                    aria-valuetext={[
+                      timeLabel,
+                      ...readings.map((entry) => `${entry.label} ${entry.reading}`),
+                    ].join(", ")}
+                    onFocus={() => setHoveredIdx(visibleIndices.length - 1)}
+                    onChange={(event) => setHoveredIdx(event.currentTarget.valueAsNumber)}
+                    onBlur={() => setHoveredIdx(null)}
+                  />
+                ) : null}
 
                 {paths.flatMap((entry) =>
                   entry.isolatedPoints.map((point) => (
@@ -529,52 +523,46 @@ export function SwarmMetricChart({
 
             <div
               aria-hidden
-              className="relative mt-1.5 ml-10 h-3.5 text-3xs whitespace-nowrap text-muted-foreground tabular-nums"
+              className="mt-2 ml-10 grid grid-flow-col auto-cols-fr gap-2 text-2xs text-muted-foreground tabular-nums"
             >
-              {hoverTimeLabel !== null && activeHoverX !== null ? (
-                <span
-                  className="absolute -translate-x-1/2 text-foreground"
-                  style={{ left: `clamp(3rem, ${percentStyle(activeHoverX)}, 100% - 3rem)` }}
-                >
-                  {hoverTimeLabel}
-                </span>
-              ) : (
-                <>
-                  {firstTime ? (
-                    <span
-                      className={
-                        lastTime ? "absolute left-0" : "absolute left-1/2 -translate-x-1/2"
-                      }
-                    >
-                      {firstTime}
-                    </span>
-                  ) : null}
-                  {midTime ? (
-                    <span className="absolute left-1/2 -translate-x-1/2">{midTime}</span>
-                  ) : null}
-                  {lastTime ? <span className="absolute right-0">{lastTime}</span> : null}
-                </>
-              )}
+              <span className={lastTime ? "text-start" : "text-center"}>{firstTime}</span>
+              {midTime ? (
+                <span className="hidden text-center @md/plot:block">{midTime}</span>
+              ) : null}
+              {lastTime ? <span className="text-end">{lastTime}</span> : null}
             </div>
           </div>
 
-          <ul className="ml-10 flex flex-wrap gap-x-4 gap-y-1 @2xl/swarm-chart:ml-0 @2xl/swarm-chart:w-52 @2xl/swarm-chart:shrink-0 @2xl/swarm-chart:flex-col @2xl/swarm-chart:flex-nowrap @2xl/swarm-chart:gap-y-2 @2xl/swarm-chart:border-l @2xl/swarm-chart:border-border/60 @2xl/swarm-chart:pl-4">
-            {series.map((s) => {
-              const value = legendValue(s);
-              return (
-                <li key={s.id} className="flex min-w-0 items-center gap-1.5 text-2xs">
+          <div className="min-w-0 space-y-2 text-xs tabular-nums @2xl/swarm-chart:w-52 @2xl/swarm-chart:shrink-0 @2xl/swarm-chart:border-l @2xl/swarm-chart:border-border/60 @2xl/swarm-chart:pl-4">
+            <div className="font-medium text-foreground">{timeLabel}</div>
+            <ul className="grid gap-x-5 gap-y-1.5 @lg/swarm-chart:grid-cols-2 @2xl/swarm-chart:grid-cols-1">
+              {readings.map((entry) => (
+                <li key={entry.id} className="flex min-w-0 items-center gap-2">
                   <span
                     className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: s.color }}
+                    style={{ backgroundColor: entry.color }}
                   />
-                  <span className="truncate text-muted-foreground">{s.label}</span>
-                  <span className="ml-auto min-w-[5ch] pl-1 text-right tabular-nums text-foreground">
-                    {value !== null ? `${value.toFixed(1)}%` : null}
+                  <span className="wrap-anywhere text-muted-foreground">{entry.label}</span>
+                  <span className="ml-auto w-[7ch] shrink-0 text-right text-foreground">
+                    {entry.reading}
                   </span>
                 </li>
-              );
-            })}
-          </ul>
+              ))}
+            </ul>
+            {thresholds.length ? (
+              <ul className="flex flex-wrap gap-x-5 gap-y-1.5 border-t border-border/60 pt-2 text-muted-foreground @2xl/swarm-chart:flex-col">
+                {thresholds.map((mark) => (
+                  <li key={mark.label} className="flex items-center gap-2">
+                    <span
+                      className="w-4 shrink-0 border-t border-dashed"
+                      style={{ borderColor: mark.color }}
+                    />
+                    {mark.label}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
         </div>
       )}
     </div>

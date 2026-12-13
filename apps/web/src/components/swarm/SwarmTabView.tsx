@@ -19,22 +19,18 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { useGT, useMessages } from "gt-react";
 import {
+  ArrowLeftIcon,
   BotIcon,
   CompassIcon,
   CpuIcon,
   FileTextIcon,
   GaugeIcon,
   HashIcon,
-  HourglassIcon,
   KanbanIcon,
   PanelLeftCloseIcon,
   PanelLeftIcon,
-  PauseIcon,
-  PlayIcon,
   PlusIcon,
-  RotateCcwIcon,
   SlidersHorizontalIcon,
-  SquareIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -47,17 +43,17 @@ import { formatEnvironmentQueryError } from "~/state/query";
 import { swarmEnvironment } from "~/state/swarm";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { selectSwarmTabUiState, type SwarmRailSection, useSwarmTabStore } from "~/swarmTabStore";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { SwarmAdvisorPanel } from "./SwarmAdvisorPanel";
+import { type AdvisorFilter, SwarmAdvisorPanel } from "./SwarmAdvisorPanel";
 import { SwarmBriefPanel } from "./SwarmBriefPanel";
 import { SwarmChannelsPanel } from "./SwarmChannelsPanel";
 import { SwarmChatsPanel, agentStatusBucket } from "./SwarmChatsPanel";
 import { SwarmComputePanel } from "./SwarmComputePanel";
 import { SwarmContextPanel } from "./SwarmContextPanel";
+import { SwarmControls } from "./SwarmControls";
 import { SwarmQuotaPanel } from "./SwarmQuotaPanel";
 import { SwarmTasksPanel } from "./SwarmTasksPanel";
 
@@ -68,17 +64,17 @@ const SIDEBAR_WIDTH_PX = 208;
 function swarmStatusMeta(status: SwarmStatus, gt: ReturnType<typeof useGT>) {
   switch (status) {
     case "running":
-      return { label: gt`Running`, variant: "success" as const, dotClass: "bg-success" };
+      return { label: gt`Running`, dotClass: "bg-success" };
     case "draining":
-      return { label: gt`Draining`, variant: "warning" as const, dotClass: "bg-warning" };
+      return { label: gt`Draining`, dotClass: "bg-warning" };
     case "paused_user":
-      return { label: gt`Paused`, variant: "outline" as const, dotClass: "bg-muted-foreground" };
+      return { label: gt`Paused`, dotClass: "bg-muted-foreground" };
     case "paused_budget":
-      return { label: gt`Paused (Quota)`, variant: "error" as const, dotClass: "bg-error" };
+      return { label: gt`Paused (Quota)`, dotClass: "bg-error" };
     case "completed":
-      return { label: gt`Completed`, variant: "info" as const, dotClass: "bg-info" };
+      return { label: gt`Completed`, dotClass: "bg-info" };
     case "stopped":
-      return { label: gt`Stopped`, variant: "outline" as const, dotClass: "bg-muted-foreground" };
+      return { label: gt`Stopped`, dotClass: "bg-muted-foreground" };
   }
 }
 
@@ -184,6 +180,9 @@ export function SwarmTabViewContent({
   const uiState = useSwarmTabStore((s) => selectSwarmTabUiState(s.byKey, storageKey));
   const patchSwarmUiState = useSwarmTabStore((s) => s.patchSwarmUiState);
 
+  const [advisorFilter, setAdvisorFilter] = useState<AdvisorFilter>("all");
+  const [returnTo, setReturnTo] = useState<"advisor" | "chats" | null>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const [addingChannel, setAddingChannel] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelDescription, setNewChannelDescription] = useState("");
@@ -251,21 +250,17 @@ export function SwarmTabViewContent({
       : 0;
   const isCompactMain = mainWidth > 0 && mainWidth < COMPACT_MAIN_PX;
 
-  const setSection = (
-    next: SwarmRailSection,
-    options?: { readonly openThreadMessageId?: string | null | undefined },
-  ) => {
+  const setSection = (next: SwarmRailSection) => {
     if (next.kind !== section.kind && confirmSectionLeave.current?.() === false) return;
     const wasDrawerOpen = drawerOpen;
-    const channelChanged =
-      next.kind === "channel" && section.kind === "channel" && next.channelId !== section.channelId;
+    setReturnTo(null);
+    returnFocus.current = null;
     patchSwarmUiState(storageKey, {
       section: next,
-      ...(options?.openThreadMessageId !== undefined
-        ? { openThreadMessageId: options.openThreadMessageId }
-        : channelChanged
-          ? { openThreadMessageId: null }
-          : {}),
+      ...(next.kind === "channel" &&
+      (section.kind !== "channel" || next.channelId !== section.channelId)
+        ? { openThreadMessageId: null }
+        : {}),
     });
     if (wasDrawerOpen) {
       closeDrawer(false);
@@ -308,12 +303,21 @@ export function SwarmTabViewContent({
       ? (channels.find((c) => c.id === section.channelId) ?? channels[0] ?? null)
       : null;
 
-  const openAdvisorMessage = (messageId: string) => {
-    if (!advisorChannel) return;
-    setSection(
-      { kind: "channel", channelId: advisorChannel.id },
-      { openThreadMessageId: messageId },
-    );
+  const rememberSource = (source: "advisor" | "chats") => {
+    setReturnTo(source);
+    window.requestAnimationFrame(() => {
+      const main = mainRef.current;
+      if (main && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
+    });
+  };
+
+  const goBack = () => {
+    if (!returnTo) return;
+    const target = returnFocus.current;
+    setSection({ kind: returnTo });
+    window.requestAnimationFrame(() => {
+      (target?.isConnected ? target : mainRef.current)?.focus({ preventScroll: true });
+    });
   };
 
   const closeAddChannel = () => {
@@ -330,18 +334,62 @@ export function SwarmTabViewContent({
     try {
       const description = newChannelDescription.trim() || null;
       await onCreateChannel({ name: trimmed, description });
-      setCreatingChannel(false);
       closeAddChannel();
     } catch (error) {
-      setCreatingChannel(false);
-      throw error;
+      toastManager.add({
+        type: "error",
+        title: error instanceof Error ? error.message : gt`Could not create channel`,
+      });
     }
+    setCreatingChannel(false);
   };
 
+  const status = (
+    <span
+      role="status"
+      className="inline-flex min-w-0 items-center gap-1.5 text-2xs font-medium text-muted-foreground"
+    >
+      <span
+        className={cn("size-1.5 shrink-0 rounded-full", statusInfo.dotClass)}
+        aria-hidden="true"
+      />
+      <span className="truncate">{statusInfo.label}</span>
+    </span>
+  );
+  const controls = <SwarmControls key={swarm.status} status={swarm.status} onControl={onControl} />;
+
+  const navItem = (
+    next: SwarmRailSection,
+    Icon: typeof BotIcon,
+    detail?: React.ReactNode,
+    channelName?: string,
+  ) => {
+    const selected =
+      next.kind === "channel" ? activeChannel?.id === next.channelId : section.kind === next.kind;
+    return (
+      <button
+        key={next.kind === "channel" ? next.channelId : next.kind}
+        type="button"
+        onClick={() => setSection(next)}
+        aria-current={selected ? "page" : undefined}
+        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+      >
+        <Icon className="size-3.5 shrink-0" />
+        <span className="truncate">{channelName ?? sectionTitle(next, null, gt)}</span>
+        {detail ? (
+          <span
+            aria-hidden="true"
+            className="ml-auto text-2xs font-normal text-muted-foreground tabular-nums"
+          >
+            {detail}
+          </span>
+        ) : null}
+      </button>
+    );
+  };
   const renderSidebarContent = (inDrawer: boolean) => (
     <>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden p-2.5">
-        {/* Strict rail section order: RESOURCES -> BOARD -> CHANNELS */}
         <section data-swarm-rail-section="RESOURCES" className="space-y-0.5">
           <div className="flex items-center justify-between px-2 pb-0.5">
             <span className="text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
@@ -374,134 +422,26 @@ export function SwarmTabViewContent({
               </Tooltip>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "quota" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "quota"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <GaugeIcon className="size-3.5" />
-              {gt`Quota`}
-            </span>
-            {activeQuotaCount > 0 ? (
-              <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
-                {activeQuotaCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "compute" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "compute"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <CpuIcon className="size-3.5" />
-              {gt`Compute`}
-            </span>
-            {compute.cpuPercent !== null ? (
-              <span aria-hidden="true" className="font-mono text-3xs text-muted-foreground">
-                {compute.cpuPercent.toFixed(0)}%
-              </span>
-            ) : null}
-          </button>
+          {navItem({ kind: "quota" }, GaugeIcon, activeQuotaCount)}
+          {navItem(
+            { kind: "compute" },
+            CpuIcon,
+            compute.cpuPercent !== null ? `${compute.cpuPercent.toFixed(0)}%` : null,
+          )}
         </section>
-
         <section data-swarm-rail-section="BOARD" className="space-y-0.5">
           <div className="px-2 pb-0.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
             {gt`BOARD`}
           </div>
-          {(
-            [
-              ["brief", FileTextIcon],
-              ["context", SlidersHorizontalIcon],
-            ] as const
-          ).map(([kind, Icon]) => (
-            <button
-              key={kind}
-              type="button"
-              onClick={() => setSection({ kind })}
-              className={cn(
-                "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                section.kind === kind
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-              )}
-            >
-              <Icon className="size-3.5" />
-              {sectionTitle({ kind }, null, gt)}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "tasks" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "tasks"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <KanbanIcon className="size-3.5" />
-              {gt`Tasks`}
-            </span>
-            {openTaskCount > 0 ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
-                {openTaskCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "chats" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "chats"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <BotIcon className="size-3.5" />
-              {gt`Agents`}
-            </span>
-            {activeParticipantCount > 0 ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
-                {activeParticipantCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection({ kind: "advisor" })}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-              section.kind === "advisor"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <CompassIcon className="size-3.5" />
-              {gt`Advisor`}
-            </span>
-            {snapshot.advisorRunning ? (
-              <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-warning" />
-            ) : (swarm.advisorIntervalSec ?? 1) <= 0 ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-muted-foreground">
-                {gt`Off`}
-              </span>
-            ) : advisorRuns.length > 0 ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
-                {advisorRuns.length}
-              </span>
-            ) : null}
-          </button>
+          {navItem({ kind: "brief" }, FileTextIcon)}
+          {navItem({ kind: "context" }, SlidersHorizontalIcon)}
+          {navItem({ kind: "tasks" }, KanbanIcon, openTaskCount)}
+          {navItem({ kind: "chats" }, BotIcon, activeParticipantCount)}
+          {navItem(
+            { kind: "advisor" },
+            CompassIcon,
+            snapshot.advisorRunning ? gt`Running` : swarm.advisorIntervalSec === 0 ? gt`Off` : null,
+          )}
         </section>
 
         <section data-swarm-rail-section="CHANNELS" className="space-y-0.5">
@@ -524,14 +464,16 @@ export function SwarmTabViewContent({
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.preventDefault();
+                  e.stopPropagation();
                   closeAddChannel();
                 }
               }}
-              className="space-y-1.5 rounded-md border border-border/70 bg-background/60 p-2"
+              className="space-y-1.5 py-2"
             >
               <Input
                 size="sm"
                 autoFocus
+                aria-label={gt`Channel name`}
                 placeholder={gt`channel-name`}
                 value={newChannelName}
                 onChange={(e) => setNewChannelName(e.target.value)}
@@ -539,6 +481,7 @@ export function SwarmTabViewContent({
               <Input
                 size="sm"
                 maxLength={120}
+                aria-label={gt`Short description (optional)`}
                 placeholder={gt`Short description (optional)`}
                 value={newChannelDescription}
                 onChange={(e) => setNewChannelDescription(e.target.value)}
@@ -557,161 +500,14 @@ export function SwarmTabViewContent({
               </div>
             </form>
           ) : null}
-          {channels.map((channel) => {
-            const selected = section.kind === "channel" && section.channelId === channel.id;
-            return (
-              <button
-                key={channel.id}
-                type="button"
-                onClick={() => setSection({ kind: "channel", channelId: channel.id })}
-                className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
-                  selected
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                }`}
-              >
-                <span className="flex w-full min-w-0 items-center gap-1.5">
-                  <HashIcon className="size-3.5 shrink-0" />
-                  <span className="truncate font-medium">{channel.name}</span>
-                </span>
-              </button>
-            );
-          })}
+          {channels.map((channel) =>
+            navItem({ kind: "channel", channelId: channel.id }, HashIcon, null, channel.name),
+          )}
         </section>
       </div>
-
-      <div className="shrink-0 space-y-2 border-t border-border/60 bg-background/40 p-2.5">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
-            <span className={`size-1.5 rounded-full ${statusInfo.dotClass}`} aria-hidden="true" />
-            {gt`Status`}
-          </span>
-          <Badge variant={statusInfo.variant} size="sm">
-            {statusInfo.label}
-          </Badge>
-        </div>
-
-        {swarm.status === "running" ? (
-          <div className="space-y-1.5">
-            <div className="grid grid-cols-2 gap-1.5">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      className="w-full justify-center"
-                      onClick={() => void onControl("drain")}
-                    />
-                  }
-                >
-                  <HourglassIcon className="size-3" />
-                  {gt`Drain`}
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {gt`Stop launching new workers, give active workers 5 minutes to wrap up before interrupting any still running, and leave the swarm in draining.`}
-                </TooltipPopup>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      className="w-full justify-center"
-                      onClick={() => void onControl("pause")}
-                    />
-                  }
-                >
-                  <PauseIcon className="size-3" />
-                  {gt`Pause`}
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {gt`Immediately interrupt active orchestrator and worker runs, cancel queued runs, and pause the swarm until you resume.`}
-                </TooltipPopup>
-              </Tooltip>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      className="min-w-0 flex-1 justify-center"
-                      onClick={() => void onControl("reset_session")}
-                    />
-                  }
-                >
-                  <RotateCcwIcon className="size-3 shrink-0" />
-                  <span className="truncate">{gt`Reset context`}</span>
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {gt`Start a fresh orchestrator session while keeping the visible chat transcript, brief, tasks, channels, and workers.`}
-                </TooltipPopup>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="xs"
-                      variant="destructive-outline"
-                      className="shrink-0"
-                      onClick={() => void onControl("stop")}
-                    />
-                  }
-                >
-                  <SquareIcon className="size-3" />
-                  {gt`Stop`}
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {gt`Stop the swarm, cancel heartbeats, and immediately interrupt all active runs.`}
-                </TooltipPopup>
-              </Tooltip>
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1.5">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    className="min-w-0 flex-1 justify-center"
-                    onClick={() => void onControl("resume")}
-                  />
-                }
-              >
-                <PlayIcon className="size-3" />
-                {gt`Resume`}
-              </TooltipTrigger>
-              <TooltipPopup>
-                {gt`Resume the swarm, re-enable heartbeats, and wake the orchestrator to continue scheduling workers.`}
-              </TooltipPopup>
-            </Tooltip>
-            {swarm.status !== "stopped" && swarm.status !== "completed" ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="xs"
-                      variant="destructive-outline"
-                      className="shrink-0"
-                      onClick={() => void onControl("stop")}
-                    />
-                  }
-                >
-                  <SquareIcon className="size-3" />
-                  {gt`Stop`}
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {gt`Stop the swarm, cancel heartbeats, and immediately interrupt all active runs.`}
-                </TooltipPopup>
-              </Tooltip>
-            ) : null}
-          </div>
-        )}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t border-border/60 p-2.5">
+        {status}
+        {controls}
       </div>
     </>
   );
@@ -724,7 +520,7 @@ export function SwarmTabViewContent({
       {sidebarVisibleInline ? (
         <aside
           aria-label={gt`Swarm navigation`}
-          className="flex w-52 shrink-0 flex-col border-r border-border/60 bg-card/20 text-xs"
+          className="flex w-52 shrink-0 flex-col border-r border-border bg-card/50 text-xs"
         >
           {renderSidebarContent(false)}
         </aside>
@@ -746,6 +542,8 @@ export function SwarmTabViewContent({
             aria-label={gt`Swarm navigation`}
             data-swarm-rail-drawer
             onKeyDown={(event) => {
+              if (event.target instanceof Node && !event.currentTarget.contains(event.target))
+                return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
@@ -805,14 +603,32 @@ export function SwarmTabViewContent({
                 {sectionTitle(section, activeChannel?.name ?? null, gt)}
               </span>
             </div>
-            <Badge variant={statusInfo.variant} size="sm" className="shrink-0">
-              {statusInfo.label}
-            </Badge>
+            {!drawerOpen && (
+              <div className="flex min-w-0 items-center gap-2">
+                {status}
+                {controls}
+              </div>
+            )}
           </div>
         ) : null}
-
+        {returnTo && (
+          <div className="shrink-0 border-b border-border/50 px-3 py-1">
+            <Button variant="ghost-muted" size="xs" onClick={goBack}>
+              <ArrowLeftIcon />
+              {returnTo === "advisor" ? gt`Back to Advisor` : gt`Back to Agents`}
+            </Button>
+          </div>
+        )}
         <main
           ref={mainRef}
+          onFocusCapture={(event) => {
+            if (
+              (section.kind === "chats" || section.kind === "advisor") &&
+              event.currentTarget.contains(event.target)
+            ) {
+              returnFocus.current = event.target;
+            }
+          }}
           tabIndex={-1}
           className={cn(
             "min-h-0 min-w-0 flex-1 overflow-x-hidden scrollbar-gutter-both focus:outline-none",
@@ -864,6 +680,9 @@ export function SwarmTabViewContent({
               />
             ) : section.kind === "brief" ? (
               <SwarmBriefPanel
+                confirmLeaveRef={confirmSectionLeave}
+                threadKey={storageKey}
+                surfaceId={`swarm:${swarm.id}`}
                 brief={swarm.brief}
                 onUpdateBrief={onUpdateBrief}
                 cwd={cwd}
@@ -900,23 +719,10 @@ export function SwarmTabViewContent({
                 environmentId={environmentId}
                 threadRef={threadRef}
               />
-            ) : section.kind === "advisor" ? (
-              <SwarmAdvisorPanel
-                swarmStatus={swarm.status}
-                rootThreadId={swarm.rootThreadId}
-                advisorIntervalSec={swarm.advisorIntervalSec}
-                nextAdvisorAt={swarm.nextAdvisorAt}
-                advisorRunning={snapshot.advisorRunning === true}
-                advisorRuns={advisorRuns}
-                messages={messages}
-                onRunAdvisor={onRunAdvisor}
-                onSetAdvisorInterval={onSetAdvisorInterval}
-                onOpenAdvisorMessage={advisorChannel ? openAdvisorMessage : undefined}
-                onOpenChat={onOpenChat}
-              />
             ) : section.kind === "channel" ? (
               <SwarmChannelsPanel
                 channel={activeChannel}
+                swarmStatus={swarm.status}
                 messages={messages}
                 onPostMessage={onPostMessage}
                 onLoadThread={onLoadThread}
@@ -929,15 +735,55 @@ export function SwarmTabViewContent({
                 environmentId={environmentId}
                 threadRef={threadRef}
               />
-            ) : (
-              <SwarmChatsPanel
-                environmentId={environmentId}
-                chats={participantChats}
-                tasks={tasks}
-                filter={uiState.agentFilter}
-                onFilterChange={(agentFilter) => patchSwarmUiState(storageKey, { agentFilter })}
-                onOpenChat={onOpenChat}
-              />
+            ) : null}
+            {(section.kind === "advisor" || returnTo === "advisor") && (
+              <div className="h-full" hidden={section.kind !== "advisor"}>
+                <SwarmAdvisorPanel
+                  filter={advisorFilter}
+                  onFilterChange={setAdvisorFilter}
+                  swarmStatus={swarm.status}
+                  rootThreadId={swarm.rootThreadId}
+                  advisorIntervalSec={swarm.advisorIntervalSec}
+                  nextAdvisorAt={swarm.nextAdvisorAt}
+                  advisorRunning={snapshot.advisorRunning === true}
+                  advisorRuns={advisorRuns}
+                  messages={messages}
+                  onRunAdvisor={onRunAdvisor}
+                  onSetAdvisorInterval={onSetAdvisorInterval}
+                  onOpenAdvisorMessage={
+                    advisorChannel
+                      ? (messageId) => {
+                          rememberSource("advisor");
+                          patchSwarmUiState(storageKey, {
+                            section: { kind: "channel", channelId: advisorChannel.id },
+                            openThreadMessageId: messageId,
+                          });
+                        }
+                      : undefined
+                  }
+                  onOpenChat={onOpenChat}
+                />
+              </div>
+            )}
+            {(section.kind === "chats" || returnTo === "chats") && (
+              <div className="h-full overflow-y-auto" hidden={section.kind !== "chats"}>
+                <SwarmChatsPanel
+                  environmentId={environmentId}
+                  chats={participantChats}
+                  tasks={tasks}
+                  filter={uiState.agentFilter}
+                  onFilterChange={(agentFilter) => patchSwarmUiState(storageKey, { agentFilter })}
+                  onOpenTask={(task) => {
+                    rememberSource("chats");
+                    patchSwarmUiState(storageKey, {
+                      section: { kind: "tasks" },
+                      taskFilter: task.status,
+                      selectedTaskId: task.id,
+                    });
+                  }}
+                  onOpenChat={onOpenChat}
+                />
+              </div>
             )}
           </div>
         </main>
@@ -994,9 +840,19 @@ export function SwarmTabView({
 
   return (
     <SwarmTabViewContent
+      key={snapshot.swarm.id}
       snapshot={snapshot}
       onControl={async (action) => {
-        await controlSwarm({ environmentId, input: { swarmId: snapshot.swarm.id, action } });
+        const result = await controlSwarm({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id, action },
+        });
+        if (result._tag === "Failure") {
+          toastManager.add({
+            type: "error",
+            title: formatEnvironmentQueryError(result.cause, messages),
+          });
+        }
       }}
       onUpdateLimits={async (limits) => {
         const result = await updateLimits({
@@ -1029,13 +885,22 @@ export function SwarmTabView({
           : undefined
       }
       onUpdateBrief={async (brief) => {
-        await updateBrief({ environmentId, input: { swarmId: snapshot.swarm.id, brief } });
+        const result = await updateBrief({
+          environmentId,
+          input: { swarmId: snapshot.swarm.id, brief },
+        });
+        if (result._tag === "Failure") {
+          throw new Error(formatEnvironmentQueryError(result.cause, messages));
+        }
       }}
       onCreateChannel={async ({ name, description }) => {
-        await createChannel({
+        const result = await createChannel({
           environmentId,
           input: { swarmId: snapshot.swarm.id, name, description },
         });
+        if (result._tag === "Failure") {
+          throw new Error(formatEnvironmentQueryError(result.cause, messages));
+        }
       }}
       onPostMessage={async ({ channelId, body, parentMessageId }) => {
         const result = await postMessage({
@@ -1067,7 +932,7 @@ export function SwarmTabView({
         return result._tag === "Success" ? result.value : null;
       }}
       onCreateTask={async ({ title, description, priority }) => {
-        await createTask({
+        const result = await createTask({
           environmentId,
           input: {
             swarmId: snapshot.swarm.id,
@@ -1078,6 +943,9 @@ export function SwarmTabView({
             labels: [],
           },
         });
+        if (result._tag === "Failure") {
+          throw new Error(formatEnvironmentQueryError(result.cause, messages));
+        }
       }}
       onUpdateTask={async ({ taskId, status, priority }) => {
         await updateTask({
@@ -1091,10 +959,13 @@ export function SwarmTabView({
         });
       }}
       onAddComment={async (taskId, body) => {
-        await addComment({
+        const result = await addComment({
           environmentId,
           input: { swarmId: snapshot.swarm.id, taskId, body },
         });
+        if (result._tag === "Failure") {
+          throw new Error(formatEnvironmentQueryError(result.cause, messages));
+        }
       }}
       onRefreshQuotas={async () => {
         await refreshQuotas({

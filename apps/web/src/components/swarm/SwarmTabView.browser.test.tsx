@@ -249,9 +249,14 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     .element(page.getByRole("heading", { name: "Fix Test Suite Swarm" }))
     .not.toBeInTheDocument();
   await expect.element(page.getByText("Running")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Drain" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Drain" })).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Pause" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  const actions = page.getByRole("button", { name: "Swarm actions" });
+  await actions.click();
+  await expect.element(page.getByRole("menuitem", { name: "Drain" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Stop" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  expect(onControl).not.toHaveBeenCalled();
 
   const railSections = Array.from(
     screen.container.querySelectorAll("[data-swarm-rail-section]"),
@@ -297,10 +302,18 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     false,
   );
 
+  const search = page.getByPlaceholder("Search tasks");
+  await search.fill("missing");
+  await expect.element(page.getByText("No tasks match this filter.")).toBeVisible();
+  await search.fill("W-1");
+  await expect
+    .element(page.getByRole("button", { name: /Write regression coverage/ }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
   // Clicking a task reveals the right details panel with the assignee button; closing hides it again.
   await page.getByRole("button", { name: /Write regression coverage/ }).click();
   expect(screen.container.querySelector("[data-swarm-task-details]")).not.toBeNull();
-  await expect.element(page.getByRole("button", { name: "Implement tests" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /W-1.*Implement tests/ })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   expect(screen.container.querySelector("[data-swarm-task-details]")).toBeNull();
   await userEvent.keyboard("{ArrowDown}");
@@ -316,6 +329,16 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     "Describe the high-level goal and key direction for this swarm…",
   );
   await briefTextarea.fill("Ship release telemetry and stabilize CI.");
+  {
+    using confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await page.getByRole("button", { name: /^Tasks/ }).click();
+    expect(confirm).toHaveBeenCalledOnce();
+    await expect.element(briefTextarea).toHaveValue("Ship release telemetry and stabilize CI.");
+  }
+  onUpdateBrief.mockRejectedValueOnce(new Error("Connection lost"));
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Connection lost");
+  await expect.element(briefTextarea).toHaveValue("Ship release telemetry and stabilize CI.");
   await page.getByRole("button", { name: "Save" }).click();
   expect(onUpdateBrief).toHaveBeenCalledWith("Ship release telemetry and stabilize CI.");
 
@@ -399,6 +422,10 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
     .element(page.getByRole("img", { name: "Compute Utilization History" }))
     .toBeVisible();
   await expect.element(page.getByText(/24\.5% \/ 50%/)).toBeVisible();
+  const history = page.getByRole("slider", { name: "Compute Utilization History" });
+  history.element().focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(history.element().getAttribute("aria-valuetext")).toContain("Host CPU % 20.0%");
 
   // Tasks: create a board task
   await page.getByRole("button", { name: /^Tasks/ }).click();
@@ -426,9 +453,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect
     .element(page.getByText("Channel #backend was created: API routes & tests"))
     .toBeVisible();
-  await page
-    .getByPlaceholder("Message #general (wakes Orchestrator)…")
-    .fill("Focus on flaky tests.");
+  await page.getByPlaceholder("Message #general…").fill("Focus on flaky tests.");
   await page.getByRole("button", { name: "Send" }).click();
   expect(onPostMessage).toHaveBeenCalledWith({
     channelId: "ch-general",
@@ -440,6 +465,17 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await expect.element(page.getByRole("heading", { name: "Agents" })).toBeVisible();
   await expect.element(page.getByText("Orchestrator Chat")).not.toBeInTheDocument();
   await expect.element(page.getByText("W-1").first()).toBeVisible();
+  await page.getByRole("button", { name: /^All/ }).click();
+  const taskLink = screen.container.querySelector<HTMLButtonElement>(
+    '[data-swarm-agent-task="task-1"]',
+  )!;
+  await userEvent.click(taskLink);
+  await expect.element(page.getByRole("button", { name: "Close task details" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to Agents" }).click();
+  await expect
+    .element(page.getByRole("button", { name: /^All/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => document.activeElement === taskLink).toBe(true);
   await page
     .getByRole("button", { name: /Implement tests/ })
     .first()
@@ -662,7 +698,7 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
   await expect.element(page.getByText(/connect_token=toktok/)).toBeVisible();
   const descriptionEl = page.getByText(/connect_token=toktok/).element() as HTMLElement;
   const commentEl = page.getByText(/CommentPayload_/).element() as HTMLElement;
-  const detailCard = descriptionEl.closest("div.rounded-lg") as HTMLElement | null;
+  const detailCard = descriptionEl.closest("[data-swarm-task-details]") as HTMLElement | null;
   const detailScrollBody = descriptionEl.closest("div.overflow-y-auto") as HTMLElement | null;
   const assigneeButton = detailScrollBody?.querySelector("button") as HTMLElement | null;
   if (!detailCard || !detailScrollBody || !assigneeButton) {
@@ -697,10 +733,10 @@ it("wraps long unbroken text without horizontal overflow across swarm tab panels
   await expect.element(page.getByText(msgToken)).toBeVisible();
   const sysEl = page.getByText(sysToken).element() as HTMLElement;
   const msgEl = page.getByText(msgToken).element() as HTMLElement;
-  const msgCard = msgEl.closest("div.rounded-lg") as HTMLElement | null;
-  if (!msgCard) throw new Error("Expected channel message card");
+  const msgRow = msgEl.closest("[data-swarm-message-id]") as HTMLElement | null;
+  if (!msgRow) throw new Error("Expected channel message row");
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
-  expect(msgCard.scrollWidth).toBeLessThanOrEqual(msgCard.clientWidth);
+  expect(msgRow.scrollWidth).toBeLessThanOrEqual(msgRow.clientWidth);
   expect(sysEl.getBoundingClientRect().right).toBeLessThanOrEqual(
     main.getBoundingClientRect().right + 1,
   );
@@ -795,7 +831,21 @@ it("renders Reset context control, active resource locks bar, and blockedBy depe
   await expect.element(page.getByText("after TASK-1").first()).toBeVisible();
   await expect.element(page.getByText("after TASK-3").first()).toBeVisible();
 
-  await page.getByRole("button", { name: "Reset context" }).click();
+  await page.getByRole("button", { name: /^All/ }).click();
+  await page.getByRole("button", { name: /Write regression coverage/ }).click();
+  const comment = page.getByRole("textbox", { name: "Add comment" });
+  await comment.fill("Only for TASK-1");
+  await page.getByPlaceholder("Search tasks").fill("downstream");
+  await page.getByRole("button", { name: /Verify downstream integration/ }).click();
+  await expect.element(comment).toHaveValue("");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await page.getByRole("button", { name: /Write regression coverage/ }).click();
+  await expect.element(comment).toHaveValue("Only for TASK-1");
+
+  await page.getByRole("button", { name: "Swarm actions" }).click();
+  await page.getByRole("menuitem", { name: "Reset context" }).click();
+  expect(onControl).not.toHaveBeenCalled();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Reset context" }).click();
   expect(onControl).toHaveBeenCalledWith("reset_session");
 
   const main = screen.container.querySelector("main");
@@ -1250,9 +1300,7 @@ it("scopes task shortcuts to panel focus, keeps drawer Escape isolated, keeps ex
     expect(compactDetails?.parentElement?.contains(document.activeElement)).toBe(true);
 
     // Live snapshot updates replacing task object references must NOT steal focus from the comment input.
-    const commentInput = page
-      .getByPlaceholder("Comment on task (wakes assignee)…")
-      .element() as HTMLInputElement;
+    const commentInput = page.getByPlaceholder("Add comment").element() as HTMLInputElement;
     commentInput.focus();
     expect(document.activeElement).toBe(commentInput);
     const refreshedSnapshot: SwarmSnapshot = {
@@ -1511,6 +1559,12 @@ it("renders Advisor subpage, deep-links into #advisor threads, and supports Slac
   await page.getByRole("button", { name: "Inspect transcript" }).first().click();
   expect(onOpenChat).toHaveBeenCalledWith(silentAdvisorThreadId);
 
+  await page.getByRole("button", { name: /^Advice/ }).click();
+  await page.getByRole("button", { name: "View in #advisor" }).click();
+  await page.getByRole("button", { name: "Back to Advisor" }).click();
+  await expect
+    .element(page.getByRole("button", { name: /^Advice/ }))
+    .toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "View in #advisor" }).click();
   await expect.element(page.getByText("Adopting this in TASK-4.")).toBeVisible();
   expect(screen.container.querySelector("[data-swarm-thread-drawer]")).not.toBeNull();

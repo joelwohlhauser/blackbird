@@ -1,3 +1,4 @@
+import { SwarmFilterTabs } from "./SwarmFilterTabs";
 import {
   type BoardMessage,
   DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
@@ -8,13 +9,16 @@ import {
 } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
-import { ClockIcon, ExternalLinkIcon, HashIcon, PlayIcon, RefreshCwIcon } from "lucide-react";
+import { ClockIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { Badge } from "../ui/badge";
+import { useClientSettings } from "~/hooks/useSettings";
+import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "~/timestampFormat";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+export type AdvisorFilter = "all" | "advice" | "failed";
 
 const ADVISOR_CADENCE_OPTIONS = [
   0, // off / disabled
@@ -58,19 +62,6 @@ function formatRunDuration(
   return gt`took ${{ duration: formatDuration(durationMs, m) }}`;
 }
 
-function formatTimeAgo(
-  iso: IsoDateTime,
-  nowMs: number,
-  gt: ReturnType<typeof useGT>,
-  m: ReturnType<typeof useMessages>,
-): string {
-  const targetMs = Date.parse(iso);
-  if (!Number.isFinite(targetMs)) return "";
-  const diffMs = Math.max(0, nowMs - targetMs);
-  if (diffMs < 60_000) return gt`Just now`;
-  return gt`${{ duration: formatDuration(diffMs, m) }} ago`;
-}
-
 function formatNextRun(
   nextAdvisorAt: IsoDateTime | null | undefined,
   advisorDisabled: boolean,
@@ -81,9 +72,9 @@ function formatNextRun(
   m: ReturnType<typeof useMessages>,
 ): string {
   if (advisorDisabled) return gt`Disabled`;
-  if (advisorRunning) return gt`Running audit now…`;
-  if (swarmStatus !== "running") return gt`Paused while swarm is not running`;
-  if (!nextAdvisorAt) return gt`Scheduled on next tick`;
+  if (advisorRunning) return gt`Checking now…`;
+  if (swarmStatus !== "running") return gt`Checks paused`;
+  if (!nextAdvisorAt) return gt`Next check pending`;
   const targetMs = Date.parse(nextAdvisorAt);
   if (!Number.isFinite(targetMs)) return gt`Scheduled`;
   const diffMs = targetMs - nowMs;
@@ -98,6 +89,8 @@ export function SwarmAdvisorPanel({
   nextAdvisorAt,
   advisorRunning,
   advisorRuns,
+  filter,
+  onFilterChange,
   messages,
   onRunAdvisor,
   onSetAdvisorInterval,
@@ -110,6 +103,8 @@ export function SwarmAdvisorPanel({
   readonly nextAdvisorAt: IsoDateTime | null | undefined;
   readonly advisorRunning: boolean;
   readonly advisorRuns: ReadonlyArray<SwarmAdvisorRun>;
+  readonly filter: AdvisorFilter;
+  readonly onFilterChange: (filter: AdvisorFilter) => void;
   readonly messages: ReadonlyArray<BoardMessage>;
   readonly onRunAdvisor?: (() => Promise<void>) | undefined;
   readonly onSetAdvisorInterval?: ((intervalSec: number) => Promise<void>) | undefined;
@@ -118,6 +113,7 @@ export function SwarmAdvisorPanel({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [triggering, setTriggering] = useState(false);
   const [savingInterval, setSavingInterval] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -134,6 +130,17 @@ export function SwarmAdvisorPanel({
   )
     ? [...ADVISOR_CADENCE_OPTIONS]
     : [...ADVISOR_CADENCE_OPTIONS, effectiveIntervalSec].toSorted((a, b) => a - b);
+
+  const runs = {
+    all: advisorRuns,
+    advice: advisorRuns.filter((run) => run.outcome === "posted"),
+    failed: advisorRuns.filter((run) => run.status === "failed"),
+  };
+  const filters = [
+    ["all", gt`All`],
+    ["advice", gt`Advice`],
+    ["failed", gt`Failed`],
+  ] as const;
 
   const orchestratorReplyByParentId = new Set<string>();
   const replyCountByParentId = new Map<string, number>();
@@ -185,41 +192,34 @@ export function SwarmAdvisorPanel({
   );
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-4">
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 space-y-1">
           <h3 className="text-sm font-medium text-foreground">{gt`Swarm Advisor`}</h3>
-          <p className="text-xs text-muted-foreground">
-            {gt`Periodic read-only audit with fresh context on the Orchestrator's model. Defaults to silence when healthy; posts high-leverage advice to #advisor.`}
-          </p>
-        </div>
-        {onRunAdvisor ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || advisorDisabled || swarmStatus === "stopped"}
-            onClick={() => void handleRunNow()}
-          >
-            {busy ? (
-              <RefreshCwIcon className="size-3 animate-spin" />
+          <div className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
+            <ClockIcon className="size-3.5 shrink-0" />
+            {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
+              <Tooltip>
+                <TooltipTrigger render={<time dateTime={nextAdvisorAt} />}>
+                  {nextRunText}
+                </TooltipTrigger>
+                <TooltipPopup>
+                  {formatDateTimeTimestamp(nextAdvisorAt, timestampFormat)}
+                </TooltipPopup>
+              </Tooltip>
             ) : (
-              <PlayIcon className="size-3" />
+              <span>{nextRunText}</span>
             )}
-            {busy ? gt`Running…` : gt`Run Advisor now`}
-          </Button>
-        ) : null}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/30 px-3 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground">{gt`Cadence`}</span>
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {onSetAdvisorInterval ? (
             <Select
               value={String(effectiveIntervalSec)}
               onValueChange={(value) => void handleIntervalChange(value)}
               disabled={savingInterval}
             >
-              <SelectTrigger size="sm" aria-label={gt`Advisor cadence`} className="w-36">
+              <SelectTrigger size="sm" variant="ghost" aria-label={gt`Advisor cadence`}>
                 <SelectValue>
                   {(value: string | null) =>
                     formatCadenceOption(Number(value ?? effectiveIntervalSec), gt)
@@ -235,134 +235,125 @@ export function SwarmAdvisorPanel({
               </SelectPopup>
             </Select>
           ) : (
-            <span className="font-medium text-foreground">
+            <span className="text-muted-foreground">
               {formatCadenceOption(effectiveIntervalSec, gt)}
             </span>
           )}
-        </div>
-        <div className="flex items-center gap-1.5 text-muted-foreground">
-          <ClockIcon className="size-3.5 shrink-0" />
-          {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="cursor-default" />}>
-                {nextRunText}
-              </TooltipTrigger>
-              <TooltipPopup>{new Date(nextAdvisorAt).toLocaleString()}</TooltipPopup>
-            </Tooltip>
-          ) : (
-            <span>{nextRunText}</span>
-          )}
+          {onRunAdvisor ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || advisorDisabled || swarmStatus === "stopped"}
+              onClick={() => void handleRunNow()}
+            >
+              <PlayIcon className="size-3" />
+              {busy ? gt`Running…` : gt`Run Advisor now`}
+            </Button>
+          ) : null}
         </div>
       </div>
-
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-        {advisorRuns.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/60 p-6 text-center text-xs text-muted-foreground">
-            {advisorDisabled
-              ? gt`Swarm Advisor is disabled. Pick a cadence above to enable periodic audits.`
-              : gt`No advisor runs yet. The first check runs on schedule or when you click Run Advisor now.`}
-          </div>
+      <SwarmFilterTabs
+        label={gt`Advisor checks`}
+        value={filter}
+        onChange={onFilterChange}
+        options={filters.map(([value, label]) => ({ value, label, count: runs[value].length }))}
+      />
+      <div key={filter} className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+        {runs[filter].length === 0 ? (
+          <p className="py-6 text-center text-muted-foreground">
+            {filter === "advice"
+              ? gt`No advice posted yet.`
+              : filter === "failed"
+                ? gt`No failed checks.`
+                : advisorDisabled
+                  ? gt`Swarm Advisor is disabled. Pick a cadence above to enable periodic audits.`
+                  : gt`The Advisor checks the swarm with fresh context and posts advice to #advisor only when needed.`}
+          </p>
         ) : (
-          advisorRuns.map((run) => {
+          runs[filter].map((run) => {
+            const messageId = run.postedMessageId;
             const hasOrchestratorReply =
               run.orchestratorReplied ??
-              (run.postedMessageId !== null &&
-                orchestratorReplyByParentId.has(run.postedMessageId));
-            const totalReplies =
-              run.replyCount ??
-              (run.postedMessageId !== null
-                ? (replyCountByParentId.get(run.postedMessageId) ?? 0)
-                : 0);
-
+              (messageId !== null && orchestratorReplyByParentId.has(messageId));
+            const count =
+              run.replyCount ?? (messageId ? (replyCountByParentId.get(messageId) ?? 0) : 0);
+            const failed = run.status === "failed";
+            const silent = run.status === "completed" && run.outcome !== "posted";
             return (
               <div
                 key={run.id}
                 data-swarm-advisor-run-id={run.id}
-                className="rounded-lg border border-border/60 bg-card/40 px-3 py-2.5 text-xs"
+                className={`rounded-lg border border-border/75 bg-card/60 px-3 ${silent ? "py-2 text-muted-foreground" : "py-3 text-foreground"}`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {run.status === "running" ? (
-                      <Badge variant="warning" size="sm">
-                        {gt`Running`}
-                      </Badge>
-                    ) : run.status === "failed" ? (
-                      <Badge variant="error" size="sm">
-                        {gt`Failed`}
-                      </Badge>
-                    ) : run.outcome === "posted" ? (
-                      <Badge variant="info" size="sm">
-                        {gt`Posted advice`}
-                      </Badge>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    {failed ? (
+                      <span className="font-medium text-destructive-foreground">{gt`Failed`}</span>
+                    ) : run.status === "running" ? (
+                      <span className="font-medium">{gt`Running`}</span>
+                    ) : silent ? (
+                      <span>{gt`Silent (no advice)`}</span>
                     ) : (
-                      <Badge variant="outline" size="sm">
-                        {gt`Silent (no advice)`}
-                      </Badge>
+                      <span className="font-medium">{gt`Posted advice`}</span>
                     )}
-
-                    <Badge variant="outline" size="sm">
+                    <span className="text-2xs text-muted-foreground">
                       {run.trigger === "manual" ? gt`Manual` : gt`Scheduled`}
-                    </Badge>
-
-                    {run.postedMessageId !== null ? (
-                      hasOrchestratorReply ? (
-                        <Badge variant="success" size="sm">
-                          {gt`Orchestrator replied`}
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" size="sm">
-                          {totalReplies > 0
-                            ? gt`${{ count: totalReplies }} replies`
-                            : gt`Awaiting Orchestrator reply`}
-                        </Badge>
-                      )
-                    ) : null}
+                    </span>
                   </div>
-
-                  <div className="flex items-center gap-2 text-2xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground tabular-nums">
                     {run.durationMs !== null ? (
                       <span>{formatRunDuration(run.durationMs, gt, m)}</span>
                     ) : null}
                     <Tooltip>
-                      <TooltipTrigger render={<span className="cursor-default" />}>
-                        {formatTimeAgo(run.startedAt, nowMs, gt, m)}
+                      <TooltipTrigger render={<time dateTime={run.startedAt} />}>
+                        {formatRelativeTimeLabel(run.startedAt, nowMs, m)}
                       </TooltipTrigger>
-                      <TooltipPopup>{new Date(run.startedAt).toLocaleString()}</TooltipPopup>
+                      <TooltipPopup>
+                        {formatDateTimeTimestamp(run.startedAt, timestampFormat)}
+                      </TooltipPopup>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost-muted"
+                            size="icon-xs"
+                            aria-label={gt`Inspect transcript`}
+                            onClick={() => onOpenChat(run.threadId)}
+                          />
+                        }
+                      >
+                        <ExternalLinkIcon className="size-3.5" />
+                      </TooltipTrigger>
+                      <TooltipPopup>{gt`Inspect transcript`}</TooltipPopup>
                     </Tooltip>
                   </div>
                 </div>
-
                 {run.summary ? (
-                  <p
-                    className={`mt-1.5 text-xs ${
-                      run.status === "failed"
-                        ? "line-clamp-3 text-destructive"
-                        : "line-clamp-2 text-muted-foreground"
-                    }`}
-                  >
-                    {run.summary}
-                  </p>
+                  <p className="mt-0.5 leading-relaxed wrap-anywhere">{run.summary}</p>
                 ) : null}
-
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {(() => {
-                    const postedMessageId = run.postedMessageId;
-                    return postedMessageId !== null && onOpenAdvisorMessage ? (
+                {messageId !== null ? (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+                    {onOpenAdvisorMessage ? (
                       <Button
                         size="xs"
-                        variant="outline"
-                        onClick={() => onOpenAdvisorMessage(postedMessageId)}
+                        variant="ghost"
+                        onClick={() => onOpenAdvisorMessage(messageId)}
                       >
-                        <HashIcon className="size-3" />
+                        <MessageSquareIcon className="size-3" />
                         {gt`View in #advisor`}
                       </Button>
-                    ) : null;
-                  })()}
-                  <Button size="xs" variant="ghost" onClick={() => onOpenChat(run.threadId)}>
-                    <ExternalLinkIcon className="size-3" />
-                    {gt`Inspect transcript`}
-                  </Button>
-                </div>
+                    ) : null}
+                    {count > 0 ? (
+                      <span>{count === 1 ? gt`1 reply` : gt`${{ count }} replies`}</span>
+                    ) : null}
+                    <span>
+                      {hasOrchestratorReply
+                        ? gt`Orchestrator replied`
+                        : gt`Awaiting Orchestrator reply`}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             );
           })

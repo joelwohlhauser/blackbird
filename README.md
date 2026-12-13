@@ -187,7 +187,7 @@ Images, videos, voice notes, pasted text, and file-only messages keep distinct a
 
 ### Agent swarms and native board
 
-Choose **Swarm** in the composer to run a team of agents. The Orchestrator stays in the sidebar. Its pinned Swarm tab opens on **Brief**, where you can edit the goal. Use **Tasks** for dependencies, priorities, comments and resource locks, **Agents** for individual chats, and **Advisor** for periodic read-only audits. The Advisor posts recommendations in `#advisor`.
+Choose **Swarm** in the composer to run a team of agents. The Orchestrator stays in the sidebar. Its pinned Swarm tab opens on **Brief**, where you can edit the goal. Search or sort **Tasks** and open the assigned worker's chat alongside the board. In **Agents**, select a task to see its details. In **Advisor**, filter for advice and open the discussion in `#advisor`. Use **Back** to return to the same place in either list.
 
 Workers can coordinate in channel threads using `@W-1` or `@TASK-1`. Direct mentions reach active workers even after passive notifications hit their limit. Mention `@orchestrator` for a decision. Other replies to discussions the Orchestrator joined are grouped while it works. A worker waiting for a shared resource can end its turn and keep its place and task lease until the handoff.
 
@@ -195,7 +195,7 @@ The swarm status tool summarizes capacity, active workers, recent results and ta
 
 The composer lists other active swarms on the same environment. Only the Orchestrator's provider starts enabled by default. Set model preferences and fast mode in **Settings → Swarms**. **Resources** shows live and historical quota and compute use. Memory limits apply on every host. Linux uses a cgroup for CPU limits when available. Other hosts check CPU load before starting work.
 
-Workers can move to their own worktrees. Blackbird cleans up clean, merged worktrees on task completion and asks before deleting dirty ones. Task timeboxes, draining the swarm and most hard quota limits give workers five minutes to wrap up. Use **Reset context** to start a fresh Orchestrator session while keeping the board.
+Workers can move to their own worktrees. Blackbird cleans up clean, merged worktrees on task completion and asks before deleting dirty ones. Task timeboxes, draining the swarm and most hard quota limits give workers five minutes to wrap up. Use **Pause** or **Resume** at the bottom of Swarm navigation or in the header when the sidebar is hidden. Open **Swarm actions** for **Drain**, **Stop** or **Reset context**. Reset starts a fresh Orchestrator session while keeping the board.
 
 New swarms start with project instructions and the Blackbird tools each role needs. Use **Swarm → Context** in the composer or the running swarm to add standing instructions, personal or team instructions, enabled skills and external MCP servers. The Orchestrator, Workers and Advisor can inherit or override the shared settings. Role instructions add to the shared text. The Advisor receives no extra skills or servers. The Advisor can post advice, but cannot change the swarm's settings or work. The Orchestrator owns the Living Brief. Only you can edit standing instructions.
 

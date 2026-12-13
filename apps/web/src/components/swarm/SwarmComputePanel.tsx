@@ -1,9 +1,8 @@
 import type { SwarmComputeLiveState, SwarmLimits, SwarmMetricSample } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { CpuIcon, MemoryStickIcon, ServerIcon } from "lucide-react";
+import { CpuIcon, MemoryStickIcon } from "lucide-react";
 
 import { type SwarmChartTimeRange } from "~/swarmTabStore";
-import { Badge } from "../ui/badge";
 import { DraftInput } from "../ui/draft-input";
 import { SwarmMetricChart } from "./SwarmMetricChart";
 
@@ -43,149 +42,104 @@ export function SwarmComputePanel({
   const effectiveCpuCap = compute.linuxCgroupActive
     ? (compute.effectiveMaxCpuPercent ?? compute.maxCpuPercent)
     : compute.maxCpuPercent;
-  const hostCpuColor = showSwarmCpu ? "var(--chart-4, #c084fc)" : "var(--info, #38bdf8)";
+  const hostCpuColor = showSwarmCpu ? "var(--chart-4, #a78bfa)" : "var(--info)";
+  const cpuColor = compute.linuxCgroupActive ? "var(--info)" : hostCpuColor;
+  const cpu = compute.cpuPercent === null ? gt`n/a` : `${compute.cpuPercent.toFixed(1)}%`;
+  const swarmCpu = swarmCpuPercent === null ? gt`n/a` : `${swarmCpuPercent.toFixed(1)}%`;
+  const resources = [
+    {
+      key: "maxCpuPercent",
+      icon: CpuIcon,
+      label: compute.linuxCgroupActive ? gt`Shared swarm CPU` : gt`Host CPU`,
+      limit: compute.linuxCgroupActive ? gt`Max swarm CPU (%)` : gt`Max host CPU (%)`,
+      value: compute.linuxCgroupActive ? swarmCpuPercent : compute.cpuPercent,
+      cap: effectiveCpuCap,
+      color: cpuColor,
+      reading: compute.linuxCgroupActive
+        ? gt`Swarm ${{ swarmPct: swarmCpu }} / ${{ cap: effectiveCpuCap }}% · Host ${{ hostPct: cpu }} (${{ cores: compute.cpuCount }} cores)`
+        : gt`${{ pct: cpu }} / ${{ cap: effectiveCpuCap }}% (${{ cores: compute.cpuCount }} cores)`,
+    },
+    {
+      key: "maxMemoryPercent",
+      icon: MemoryStickIcon,
+      label: gt`Host memory`,
+      limit: gt`Max host RAM (%)`,
+      value: compute.memoryPercent,
+      cap: compute.maxMemoryPercent,
+      color: "var(--success)",
+      reading: gt`${{ pct: compute.memoryPercent.toFixed(1) }}% / ${{ cap: compute.maxMemoryPercent }}% (${{ used: formatGiB(usedMemBytes) }} / ${{ total: formatGiB(compute.totalMemoryBytes) }} GiB)`,
+    },
+  ] as const;
 
   return (
-    <div className="min-w-0 space-y-4 pb-12">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-medium text-foreground">{gt`Host Compute Resources`}</h3>
-          <p className="text-xs wrap-anywhere text-muted-foreground">
-            {compute.linuxCgroupActive
-              ? gt`Enforced by Linux systemd user slice and spawn admission gates.`
-              : gt`Enforced via host resource spawn admission gates on this environment.`}
-          </p>
+    <div className="@container/compute min-w-0 space-y-4 pb-4 text-xs">
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 className="text-sm font-medium text-foreground">{gt`Compute limits`}</h3>
+          <span className="text-muted-foreground">{gt`Changes apply on Enter or when you leave the field.`}</span>
         </div>
-        <Badge
-          variant={compute.linuxCgroupActive ? "success" : "outline"}
-          size="sm"
-          className="shrink-0"
-        >
-          <ServerIcon className="mr-1 size-3" />
-          {compute.linuxCgroupActive ? gt`cgroup slice active` : gt`Admission gated`}
-        </Badge>
+        <p className="text-muted-foreground">
+          {compute.linuxCgroupActive
+            ? gt`A Linux cgroup enforces the lowest CPU limit across active swarms. New chats wait when host memory exceeds its limit.`
+            : gt`New chats wait when host CPU or memory exceeds its limit.`}
+        </p>
       </div>
-
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
-        <div className="min-w-0 space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-              <CpuIcon className="size-4 text-info" />
-              {gt`CPU Utilization`}
-            </span>
-            <span className="font-mono text-xs text-muted-foreground">
-              {showSwarmCpu
-                ? gt`Swarm ${{
-                    swarmPct: swarmCpuPercent === null ? gt`n/a` : `${swarmCpuPercent.toFixed(1)}%`,
-                  }} / ${{ cap: effectiveCpuCap }}% · Host ${{
-                    hostPct:
-                      compute.cpuPercent === null ? gt`n/a` : `${compute.cpuPercent.toFixed(1)}%`,
-                  }} (${{ cores: compute.cpuCount }} cores)`
-                : gt`${{
-                    pct:
-                      compute.cpuPercent === null ? gt`n/a` : `${compute.cpuPercent.toFixed(1)}%`,
-                  }} / ${{ cap: effectiveCpuCap }}% (${{ cores: compute.cpuCount }} cores)`}
-            </span>
-          </div>
-          <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted/60">
-            {showSwarmCpu && compute.cpuPercent !== null ? (
-              <div
-                className="absolute inset-y-0 left-0 rounded-full transition-[width]"
-                style={{
-                  width: `${Math.min(100, compute.cpuPercent)}%`,
-                  backgroundColor: "color-mix(in srgb, var(--chart-4, #c084fc) 45%, transparent)",
-                }}
+      <div className="grid min-w-0 gap-3 @2xl/compute:grid-cols-2">
+        {resources.map(({ key, icon: Icon, label, limit, value, cap, color, reading }) => (
+          <div
+            key={key}
+            className="flex min-w-0 flex-col justify-end gap-3 rounded-lg border border-border bg-card/60 p-4"
+          >
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <Icon className="size-4" style={{ color }} />
+                  {label}
+                </span>
+                <span className="text-muted-foreground tabular-nums">{reading}</span>
+              </div>
+              <div aria-hidden className="relative h-2 rounded-full bg-foreground/10">
+                {value !== null ? (
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${Math.min(100, value)}%`, backgroundColor: color }}
+                  />
+                ) : null}
+                <div
+                  className="absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-background"
+                  style={{ left: `${cap}%` }}
+                />
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-2 text-muted-foreground">
+              <span>{limit}</span>
+              <DraftInput
+                type="number"
+                size="sm"
+                className="w-20 shrink-0"
+                min={5}
+                max={100}
+                disabled={disabled}
+                value={String(limits.compute[key])}
+                onCommit={(raw) =>
+                  onUpdateLimits({
+                    ...limits,
+                    compute: {
+                      ...limits.compute,
+                      [key]: clampCap(
+                        raw.trim() === "" ? Number.NaN : Number(raw),
+                        limits.compute[key],
+                      ),
+                    },
+                  })
+                }
               />
-            ) : null}
-            {(showSwarmCpu ? swarmCpuPercent : compute.cpuPercent) !== null ? (
-              <div
-                className="relative h-full rounded-full bg-info transition-[width]"
-                style={{
-                  width: `${Math.min(100, (showSwarmCpu ? swarmCpuPercent : compute.cpuPercent) ?? 0)}%`,
-                }}
-              />
-            ) : null}
-            <div
-              className="absolute inset-y-0 w-0.5 bg-info/60"
-              style={{ left: `${effectiveCpuCap}%` }}
-            />
+            </label>
           </div>
-          <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span>{compute.linuxCgroupActive ? gt`Max swarm CPU (%)` : gt`Max host CPU (%)`}</span>
-            <DraftInput
-              type="number"
-              size="sm"
-              className="w-24"
-              min={5}
-              max={100}
-              disabled={disabled}
-              value={String(limits.compute.maxCpuPercent)}
-              onCommit={(raw) =>
-                onUpdateLimits({
-                  ...limits,
-                  compute: {
-                    ...limits.compute,
-                    maxCpuPercent: clampCap(
-                      raw.trim() === "" ? Number.NaN : Number(raw),
-                      limits.compute.maxCpuPercent,
-                    ),
-                  },
-                })
-              }
-            />
-          </label>
-        </div>
-
-        <div className="min-w-0 space-y-3 rounded-lg border border-border/70 bg-card/50 p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-              <MemoryStickIcon className="size-4 text-success" />
-              {gt`Memory Utilization`}
-            </span>
-            <span className="font-mono text-xs text-muted-foreground">
-              {gt`${{ pct: compute.memoryPercent.toFixed(1) }}% / ${{ cap: compute.maxMemoryPercent }}% (${{ used: formatGiB(usedMemBytes) }} / ${{ total: formatGiB(compute.totalMemoryBytes) }} GiB)`}
-            </span>
-          </div>
-          <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-muted/60">
-            <div
-              className="h-full rounded-full bg-success transition-[width]"
-              style={{ width: `${Math.min(100, compute.memoryPercent)}%` }}
-            />
-            <div
-              className="absolute inset-y-0 w-0.5 bg-success/60"
-              style={{ left: `${compute.maxMemoryPercent}%` }}
-            />
-          </div>
-          <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span>{gt`Max host RAM (%)`}</span>
-            <DraftInput
-              type="number"
-              size="sm"
-              className="w-24"
-              min={5}
-              max={100}
-              disabled={disabled}
-              value={String(limits.compute.maxMemoryPercent)}
-              onCommit={(raw) =>
-                onUpdateLimits({
-                  ...limits,
-                  compute: {
-                    ...limits.compute,
-                    maxMemoryPercent: clampCap(
-                      raw.trim() === "" ? Number.NaN : Number(raw),
-                      limits.compute.maxMemoryPercent,
-                    ),
-                  },
-                })
-              }
-            />
-          </label>
-        </div>
+        ))}
       </div>
-
       <SwarmMetricChart
         title={gt`Compute Utilization History`}
-        subtitle={gt`CPU & RAM utilization over time`}
         timestamps={samples.map((s) => s.sampledAt)}
         timeRange={timeRange}
         onTimeRangeChange={onTimeRangeChange}
@@ -195,7 +149,7 @@ export function SwarmComputePanel({
                 {
                   id: "swarm-cpu",
                   label: gt`Shared swarm CPU %`,
-                  color: "var(--info, #38bdf8)",
+                  color: "var(--info)",
                   values: samples.map((s) => s.swarmCpuPercent ?? null),
                 },
               ]
@@ -209,7 +163,7 @@ export function SwarmComputePanel({
           {
             id: "mem",
             label: gt`Host Memory %`,
-            color: "var(--success, #34d399)",
+            color: "var(--success)",
             values: samples.map((s) => s.memoryPercent),
           },
         ]}
@@ -219,12 +173,12 @@ export function SwarmComputePanel({
               ? gt`Swarm CPU cap ${{ pct: effectiveCpuCap }}%`
               : gt`CPU cap ${{ pct: effectiveCpuCap }}%`,
             value: effectiveCpuCap,
-            color: "var(--info, #38bdf8)",
+            color: cpuColor,
           },
           {
             label: gt`RAM cap ${{ pct: limits.compute.maxMemoryPercent }}%`,
             value: limits.compute.maxMemoryPercent,
-            color: "var(--success, #34d399)",
+            color: "var(--success)",
           },
         ]}
         emptyLabel={gt`Waiting for first compute telemetry sample…`}

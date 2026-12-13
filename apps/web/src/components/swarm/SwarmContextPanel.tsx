@@ -127,6 +127,9 @@ export function SwarmContextEditor({
             className="cursor-pointer border-b-2 border-transparent py-1.5 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-ring data-active:border-foreground data-active:text-foreground"
           >
             {label}
+            {role !== "shared" && context[role] && (
+              <span className="ml-1.5 text-2xs font-normal text-muted-foreground">{gt`Custom`}</span>
+            )}
           </Tabs.Tab>
         ))}
       </Tabs.List>
@@ -152,6 +155,14 @@ export function SwarmContextEditor({
         }
         return (
           <Tabs.Panel key={role} value={role} className="space-y-3" inert={disabled}>
+            {!shared && context.shared.instructions && (
+              <details className="border-l-2 border-border pl-3 text-muted-foreground">
+                <summary className="cursor-pointer">{gt`Shared instructions`}</summary>
+                <p className="mt-2 whitespace-pre-wrap wrap-anywhere">
+                  {context.shared.instructions}
+                </p>
+              </details>
+            )}
             <label className="block space-y-1.5">
               <span className="block font-medium">
                 {shared ? gt`Standing instructions` : gt`Additional instructions`}
@@ -170,11 +181,11 @@ export function SwarmContextEditor({
                 }
               />
             </label>
-            <div className="space-y-1.5 border-y border-border/60 py-2.5">
+            <div className="divide-y divide-border/40 border-y border-border/60">
               {sources.map(([key, label]) => {
                 const value = settings?.[key];
                 return (
-                  <div key={key} className="flex flex-wrap items-center justify-between gap-1">
+                  <div key={key} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <span>{label}</span>
                     {shared ? (
                       <Switch
@@ -295,13 +306,15 @@ export function SwarmContextPanel({
       <p className="text-muted-foreground">
         {gt`Changes apply on the next turn after background work ends. Chat history stays intact.`}
       </p>
-      <SwarmContextEditor
-        environmentId={environmentId}
-        scope={{ threadId: swarm.rootThreadId }}
-        context={draft ?? saved}
-        disabled={saving || !onSave}
-        onChange={(context) => setDraft(Equal.equals(context, saved) ? null : context)}
-      />
+      <div className="rounded-lg border border-border bg-card/60 p-4">
+        <SwarmContextEditor
+          environmentId={environmentId}
+          scope={{ threadId: swarm.rootThreadId }}
+          context={draft ?? saved}
+          disabled={saving || !onSave}
+          onChange={(context) => setDraft(Equal.equals(context, saved) ? null : context)}
+        />
+      </div>
     </div>
   );
 }
