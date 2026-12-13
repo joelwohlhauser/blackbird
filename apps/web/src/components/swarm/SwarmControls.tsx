@@ -41,6 +41,7 @@ export function SwarmControls({
       available: running,
       icon: HourglassIcon,
       label: gt`Drain`,
+      hint: gt`Give workers 5 minutes to finish.`,
       description: gt`Stop launching new workers, give active workers 5 minutes to wrap up before interrupting any still running, and leave the swarm in draining.`,
     },
     {
@@ -48,6 +49,7 @@ export function SwarmControls({
       available: running,
       icon: RotateCcwIcon,
       label: gt`Reset context`,
+      hint: gt`Restart the Orchestrator with fresh context.`,
       description: gt`Start a fresh orchestrator session while keeping the visible chat transcript, brief, tasks, channels, and workers.`,
     },
     {
@@ -55,6 +57,7 @@ export function SwarmControls({
       available: status !== "completed" && status !== "stopped",
       icon: SquareIcon,
       label: gt`Stop`,
+      hint: gt`Interrupt all runs immediately.`,
       description: gt`Stop the swarm, cancel heartbeats, and immediately interrupt all active runs.`,
     },
   ] as const;
@@ -74,6 +77,7 @@ export function SwarmControls({
             <Button
               size="xs"
               variant="outline"
+              className="flex-1"
               disabled={busy}
               onClick={() => void run(running ? "pause" : "resume")}
             />
@@ -103,15 +107,21 @@ export function SwarmControls({
           >
             <EllipsisIcon />
           </MenuTrigger>
-          <MenuPopup side="top" align="end">
-            {available.map(({ action, icon: Icon, label }) => (
+          <MenuPopup side="top" align="end" className="w-72">
+            {available.map(({ action, icon: Icon, label, hint }) => (
               <MenuItem
                 key={action}
+                aria-label={label}
                 variant={action === "stop" ? "destructive" : "default"}
                 onClick={() => setPending(action)}
               >
                 <Icon />
-                {label}
+                <span className="min-w-0 py-0.5 text-xs">
+                  <span className="font-medium">{label}</span>
+                  <span className="block whitespace-normal text-2xs text-muted-foreground">
+                    {hint}
+                  </span>
+                </span>
               </MenuItem>
             ))}
           </MenuPopup>

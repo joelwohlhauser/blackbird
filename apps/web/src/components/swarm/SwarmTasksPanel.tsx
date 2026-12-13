@@ -14,8 +14,10 @@ import { useGT } from "gt-react";
 import {
   ArrowDownWideNarrowIcon,
   ArrowLeftIcon,
+  ExternalLinkIcon,
   GitBranchIcon,
   LockIcon,
+  MessageSquareIcon,
   PlusIcon,
   SearchIcon,
   SendIcon,
@@ -29,7 +31,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
-import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -37,6 +39,7 @@ import { SwarmDetailSplit } from "./SwarmDetailSplit";
 import { SwarmFilterTabs } from "./SwarmFilterTabs";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 import { SwarmMessageTime } from "./SwarmMessageTime";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 const TASK_STATUSES: ReadonlyArray<BoardTaskStatus> = [
   "open",
@@ -391,24 +394,38 @@ export function SwarmTasksPanel({
   };
 
   const renderAssignee = (assigneeId: ThreadId | null) => {
-    if (!assigneeId) return <span>{gt`Unassigned`}</span>;
+    if (!assigneeId) return <span className="text-xs text-muted-foreground">{gt`Unassigned`}</span>;
     const assignee = chatByThreadId.get(assigneeId);
     return (
-      <Button
-        size="xs"
-        variant="link"
-        className="min-w-0 max-w-full"
+      <button
+        type="button"
         data-swarm-task-assignee={assigneeId}
+        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md border border-border bg-background/60 p-2.5 text-left text-xs transition-colors hover:border-foreground/25 hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => onOpenChat(assigneeId)}
       >
-        {assignee?.workerKey ? (
-          <Badge size="sm" variant="info">
-            <span className="font-mono">{assignee.workerKey}</span>
-          </Badge>
-        ) : null}
-        <span className="truncate">{assignee?.title ?? assigneeId}</span>
-      </Button>
+        <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 space-y-1">
+          <span className="flex flex-wrap items-center gap-1.5">
+            {assignee?.workerKey && (
+              <Badge size="sm" variant="info">
+                <span className="font-mono">{assignee.workerKey}</span>
+              </Badge>
+            )}
+            <span className="font-medium text-foreground group-hover:underline">{gt`Open chat`}</span>
+          </span>
+          <span className="block truncate text-muted-foreground">
+            {assignee?.title ?? assigneeId}
+          </span>
+        </span>
+        <ExternalLinkIcon className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" />
+      </button>
     );
+  };
+
+  const openLockedTask = (task: BoardTask) => {
+    if (!matchesSearch(task, query)) setSearch("");
+    if (filter !== "all" && filter !== task.status) onFilterChange(task.status);
+    selectTask(task.id);
   };
 
   const renderDetails = (task: BoardTask, open: boolean) => (
@@ -495,8 +512,8 @@ export function SwarmTasksPanel({
       <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5">
         <div className="space-y-2 border-b border-border/50 pb-3">
           <h3 className="text-sm font-medium wrap-anywhere text-foreground">{task.title}</h3>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
-            {renderAssignee(task.assigneeThreadId)}
+          {renderAssignee(task.assigneeThreadId)}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground empty:hidden">
             {task.branchName ? (
               <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono">
                 <GitBranchIcon className="size-3 shrink-0" />
@@ -705,40 +722,39 @@ export function SwarmTasksPanel({
         inert={compactOverlayActive || undefined}
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
       >
-        <div>
-          <div className="mb-1.5 flex flex-wrap items-center gap-2">
-            <h3 className="mr-auto text-sm font-medium text-foreground">{gt`Tasks`}</h3>
-            <div className="order-last w-full @md:order-none @md:w-52">
-              <InputGroup>
-                <InputGroupAddon>
-                  <SearchIcon className="size-3.5 text-muted-foreground" />
+        <SwarmPageHeader title={gt`Tasks`} description={gt`Search by task ID, title or agent.`}>
+          <div className="order-last mt-2 w-full @lg:order-none @lg:mt-0 @lg:w-52">
+            <InputGroup>
+              <InputGroupAddon>
+                <SearchIcon className="size-3.5 text-muted-foreground" />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={searchRef}
+                type="search"
+                size="compact"
+                aria-label={gt`Search tasks`}
+                placeholder={gt`Search tasks`}
+                value={search}
+                onChange={(event) => changeSearch(event.target.value)}
+              />
+              {search ? (
+                <InputGroupAddon align="inline-end" inset="pill">
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Clear search`}
+                    onClick={() => {
+                      changeSearch("");
+                      searchRef.current?.focus();
+                    }}
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
                 </InputGroupAddon>
-                <InputGroupInput
-                  ref={searchRef}
-                  type="search"
-                  size="compact"
-                  aria-label={gt`Search tasks`}
-                  placeholder={gt`Search tasks`}
-                  value={search}
-                  onChange={(event) => changeSearch(event.target.value)}
-                />
-                {search ? (
-                  <InputGroupAddon align="inline-end" inset="pill">
-                    <Button
-                      size="icon-xs"
-                      variant="ghost-muted"
-                      aria-label={gt`Clear search`}
-                      onClick={() => {
-                        changeSearch("");
-                        searchRef.current?.focus();
-                      }}
-                    >
-                      <XIcon className="size-3.5" />
-                    </Button>
-                  </InputGroupAddon>
-                ) : null}
-              </InputGroup>
-            </div>
+              ) : null}
+            </InputGroup>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <Menu>
               <MenuTrigger
                 render={<Button size="compact" variant="ghost-muted" />}
@@ -769,21 +785,21 @@ export function SwarmTasksPanel({
               {gt`New task`}
             </Button>
           </div>
-          <SwarmFilterTabs
-            data-swarm-task-tabs
-            label={gt`Task status`}
-            value={filter}
-            onChange={(next) => {
-              onFilterChange(next);
-              selectTask(null);
-            }}
-            options={([...TASK_STATUSES, "all"] as const).map((status) => ({
-              value: status,
-              label: status === "all" ? gt`All` : statusLabel(status, gt),
-              count: countByStatus[status],
-            }))}
-          />
-        </div>
+        </SwarmPageHeader>
+        <SwarmFilterTabs
+          data-swarm-task-tabs
+          label={gt`Task status`}
+          value={filter}
+          onChange={(next) => {
+            onFilterChange(next);
+            selectTask(null);
+          }}
+          options={([...TASK_STATUSES, "all"] as const).map((status) => ({
+            value: status,
+            label: status === "all" ? gt`All` : statusLabel(status, gt),
+            count: countByStatus[status],
+          }))}
+        />
 
         {composerOpen ? (
           <form
@@ -841,28 +857,82 @@ export function SwarmTasksPanel({
           </form>
         ) : null}
 
-        {locks.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1 font-medium text-foreground">
-              <LockIcon className="size-3 shrink-0" />
-              {gt`Locks`}
-            </span>
-            {locks.map((lock) => (
-              <span
-                key={lock.resource}
-                className="inline-flex min-w-0 max-w-full items-center gap-1 rounded border border-border/60 bg-background/60 px-1.5 py-0.5"
-              >
-                <span className="truncate font-mono text-foreground">{lock.resource}</span>
-                <span className="truncate">· {lock.holderLabel}</span>
-                {lock.waiters.length > 0 ? (
-                  <span className="shrink-0 text-warning-foreground">
-                    {gt`+${{ count: lock.waiters.length }} waiting`}
-                  </span>
-                ) : null}
-              </span>
-            ))}
-          </div>
-        ) : null}
+        {locks.length > 0 && (
+          <section className="max-h-36 shrink-0 overflow-y-auto rounded-lg border border-border bg-card/60 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1">
+              <h4 className="inline-flex items-center gap-1.5 font-medium">
+                <LockIcon className="size-3.5" />
+                {gt`Resource locks`}
+              </h4>
+              <span className="text-2xs text-muted-foreground">{gt`Other agents wait until the holder releases the resource.`}</span>
+            </div>
+            <div className="divide-y divide-border/50">
+              {locks.map((lock) => {
+                const holder = chatByThreadId.get(lock.holderThreadId);
+                const assigned = tasks.filter(
+                  (task) =>
+                    task.assigneeThreadId === lock.holderThreadId &&
+                    task.status !== "done" &&
+                    task.status !== "cancelled",
+                );
+                return (
+                  <div
+                    key={lock.resource}
+                    className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1 last:pb-0"
+                  >
+                    <span className="min-w-0 font-mono wrap-anywhere">{lock.resource}</span>
+                    <span className="text-muted-foreground">{gt`Held by`}</span>
+                    <Button
+                      variant="link"
+                      size="xs"
+                      className="min-w-0 max-w-full"
+                      onClick={() => onOpenChat(lock.holderThreadId)}
+                    >
+                      <MessageSquareIcon />
+                      <span className="truncate">{holder?.workerKey ?? lock.holderLabel}</span>
+                    </Button>
+                    {assigned.map((task) => (
+                      <Tooltip key={task.id}>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openLockedTask(task)}
+                            />
+                          }
+                        >
+                          {task.key}
+                        </TooltipTrigger>
+                        <TooltipPopup>{task.title}</TooltipPopup>
+                      </Tooltip>
+                    ))}
+                    {lock.waiters.length > 0 && (
+                      <Menu>
+                        <MenuTrigger
+                          render={<Button size="xs" variant="ghost-muted" className="ml-auto" />}
+                        >
+                          {gt`+${{ count: lock.waiters.length }} waiting`}
+                        </MenuTrigger>
+                        <MenuPopup align="end">
+                          {lock.waiters.map((waiter) => (
+                            <MenuItem
+                              key={waiter.threadId}
+                              onClick={() => onOpenChat(waiter.threadId)}
+                            >
+                              <MessageSquareIcon />
+                              <span className="truncate">{waiter.label}</span>
+                            </MenuItem>
+                          ))}
+                        </MenuPopup>
+                      </Menu>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {isCompact ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">{renderTaskList()}</div>

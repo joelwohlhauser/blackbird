@@ -27,6 +27,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 import { SwarmMessageTime } from "./SwarmMessageTime";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 interface MessageDraft {
   readonly body: string;
@@ -403,10 +404,10 @@ export function SwarmChannelsPanel({
           }
         }}
         className={cn(
-          "grid min-h-0 min-w-0 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-safe:transition-opacity motion-safe:duration-150 starting:opacity-0",
+          "grid min-h-0 min-w-0 rounded-lg border border-border bg-card p-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-safe:transition-opacity motion-safe:duration-150 starting:opacity-0",
           isCompact
-            ? "absolute inset-0 z-10 grid-rows-[auto_minmax(0,1fr)_auto] bg-background"
-            : "row-span-full grid-rows-subgrid border-l border-border pl-4",
+            ? "absolute inset-0 z-10 grid-rows-[auto_minmax(0,1fr)_auto]"
+            : "row-span-full grid-rows-subgrid",
         )}
       >
         <div className="flex items-center gap-2 border-b border-border/50 pb-2">
@@ -478,20 +479,20 @@ export function SwarmChannelsPanel({
       inert={isCompact && isThreadOpen}
       className="row-span-full grid min-h-0 min-w-0 grid-rows-subgrid"
     >
-      <div className="min-w-0 border-b border-border/50 pb-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
-          {channel.name === "advisor" ? (
-            <CompassIcon className="size-4 shrink-0 text-muted-foreground" />
-          ) : (
-            <HashIcon className="size-4 shrink-0 text-muted-foreground" />
-          )}
-          <span className="min-w-0 wrap-anywhere">{channel.name}</span>
-        </div>
-        {channel.description ? (
-          <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">
-            {channel.description}
-          </p>
-        ) : null}
+      <div className="min-w-0 border-b border-border/50 pb-3">
+        <SwarmPageHeader
+          title={
+            <>
+              {channel.name === "advisor" ? (
+                <CompassIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 wrap-anywhere">{channel.name}</span>
+            </>
+          }
+          description={channel.description}
+        />
       </div>
 
       <div
@@ -611,7 +612,7 @@ export function SwarmChannelsPanel({
     <div
       className={cn(
         "relative grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]",
-        isThreadOpen && !isCompact && "grid-cols-[minmax(0,53fr)_minmax(0,47fr)] gap-x-4",
+        isThreadOpen && !isCompact && "grid-cols-[minmax(0,53fr)_minmax(0,47fr)] gap-x-3",
       )}
     >
       {renderChannelFeed()}

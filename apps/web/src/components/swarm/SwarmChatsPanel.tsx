@@ -11,6 +11,7 @@ import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SwarmFilterTabs } from "./SwarmFilterTabs";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 type ConcreteAgentBucket = Exclude<SwarmAgentStatusFilter, "all">;
 
@@ -197,8 +198,11 @@ export function SwarmChatsPanel({
   }
 
   return (
-    <div className="@container min-w-0">
-      <h3 className="mb-2 text-sm font-medium text-foreground">{gt`Agents`}</h3>
+    <div className="@container min-w-0 space-y-3">
+      <SwarmPageHeader
+        title={gt`Agents`}
+        description={gt`Open a chat or jump to an assigned task.`}
+      />
       <SwarmFilterTabs
         data-swarm-agent-tabs
         label={gt`Agent status`}
@@ -216,7 +220,7 @@ export function SwarmChatsPanel({
           {chats.length === 0 ? gt`No agents yet.` : gt`No agents match this filter.`}
         </p>
       ) : (
-        <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)_auto_fit-content(35%)] gap-x-1.5 gap-y-1.5 @lg:gap-x-3 @2xl:grid-cols-[auto_minmax(0,1fr)_auto_fit-content(32%)_fit-content(30%)]">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_fit-content(35%)] gap-x-1.5 gap-y-1.5 @lg:gap-x-3 @2xl:grid-cols-[auto_minmax(0,1fr)_auto_fit-content(32%)_fit-content(30%)]">
           {visibleChats.map((chat) => {
             const [primaryTask, ...otherTasks] = tasksByThreadId.get(chat.threadId) ?? [];
             return (

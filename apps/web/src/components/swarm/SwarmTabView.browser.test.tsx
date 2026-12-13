@@ -362,7 +362,7 @@ it("renders rail sections in strict order, charts Quota & Compute, and wires boa
   await page.getByRole("button", { name: "Quota" }).click();
   await expect.element(page.getByRole("img", { name: "Quota burn" })).toBeVisible();
   const refreshQuotasButton = page.getByRole("button", { name: "Refresh", exact: true });
-  const heading = page.getByRole("heading", { name: "Provider Weekly Quotas" });
+  const heading = page.getByRole("heading", { name: "Quota" });
   expect(refreshQuotasButton.element().getBoundingClientRect().top).toBeLessThan(
     heading.element().getBoundingClientRect().bottom,
   );
@@ -1557,7 +1557,7 @@ it("renders Advisor subpage, deep-links into #advisor threads, and supports Slac
 
   // 2. Open Advisor subpage: inspect silent & posted runs, trigger manual run, inspect transcript, and deep-link to #advisor thread.
   await page.getByRole("button", { name: /^Advisor/ }).click();
-  await expect.element(page.getByRole("heading", { name: "Swarm Advisor" })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "Advisor" })).toBeVisible();
   await expect.element(page.getByText("Silent (no advice)")).toBeVisible();
   await expect.element(page.getByText("Posted advice")).toBeVisible();
   await expect.element(page.getByText("Orchestrator replied")).toBeVisible();

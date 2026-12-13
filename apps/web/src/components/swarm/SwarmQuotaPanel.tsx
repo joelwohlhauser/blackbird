@@ -37,6 +37,7 @@ import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { useSwarmLeaveGuard } from "./useSwarmLeaveGuard";
 import { SwarmBurnChart } from "./SwarmBurnChart";
 import { summarizeProviderModelBuckets } from "./swarmModelPolicyHints";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 const SERIES_COLORS = [
   "#708eb5",
@@ -1121,14 +1122,11 @@ export function SwarmQuotaPanel({
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4 scrollbar-gutter-both">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-medium text-foreground">{gt`Provider Weekly Quotas`}</h3>
-            <p className="text-xs text-muted-foreground">
-              {gt`Usage updates live. Save changes to apply limits and burns across providers.`}
-            </p>
-          </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+        <SwarmPageHeader
+          title={gt`Quota`}
+          description={gt`Usage updates live. Save changes to apply limits and burns across providers.`}
+        >
           <Button
             size="xs"
             variant="outline"
@@ -1143,7 +1141,7 @@ export function SwarmQuotaPanel({
             <RefreshCwIcon className={refreshing ? "size-3 animate-spin" : "size-3"} />
             {refreshing ? gt`Refreshing…` : gt`Refresh`}
           </Button>
-        </div>
+        </SwarmPageHeader>
 
         <SwarmBurnChart
           title={gt`Quota burn`}
@@ -1230,7 +1228,7 @@ export function SwarmQuotaPanel({
         )}
       </div>
       {dirty ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background px-4 pt-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background pt-3">
           <span
             role="status"
             className={cn(

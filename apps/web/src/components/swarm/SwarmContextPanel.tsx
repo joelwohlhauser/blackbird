@@ -9,17 +9,27 @@ import {
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import { useGT, useMessages } from "gt-react";
-import { CheckIcon } from "lucide-react";
-import { type Ref, useState } from "react";
+import { CheckIcon, PlusIcon, XIcon } from "lucide-react";
+import { type Ref, useRef, useState } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Badge } from "../ui/badge";
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxSearchInput,
+  ComboboxTrigger,
+} from "../ui/combobox";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useSwarmLeaveGuard } from "./useSwarmLeaveGuard";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 function ToolSelection({
   label,
@@ -36,11 +46,13 @@ function ToolSelection({
 }) {
   const gt = useGT();
   const none = gt({ context: "No skills or servers selected" })`None`;
-  const available = Array.from(new Set([...options, ...(selection ?? [])]));
+  const trigger = useRef<HTMLButtonElement>(null);
+  const selected = selection ?? shared ?? [];
+  const available = Array.from(new Set([...options, ...selected]));
   return (
-    <div className="min-w-0 space-y-1.5">
+    <div className="min-w-0 space-y-2 py-3 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-1">
-        <span className="font-medium">{label}</span>
+        <span className="mr-auto font-medium">{label}</span>
         {shared && (
           <ToggleGroup
             aria-label={label}
@@ -53,27 +65,78 @@ function ToolSelection({
             <Toggle value="custom">{gt`Custom`}</Toggle>
           </ToggleGroup>
         )}
+        {selection !== undefined && available.length > 0 && (
+          <Combobox
+            multiple
+            items={available}
+            value={[...selection]}
+            onValueChange={onChange}
+            autoHighlight
+          >
+            <ComboboxTrigger
+              ref={trigger}
+              aria-label={label}
+              render={<Button variant="outline" size="xs" />}
+            >
+              <PlusIcon />
+              {gt`Add`}
+            </ComboboxTrigger>
+            <ComboboxPopup anchor={trigger} align="end" className="w-80">
+              <ComboboxSearchInput aria-label={label} placeholder={gt`Search...`} />
+              <ComboboxEmpty>{gt`No results found.`}</ComboboxEmpty>
+              <ComboboxList scrollAreaClassName="max-h-60">
+                {(name: string) => {
+                  const split = name.lastIndexOf(":");
+                  return (
+                    <ComboboxItem key={name} value={name} selectedFill={false}>
+                      <span className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          {name.slice(split + 1)}
+                        </span>
+                        {split > 0 && (
+                          <span className="max-w-[40%] truncate text-2xs text-muted-foreground">
+                            {name.slice(0, split)}
+                          </span>
+                        )}
+                        <span className="w-4 shrink-0">
+                          {selection.includes(name) && <CheckIcon aria-hidden />}
+                        </span>
+                      </span>
+                    </ComboboxItem>
+                  );
+                }}
+              </ComboboxList>
+            </ComboboxPopup>
+          </Combobox>
+        )}
       </div>
-      {selection === undefined ? (
-        <p className="text-muted-foreground wrap-anywhere">{shared?.join(", ") || none}</p>
-      ) : available.length === 0 ? (
-        <p className="text-muted-foreground">{gt`None available`}</p>
+      {selected.length ? (
+        <div className="flex min-w-0 flex-wrap gap-1.5">
+          {selected.map((name) => (
+            <Badge
+              key={name}
+              variant="secondary"
+              size="control"
+              className="max-w-full"
+              render={
+                selection !== undefined ? (
+                  <button
+                    type="button"
+                    aria-label={gt`Remove ${{ name }}`}
+                    onClick={() => onChange(selection.filter((value) => value !== name))}
+                  />
+                ) : undefined
+              }
+            >
+              <span className="truncate">{name}</span>
+              {selection !== undefined && <XIcon />}
+            </Badge>
+          ))}
+        </div>
       ) : (
-        <Select multiple value={[...selection]} onValueChange={onChange}>
-          <SelectTrigger size="xs" aria-label={label}>
-            <SelectValue>{selection.join(", ") || none}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup alignItemWithTrigger={false}>
-            {available.map((name) => (
-              <SelectItem key={name} value={name}>
-                <span className="flex max-w-72 items-center justify-between gap-2 text-xs">
-                  <span className="truncate">{name}</span>
-                  {selection.includes(name) && <CheckIcon aria-hidden />}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <p className="text-muted-foreground">
+          {!available.length && selection !== undefined ? gt`None available` : none}
+        </p>
       )}
     </div>
   );
@@ -155,86 +218,97 @@ export function SwarmContextEditor({
         }
         return (
           <Tabs.Panel key={role} value={role} className="space-y-3" inert={disabled}>
-            {!shared && context.shared.instructions && (
-              <details className="border-l-2 border-border pl-3 text-muted-foreground">
-                <summary className="cursor-pointer">{gt`Shared instructions`}</summary>
-                <p className="mt-2 whitespace-pre-wrap wrap-anywhere">
-                  {context.shared.instructions}
-                </p>
-              </details>
-            )}
-            <label className="block space-y-1.5">
-              <span className="block font-medium">
-                {shared ? gt`Standing instructions` : gt`Additional instructions`}
-              </span>
-              <Textarea
-                size="sm"
-                rows={3}
-                placeholder={
-                  shared
-                    ? gt`How should this swarm work?`
-                    : gt`Added after the shared instructions.`
-                }
-                value={settings?.instructions ?? ""}
-                onChange={(event) =>
-                  setField("instructions", event.target.value || (shared ? "" : undefined))
-                }
-              />
-            </label>
-            <div className="divide-y divide-border/40 border-y border-border/60">
-              {sources.map(([key, label]) => {
-                const value = settings?.[key];
-                return (
-                  <div key={key} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span>{label}</span>
-                    {shared ? (
-                      <Switch
-                        size="sm"
-                        aria-label={label}
-                        checked={context.shared[key]}
-                        onCheckedChange={(checked) => setField(key, checked)}
-                      />
-                    ) : (
-                      <ToggleGroup
-                        aria-label={label}
-                        value={[value === undefined ? "shared" : value ? "on" : "off"]}
-                        onValueChange={([mode]) => {
-                          if (mode) setField(key, mode === "shared" ? undefined : mode === "on");
-                        }}
-                      >
-                        <Toggle value="shared">
-                          {context.shared[key] ? gt`Shared (on)` : gt`Shared (off)`}
-                        </Toggle>
-                        <Toggle value="on">{gt`On`}</Toggle>
-                        <Toggle value="off">{gt`Off`}</Toggle>
-                      </ToggleGroup>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            {role === "advisor" ? (
-              <p className="text-muted-foreground">{gt`The Advisor never receives skills or external MCP servers.`}</p>
-            ) : available === null ? (
-              <p className="text-muted-foreground">{catalog.error ?? gt`Loading…`}</p>
-            ) : (
-              tools.map(([key, label]) => (
-                <ToolSelection
-                  key={key}
-                  label={label}
-                  options={available[key]
-                    .filter(
-                      ({ name, settingsEnabled }) =>
-                        settingsEnabled &&
-                        (key !== "skills" || !name.toLowerCase().startsWith("autopilot-")),
-                    )
-                    .map(({ name }) => name)}
-                  selection={settings?.[key]}
-                  shared={shared ? undefined : context.shared[key]}
-                  onChange={(names) => setField(key, names)}
+            <section className="min-w-0 space-y-3 rounded-lg border border-border bg-card/60 p-4">
+              <h4 className="text-sm font-medium">{gt`Instructions`}</h4>
+              {!shared && context.shared.instructions && (
+                <details className="border-l-2 border-border pl-3 text-muted-foreground">
+                  <summary className="cursor-pointer">{gt`Shared instructions`}</summary>
+                  <p className="mt-2 whitespace-pre-wrap wrap-anywhere">
+                    {context.shared.instructions}
+                  </p>
+                </details>
+              )}
+              <label className="block space-y-1.5">
+                <span className="block font-medium">
+                  {shared ? gt`Standing instructions` : gt`Additional instructions`}
+                </span>
+                <Textarea
+                  size="sm"
+                  rows={3}
+                  placeholder={
+                    shared
+                      ? gt`How should this swarm work?`
+                      : gt`Added after the shared instructions.`
+                  }
+                  value={settings?.instructions ?? ""}
+                  onChange={(event) =>
+                    setField("instructions", event.target.value || (shared ? "" : undefined))
+                  }
                 />
-              ))
-            )}
+              </label>
+              <div className="divide-y divide-border/40 border-t border-border/60">
+                {sources.map(([key, label]) => {
+                  const value = settings?.[key];
+                  return (
+                    <div
+                      key={key}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2 last:pb-0"
+                    >
+                      <span>{label}</span>
+                      {shared ? (
+                        <Switch
+                          size="sm"
+                          aria-label={label}
+                          checked={context.shared[key]}
+                          onCheckedChange={(checked) => setField(key, checked)}
+                        />
+                      ) : (
+                        <ToggleGroup
+                          aria-label={label}
+                          value={[value === undefined ? "shared" : value ? "on" : "off"]}
+                          onValueChange={([mode]) => {
+                            if (mode) setField(key, mode === "shared" ? undefined : mode === "on");
+                          }}
+                        >
+                          <Toggle value="shared">
+                            {context.shared[key] ? gt`Shared (on)` : gt`Shared (off)`}
+                          </Toggle>
+                          <Toggle value="on">{gt`On`}</Toggle>
+                          <Toggle value="off">{gt`Off`}</Toggle>
+                        </ToggleGroup>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+            <section className="min-w-0 rounded-lg border border-border bg-card/60 p-4">
+              <h4 className="mb-1.5 text-sm font-medium">{gt`Tools`}</h4>
+              <div className="divide-y divide-border/50">
+                {role === "advisor" ? (
+                  <p className="text-muted-foreground">{gt`The Advisor never receives skills or external MCP servers.`}</p>
+                ) : available === null ? (
+                  <p className="text-muted-foreground">{catalog.error ?? gt`Loading…`}</p>
+                ) : (
+                  tools.map(([key, label]) => (
+                    <ToolSelection
+                      key={key}
+                      label={label}
+                      options={available[key]
+                        .filter(
+                          ({ name, settingsEnabled }) =>
+                            settingsEnabled &&
+                            (key !== "skills" || !name.toLowerCase().startsWith("autopilot-")),
+                        )
+                        .map(({ name }) => name)}
+                      selection={settings?.[key]}
+                      shared={shared ? undefined : context.shared[key]}
+                      onChange={(names) => setField(key, names)}
+                    />
+                  ))
+                )}
+              </div>
+            </section>
           </Tabs.Panel>
         );
       })}
@@ -282,9 +356,11 @@ export function SwarmContextPanel({
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-3 pb-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">{gt`Context`}</h3>
+    <div className="min-w-0 space-y-3 text-xs">
+      <SwarmPageHeader
+        title={gt`Context`}
+        description={gt`Changes apply on the next turn after background work ends. Chat history stays intact.`}
+      >
         <div className="flex gap-1.5">
           {dirty && (
             <Button size="xs" variant="outline" disabled={saving} onClick={() => setDraft(null)}>
@@ -299,22 +375,17 @@ export function SwarmContextPanel({
             {saving ? gt`Saving…` : gt`Save changes`}
           </Button>
         </div>
-      </div>
+      </SwarmPageHeader>
       {!current.context && (
         <p className="text-warning">{gt`This swarm keeps its original context until you save these settings.`}</p>
       )}
-      <p className="text-muted-foreground">
-        {gt`Changes apply on the next turn after background work ends. Chat history stays intact.`}
-      </p>
-      <div className="rounded-lg border border-border bg-card/60 p-4">
-        <SwarmContextEditor
-          environmentId={environmentId}
-          scope={{ threadId: swarm.rootThreadId }}
-          context={draft ?? saved}
-          disabled={saving || !onSave}
-          onChange={(context) => setDraft(Equal.equals(context, saved) ? null : context)}
-        />
-      </div>
+      <SwarmContextEditor
+        environmentId={environmentId}
+        scope={{ threadId: swarm.rootThreadId }}
+        context={draft ?? saved}
+        disabled={saving || !onSave}
+        onChange={(context) => setDraft(Equal.equals(context, saved) ? null : context)}
+      />
     </div>
   );
 }

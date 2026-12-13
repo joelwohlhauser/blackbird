@@ -14,7 +14,10 @@ export function SwarmMessageTime({ createdAt }: { readonly createdAt: IsoDateTim
     <Tooltip>
       <TooltipTrigger
         render={
-          <time className="text-2xs text-muted-foreground tabular-nums" dateTime={createdAt} />
+          <time
+            className="ml-auto shrink-0 text-right text-2xs whitespace-nowrap text-muted-foreground tabular-nums"
+            dateTime={createdAt}
+          />
         }
       >
         {formatMessageTimestamp(createdAt, format, nowMs, m)}

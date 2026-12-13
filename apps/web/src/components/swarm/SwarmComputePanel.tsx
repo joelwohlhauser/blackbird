@@ -1,10 +1,13 @@
+import { Slider } from "@base-ui/react/slider";
 import type { SwarmComputeLiveState, SwarmLimits, SwarmMetricSample } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CpuIcon, MemoryStickIcon } from "lucide-react";
+import { useState } from "react";
 
 import { type SwarmChartTimeRange } from "~/swarmTabStore";
 import { DraftInput } from "../ui/draft-input";
 import { SwarmMetricChart } from "./SwarmMetricChart";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 function formatGiB(bytes: number): string {
   return (bytes / 1024 ** 3).toFixed(1);
@@ -13,6 +16,77 @@ function formatGiB(bytes: number): string {
 function clampCap(raw: number, fallback: number): number {
   if (!Number.isFinite(raw)) return fallback;
   return Math.max(5, Math.min(100, Math.round(raw)));
+}
+
+function ComputeLimit({
+  label,
+  usage,
+  color,
+  value,
+  disabled,
+  onCommit,
+}: {
+  readonly label: string;
+  readonly usage: number | null;
+  readonly color: string;
+  readonly value: number;
+  readonly disabled: boolean;
+  readonly onCommit: (value: number) => void;
+}) {
+  const [preview, setPreview] = useState<number | null>(null);
+  const cap = preview ?? value;
+  return (
+    <>
+      <Slider.Root
+        min={5}
+        max={100}
+        disabled={disabled}
+        value={cap}
+        onValueChange={setPreview}
+        onValueCommitted={(next) => {
+          setPreview(null);
+          onCommit(next);
+        }}
+      >
+        <div className="relative flex h-6 items-center">
+          <div aria-hidden className="h-2 w-full overflow-hidden rounded-full bg-foreground/10">
+            {usage !== null && (
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${Math.min(100, usage)}%`, backgroundColor: color }}
+              />
+            )}
+          </div>
+          <Slider.Control className="absolute inset-y-0 right-0 left-[5%] flex touch-none items-center data-disabled:cursor-default cursor-ew-resize">
+            <Slider.Track className="relative h-2 w-full">
+              <Slider.Thumb
+                aria-label={label}
+                aria-valuetext={`${cap}%`}
+                className="top-1/2 flex size-6 items-center justify-center rounded-sm has-focus-visible:outline-2 has-focus-visible:outline-ring"
+              >
+                <span className="h-4 w-0.5 rounded-full bg-foreground ring-1 ring-background" />
+              </Slider.Thumb>
+            </Slider.Track>
+          </Slider.Control>
+        </div>
+      </Slider.Root>
+      <label className="flex items-center justify-between gap-2 text-muted-foreground">
+        <span>{label}</span>
+        <DraftInput
+          type="number"
+          size="sm"
+          className="w-20 shrink-0"
+          min={5}
+          max={100}
+          disabled={disabled}
+          value={String(cap)}
+          onCommit={(raw) =>
+            onCommit(clampCap(raw.trim() === "" ? Number.NaN : Number(raw), value))
+          }
+        />
+      </label>
+    </>
+  );
 }
 
 export function SwarmComputePanel({
@@ -53,7 +127,6 @@ export function SwarmComputePanel({
       label: compute.linuxCgroupActive ? gt`Shared swarm CPU` : gt`Host CPU`,
       limit: compute.linuxCgroupActive ? gt`Max swarm CPU (%)` : gt`Max host CPU (%)`,
       value: compute.linuxCgroupActive ? swarmCpuPercent : compute.cpuPercent,
-      cap: effectiveCpuCap,
       color: cpuColor,
       reading: compute.linuxCgroupActive
         ? gt`Swarm ${{ swarmPct: swarmCpu }} / ${{ cap: effectiveCpuCap }}% · Host ${{ hostPct: cpu }} (${{ cores: compute.cpuCount }} cores)`
@@ -65,76 +138,48 @@ export function SwarmComputePanel({
       label: gt`Host memory`,
       limit: gt`Max host RAM (%)`,
       value: compute.memoryPercent,
-      cap: compute.maxMemoryPercent,
       color: "var(--success)",
       reading: gt`${{ pct: compute.memoryPercent.toFixed(1) }}% / ${{ cap: compute.maxMemoryPercent }}% (${{ used: formatGiB(usedMemBytes) }} / ${{ total: formatGiB(compute.totalMemoryBytes) }} GiB)`,
     },
   ] as const;
 
   return (
-    <div className="@container/compute min-w-0 space-y-4 pb-4 text-xs">
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 className="text-sm font-medium text-foreground">{gt`Compute limits`}</h3>
-          <span className="text-muted-foreground">{gt`Changes apply on Enter or when you leave the field.`}</span>
-        </div>
-        <p className="text-muted-foreground">
-          {compute.linuxCgroupActive
+    <div className="@container/compute min-w-0 space-y-3 text-xs">
+      <SwarmPageHeader
+        title={gt`Compute`}
+        description={
+          compute.linuxCgroupActive
             ? gt`A Linux cgroup enforces the lowest CPU limit across active swarms. New chats wait when host memory exceeds its limit.`
-            : gt`New chats wait when host CPU or memory exceeds its limit.`}
-        </p>
-      </div>
+            : gt`New chats wait when host CPU or memory exceeds its limit.`
+        }
+      />
       <div className="grid min-w-0 gap-3 @2xl/compute:grid-cols-2">
-        {resources.map(({ key, icon: Icon, label, limit, value, cap, color, reading }) => (
+        {resources.map(({ key, icon: Icon, label, limit, value, color, reading }) => (
           <div
             key={key}
-            className="flex min-w-0 flex-col justify-end gap-3 rounded-lg border border-border bg-card/60 p-4"
+            className="flex min-w-0 flex-col justify-end gap-1.5 rounded-lg border border-border bg-card/60 p-4"
           >
-            <div className="min-w-0 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <Icon className="size-4" style={{ color }} />
-                  {label}
-                </span>
-                <span className="text-muted-foreground tabular-nums">{reading}</span>
-              </div>
-              <div aria-hidden className="relative h-2 rounded-full bg-foreground/10">
-                {value !== null ? (
-                  <div
-                    className="h-full rounded-full"
-                    style={{ width: `${Math.min(100, value)}%`, backgroundColor: color }}
-                  />
-                ) : null}
-                <div
-                  className="absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-background"
-                  style={{ left: `${cap}%` }}
-                />
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                <Icon className="size-4" style={{ color }} />
+                {label}
+              </span>
+              <span className="text-muted-foreground tabular-nums">{reading}</span>
             </div>
-            <label className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>{limit}</span>
-              <DraftInput
-                type="number"
-                size="sm"
-                className="w-20 shrink-0"
-                min={5}
-                max={100}
-                disabled={disabled}
-                value={String(limits.compute[key])}
-                onCommit={(raw) =>
-                  onUpdateLimits({
-                    ...limits,
-                    compute: {
-                      ...limits.compute,
-                      [key]: clampCap(
-                        raw.trim() === "" ? Number.NaN : Number(raw),
-                        limits.compute[key],
-                      ),
-                    },
-                  })
-                }
-              />
-            </label>
+            <ComputeLimit
+              label={limit}
+              usage={value}
+              color={color}
+              value={limits.compute[key]}
+              disabled={disabled}
+              onCommit={(next) => {
+                if (next === limits.compute[key]) return;
+                onUpdateLimits({
+                  ...limits,
+                  compute: { ...limits.compute, [key]: next },
+                });
+              }}
+            />
           </div>
         ))}
       </div>

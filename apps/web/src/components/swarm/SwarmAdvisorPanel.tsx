@@ -2,6 +2,8 @@ import { SwarmFilterTabs } from "./SwarmFilterTabs";
 import {
   type BoardMessage,
   DEFAULT_SWARM_ADVISOR_INTERVAL_SEC,
+  type EnvironmentId,
+  type ScopedThreadRef,
   type IsoDateTime,
   type SwarmAdvisorRun,
   type SwarmStatus,
@@ -17,6 +19,9 @@ import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "~/timestampFor
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+import { SwarmMarkdown } from "./SwarmMarkdown";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 export type AdvisorFilter = "all" | "advice" | "failed";
 
@@ -85,6 +90,9 @@ function formatNextRun(
 export function SwarmAdvisorPanel({
   swarmStatus,
   rootThreadId,
+  cwd,
+  environmentId,
+  threadRef,
   advisorIntervalSec,
   nextAdvisorAt,
   advisorRunning,
@@ -99,6 +107,9 @@ export function SwarmAdvisorPanel({
 }: {
   readonly swarmStatus: SwarmStatus;
   readonly rootThreadId: ThreadId;
+  readonly cwd?: string | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly advisorIntervalSec: number | undefined;
   readonly nextAdvisorAt: IsoDateTime | null | undefined;
   readonly advisorRunning: boolean;
@@ -193,9 +204,9 @@ export function SwarmAdvisorPanel({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <h3 className="text-sm font-medium text-foreground">{gt`Swarm Advisor`}</h3>
+      <SwarmPageHeader
+        title={gt`Advisor`}
+        description={
           <div className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
             <ClockIcon className="size-3.5 shrink-0" />
             {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
@@ -211,7 +222,8 @@ export function SwarmAdvisorPanel({
               <span>{nextRunText}</span>
             )}
           </div>
-        </div>
+        }
+      >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {onSetAdvisorInterval ? (
             <Select
@@ -251,7 +263,7 @@ export function SwarmAdvisorPanel({
             </Button>
           ) : null}
         </div>
-      </div>
+      </SwarmPageHeader>
       <SwarmFilterTabs
         label={gt`Advisor checks`}
         value={filter}
@@ -330,7 +342,13 @@ export function SwarmAdvisorPanel({
                   </div>
                 </div>
                 {run.summary ? (
-                  <p className="mt-0.5 leading-relaxed wrap-anywhere">{run.summary}</p>
+                  <SwarmMarkdown
+                    text={run.summary}
+                    cwd={cwd}
+                    environmentId={environmentId}
+                    threadRef={threadRef}
+                    className="mt-0.5 min-w-0 wrap-anywhere"
+                  />
                 ) : null}
                 {messageId !== null ? (
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">

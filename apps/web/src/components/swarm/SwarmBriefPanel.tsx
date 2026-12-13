@@ -11,6 +11,7 @@ import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { useSwarmLeaveGuard } from "./useSwarmLeaveGuard";
 import { SwarmMarkdown } from "./SwarmMarkdown";
+import { SwarmPageHeader } from "./SwarmPageHeader";
 
 export function SwarmBriefPanel({
   confirmLeaveRef,
@@ -68,14 +69,11 @@ export function SwarmBriefPanel({
   };
 
   return (
-    <div className="mx-auto flex h-full min-h-0 min-w-0 max-w-2xl flex-col gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <h3 className="text-sm font-medium text-foreground">{gt`Brief`}</h3>
-          <p className="text-xs text-muted-foreground">
-            {gt`The goal and direction shared with every agent.`}
-          </p>
-        </div>
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+      <SwarmPageHeader
+        title={gt`Brief`}
+        description={gt`The goal and direction shared with every agent.`}
+      >
         {!editing ? (
           <Button
             type="button"
@@ -88,7 +86,7 @@ export function SwarmBriefPanel({
             {brief.trim() ? gt`Edit` : gt`Add brief`}
           </Button>
         ) : null}
-      </div>
+      </SwarmPageHeader>
 
       {editing ? (
         <form

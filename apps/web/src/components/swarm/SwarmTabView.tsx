@@ -505,7 +505,7 @@ export function SwarmTabViewContent({
           )}
         </section>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t border-border/60 p-2.5">
+      <div className="flex shrink-0 flex-col gap-2 border-t border-border/60 p-3">
         {status}
         {controls}
       </div>
@@ -631,8 +631,8 @@ export function SwarmTabViewContent({
           }}
           tabIndex={-1}
           className={cn(
-            "min-h-0 min-w-0 flex-1 overflow-x-hidden scrollbar-gutter-both focus:outline-none",
-            section.kind === "quota" ? "overflow-y-hidden py-4" : "overflow-y-auto p-4",
+            "min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 scrollbar-gutter-both focus:outline-none",
+            section.kind === "quota" ? "overflow-y-hidden" : "overflow-y-auto",
           )}
         >
           <div className="mx-auto h-full w-full max-w-6xl">
@@ -739,6 +739,9 @@ export function SwarmTabViewContent({
             {(section.kind === "advisor" || returnTo === "advisor") && (
               <div className="h-full" hidden={section.kind !== "advisor"}>
                 <SwarmAdvisorPanel
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  threadRef={threadRef}
                   filter={advisorFilter}
                   onFilterChange={setAdvisorFilter}
                   swarmStatus={swarm.status}
