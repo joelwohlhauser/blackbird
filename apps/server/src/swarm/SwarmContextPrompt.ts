@@ -92,11 +92,16 @@ export function buildSwarmAgentContext(
     .map((c) => (c.description ? `#${c.name} (${c.description})` : `#${c.name}`))
     .join(", ");
 
+  const priorWork = options.isRoot
+    ? "Before retrying an unsuccessful approach, identify what changed and why it could yield a different result. Independent clean-room explorations are exempt."
+    : "Before substantial work, check workspace files and the board for relevant prior attempts. Reuse verified results and only retry failed approaches if something changed. Skip this for independent clean-room explorations.";
+
   const headerLines = [
     "<blackbird_swarm_context>",
     `Swarm: "${data.swarm.title}" (swarmId="${data.swarm.id}", status="${data.swarm.status}")`,
     ...(brief.length > 0 ? [`Brief: ${brief}`] : []),
     `Channels: ${channelList || "#general"}`,
+    priorWork,
   ];
 
   if (data.swarm.context) {

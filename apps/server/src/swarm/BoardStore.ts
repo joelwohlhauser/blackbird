@@ -102,6 +102,8 @@ function downsampleMetricSampleRows(
   return [...sampledOlder, ...sampledRecent];
 }
 
+export type NewTaskComment = Pick<BoardTaskComment, "authorThreadId" | "authorLabel" | "body">;
+
 export interface BoardChangeEvent {
   readonly swarmId: SwarmId;
   readonly kind:
@@ -697,6 +699,7 @@ export class BoardStore extends Context.Service<
     readonly updateTask: (input: {
       readonly swarmId: SwarmId;
       readonly taskId: string;
+      readonly comment?: NewTaskComment | undefined;
       readonly title?: string | undefined;
       readonly description?: string | undefined;
       readonly status?: BoardTaskStatus | undefined;
@@ -875,6 +878,24 @@ const make = Effect.gen(function* () {
   const mapTxError = <A>(
     effect: Effect.Effect<A, SwarmRequestError | SqlError>,
   ): Effect.Effect<A, SwarmRequestError> => effect.pipe(Effect.catchTags({ SqlError: Effect.die }));
+
+  const insertTaskComment = Effect.fn("BoardStore.insertTaskComment")(function* (
+    task: BoardTask,
+    comment: NewTaskComment,
+    createdAt: IsoDateTime,
+  ) {
+    const commentId = yield* random.uuidV4();
+    const rows = yield* sql<TaskCommentRow>`
+      INSERT INTO board_task_comments (
+        comment_id, task_id, swarm_id, author_thread_id, author_label, body, created_at
+      ) VALUES (
+        ${commentId}, ${task.id}, ${task.swarmId}, ${comment.authorThreadId},
+        ${comment.authorLabel}, ${comment.body}, ${createdAt}
+      )
+      RETURNING *
+    `;
+    return decodeTaskCommentRow(rows[0]!);
+  });
 
   const removeWaiter = Effect.fn("BoardStore.removeWaiter")(function* (
     swarmId: SwarmId,
@@ -2561,7 +2582,9 @@ const make = Effect.gen(function* () {
             ) {
               yield* removeWaiter(input.swarmId, existing.assigneeThreadId, updatedAt);
             }
-            return decodeTaskRow(savedRows[0]);
+            const task = decodeTaskRow(savedRows[0]);
+            if (input.comment) yield* insertTaskComment(task, input.comment, updatedAt);
+            return task;
           }),
         ),
       );
@@ -2771,7 +2794,6 @@ const make = Effect.gen(function* () {
         });
       }
       const createdAt = yield* nowIso();
-      const commentId = yield* random.uuidV4();
 
       const result = yield* mapTxError(
         sql.withTransaction(
@@ -2789,37 +2811,22 @@ const make = Effect.gen(function* () {
               });
             }
             const task = decodeTaskRow(taskRows[0]);
-            const rows = yield* sql<TaskCommentRow>`
-              INSERT INTO board_task_comments (
-                comment_id,
-                task_id,
-                swarm_id,
-                author_thread_id,
-                author_label,
+            const comment = yield* insertTaskComment(
+              task,
+              {
+                authorThreadId: input.authorThreadId ?? null,
+                authorLabel: input.authorLabel,
                 body,
-                created_at
-              )
-              VALUES (
-                ${commentId},
-                ${task.id},
-                ${input.swarmId},
-                ${input.authorThreadId ?? null},
-                ${input.authorLabel},
-                ${body},
-                ${createdAt}
-              )
-              RETURNING *
-            `;
+              },
+              createdAt,
+            );
             yield* sql`
               UPDATE board_tasks SET updated_at = ${createdAt} WHERE task_id = ${task.id}
             `;
             yield* sql`
               UPDATE swarms SET updated_at = ${createdAt} WHERE swarm_id = ${input.swarmId}
             `;
-            return {
-              comment: decodeTaskCommentRow(rows[0]!),
-              task,
-            };
+            return { comment, task };
           }),
         ),
       );

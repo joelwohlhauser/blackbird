@@ -547,11 +547,15 @@ export const layer = McpToolAccess.toLayer(SwarmToolkit, {
                     : yield* runtime
                         .resolveSwarmChatThreadId(swarmId, input.assigneeThreadId)
                         .pipe(Effect.mapError(mapSwarmError));
+              const note = input.note?.trim();
               const task = yield* runtime
                 .updateTask({
                   swarmId,
                   taskId,
                   actorThreadId: identity.threadId,
+                  comment: note
+                    ? { authorThreadId: identity.threadId, authorLabel: identity.label, body: note }
+                    : undefined,
                   ...(input.title !== undefined ? { title: input.title } : {}),
                   ...(input.description !== undefined ? { description: input.description } : {}),
                   ...(input.status !== undefined ? { status: input.status } : {}),

@@ -233,6 +233,22 @@ it.effect("manages channels, messages, comments, metric pruning, and root-thread
       body: "Cover edge cases",
     });
 
+    const completion = {
+      swarmId: swarm.id,
+      taskId: task.key,
+      status: "done",
+      comment: {
+        authorThreadId: rootThreadId,
+        authorLabel: "Orchestrator",
+        body: "Edge cases verified",
+      },
+    } as const;
+    const stale = yield* store
+      .updateTask({ ...completion, expectedClaimEpoch: task.claimEpoch + 1 })
+      .pipe(Effect.flip);
+    assert.equal(stale.code, "claim_lost");
+    yield* store.updateTask(completion);
+
     yield* store.appendMetricSample(swarm.id, {
       sampledAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
       cpuPercent: 12,
@@ -255,7 +271,8 @@ it.effect("manages channels, messages, comments, metric pruning, and root-thread
     const data = yield* store.listSwarmData(swarm.id);
     assert.equal(data.channels.length, 3);
     assert.equal(data.messages.length, 2);
-    assert.equal(data.comments.length, 1);
+    assert.equal(data.comments.length, 2);
+    assert.deepInclude(data.comments[1], { ...completion.comment, taskId: task.id });
     // Older than 7d sample was pruned while 36h sample was retained.
     assert.equal(data.samples.length, 2);
     assert.equal(data.samples[0]?.cpuPercent, 31);

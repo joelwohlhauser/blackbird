@@ -98,6 +98,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   type BoardLockHandoff,
+  type NewTaskComment,
   type SwarmPromptContextData,
   BoardStore,
   hasUnresolvedDependencies,
@@ -284,6 +285,7 @@ export class SwarmRuntimeService extends Context.Service<
     ) => Effect.Effect<BoardTask, SwarmRequestError>;
     readonly updateTask: (
       input: BoardUpdateTaskInput & {
+        readonly comment?: NewTaskComment | undefined;
         readonly expectedClaimEpoch?: number | undefined;
         readonly actorThreadId?: ThreadId | null | undefined;
       },

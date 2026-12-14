@@ -883,6 +883,7 @@ it.effect(
             taskId: "SWM-1",
             assigneeThreadId: "W-1",
             softTimeoutMinutes: 25,
+            note: "  Verification passed  ",
           })
           .pipe(Stream.unwrap, Stream.runCollect);
         yield* toolkit
@@ -1029,6 +1030,11 @@ it.effect(
       expect(updatedInputs[0]).toMatchObject({
         assigneeThreadId: workerId,
         softTimeoutMinutes: 25,
+        comment: {
+          authorThreadId: rootThreadId,
+          authorLabel: "Orchestrator",
+          body: "Verification passed",
+        },
       });
       expect(assignedInputs[0]).toMatchObject({ threadId: workerId });
     }),
