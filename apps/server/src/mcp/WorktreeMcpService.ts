@@ -40,6 +40,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
@@ -305,6 +306,15 @@ const make = Effect.gen(function* () {
       // A thread that cannot be read might be below Full access.
       Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
     );
+    // The repository's hooks are its own code: below Full access, Git starts none of them.
+    const withRepositoryHooksNow = Effect.provideServiceEffect(
+      GitVcsDriver.RepositoryHooks,
+      projectCommandsNow.pipe(
+        Effect.map((policy): GitVcsDriver.RepositoryHooksPolicy =>
+          policy === "permitted" ? { _tag: "all" } : { _tag: "none" },
+        ),
+      ),
+    );
 
     const destination =
       input.repositoryPath === undefined
@@ -327,8 +337,16 @@ const make = Effect.gen(function* () {
       localStatus,
       input,
       projectCommandsNow,
-    );
-    return { ids, project, projectCwd, localStatus, plan, projectCommandsNow };
+    ).pipe(withRepositoryHooksNow);
+    return {
+      ids,
+      project,
+      projectCwd,
+      localStatus,
+      plan,
+      projectCommandsNow,
+      withRepositoryHooksNow,
+    };
   });
 
   const planWorktree = Effect.fn("WorktreeMcpService.planWorktree")(function* (
@@ -545,8 +563,15 @@ const make = Effect.gen(function* () {
         `Thread '${scope.thread.threadId}' is archived and cannot be handed off to another workspace.`,
       );
     }
-    const { ids, project, projectCwd, localStatus, plan, projectCommandsNow } =
-      yield* resolveWorkspace(scope, projection.thread, input);
+    const {
+      ids,
+      project,
+      projectCwd,
+      localStatus,
+      plan,
+      projectCommandsNow,
+      withRepositoryHooksNow,
+    } = yield* resolveWorkspace(scope, projection.thread, input);
 
     const reusedPath = plan.type === "reuse" ? plan.path : null;
     const projectChanged = project.id !== projection.thread.projectId;
@@ -565,7 +590,9 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const createdWorktree =
-          plan.type === "create" ? yield* restore(createPlannedWorktree(plan)) : null;
+          plan.type === "create"
+            ? yield* restore(createPlannedWorktree(plan).pipe(withRepositoryHooksNow))
+            : null;
         const worktreePath = createdWorktree?.path ?? reusedPath ?? projectCwd;
         const branch =
           createdWorktree?.refName ??
@@ -600,7 +627,7 @@ const make = Effect.gen(function* () {
                               ),
                         ),
                       ),
-              ).pipe(Effect.ignoreCause({ log: true }));
+              ).pipe(withRepositoryHooksNow, Effect.ignoreCause({ log: true }));
 
         const recheckAndBind = Effect.gen(function* () {
           // A concurrent UI binding may have landed during git work; do not orphan a second worktree.
@@ -740,7 +767,7 @@ const make = Effect.gen(function* () {
     yield* requireCapability(callerScope);
     const scope = yield* requireThreadScope(callerScope);
     const projection = yield* loadThread(scope);
-    const { project, plan, projectCommandsNow } = yield* resolveWorkspace(
+    const { project, plan, projectCommandsNow, withRepositoryHooksNow } = yield* resolveWorkspace(
       scope,
       projection.thread,
       input,
@@ -749,7 +776,7 @@ const make = Effect.gen(function* () {
     // Uninterruptible once the worktree exists so a client cancel cannot skip its setup.
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const worktree = yield* restore(createPlannedWorktree(plan));
+        const worktree = yield* restore(createPlannedWorktree(plan).pipe(withRepositoryHooksNow));
         if ((input.runSetupScript ?? true) && (yield* projectCommandsNow) === "permitted") {
           yield* runSetupScript(
             scope.thread.threadId,

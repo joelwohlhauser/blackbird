@@ -207,14 +207,14 @@ it.effect("manages channels, messages, comments, metric pruning, and root-thread
     const foundByHash = yield* store.findChannel(swarm.id, "#findings");
     assert.equal(foundByHash.id, findings.id);
 
-    const msg1 = yield* store.postMessage({
+    const msg1 = yield* store.postBoardMessage({
       swarmId: swarm.id,
       channelId: generalChannel.id,
       authorLabel: "User",
       body: "Focus on API correctness",
       notify: true,
     });
-    const reply = yield* store.postMessage({
+    const reply = yield* store.postBoardMessage({
       swarmId: swarm.id,
       channelId: generalChannel.id,
       authorThreadId: rootThreadId,
@@ -499,7 +499,7 @@ it.effect(
 
       // Pagination & prompt context
       for (let i = 1; i <= 5; i += 1) {
-        yield* store.postMessage({
+        yield* store.postBoardMessage({
           swarmId: swarm.id,
           channelId: generalChannel.id,
           authorThreadId: threadA,
@@ -868,14 +868,14 @@ it.effect(
       assert.equal(ensured.id, created.advisorChannel.id);
 
       // 1-level threading: replying to a reply flattens to the top-level root message.
-      const rootMsg = yield* store.postMessage({
+      const rootMsg = yield* store.postBoardMessage({
         swarmId,
         channelId: created.advisorChannel.id,
         authorThreadId: ThreadId.make("thread-advisor-1"),
         authorLabel: "Advisor",
         body: "Consider splitting the verification harness.",
       });
-      const reply1 = yield* store.postMessage({
+      const reply1 = yield* store.postBoardMessage({
         swarmId,
         channelId: created.advisorChannel.id,
         authorThreadId: created.swarm.rootThreadId,
@@ -885,7 +885,7 @@ it.effect(
       });
       assert.equal(reply1.parentMessageId, rootMsg.id);
 
-      const nestedReply = yield* store.postMessage({
+      const nestedReply = yield* store.postBoardMessage({
         swarmId,
         channelId: created.advisorChannel.id,
         authorThreadId: null,
@@ -951,7 +951,7 @@ it.effect(
 
       // Even after 510 newer #general messages, listSwarmData retains #advisor advice + Orchestrator replies.
       for (let i = 0; i < 510; i++) {
-        yield* store.postMessage({
+        yield* store.postBoardMessage({
           swarmId,
           channelId: created.generalChannel.id,
           authorThreadId: null,
@@ -965,7 +965,7 @@ it.effect(
       assert.isTrue(dataAfter510.messages.some((m) => m.id === reply1.id));
 
       // listThreadParticipantThreadIds returns participants joining past the first 200 replies.
-      const deepRoot = yield* store.postMessage({
+      const deepRoot = yield* store.postBoardMessage({
         swarmId,
         channelId: created.generalChannel.id,
         authorThreadId: ThreadId.make("thread-author-0"),
@@ -973,7 +973,7 @@ it.effect(
         body: "Deep discussion root",
       });
       for (let i = 0; i < 205; i++) {
-        yield* store.postMessage({
+        yield* store.postBoardMessage({
           swarmId,
           channelId: created.generalChannel.id,
           parentMessageId: deepRoot.id,
@@ -1112,7 +1112,7 @@ it.effect(
           assert.equal(deepest.parentMessageId, "m-root");
 
           // Posting a new reply targeting m-39 also attaches to m-root.
-          const newReply = yield* store.postMessage({
+          const newReply = yield* store.postBoardMessage({
             swarmId,
             channelId: "ch-legacy",
             parentMessageId: "m-39",
@@ -1163,7 +1163,7 @@ it.effect(
         threadId: ThreadId.make("thread-advisor-cursor"),
         trigger: "scheduled",
       });
-      const rootMsg = yield* store.postMessage({
+      const rootMsg = yield* store.postBoardMessage({
         swarmId: swarm.id,
         channelId: advisorChannel.id,
         authorThreadId: ThreadId.make("thread-advisor-cursor"),
@@ -1181,7 +1181,7 @@ it.effect(
       // Post 6 replies with the exact same timestamp (TestClock stays frozen at epoch).
       const postedIds: Array<string> = [];
       for (let i = 0; i < 6; i++) {
-        const reply = yield* store.postMessage({
+        const reply = yield* store.postBoardMessage({
           swarmId: swarm.id,
           channelId: advisorChannel.id,
           parentMessageId: rootMsg.id,
@@ -1229,7 +1229,7 @@ it.effect(
       // Push rootMsg + its replies past the 500-message snapshot window by posting 510 newer #advisor messages.
       yield* TestClock.adjust(Duration.seconds(1));
       for (let i = 0; i < 510; i++) {
-        yield* store.postMessage({
+        yield* store.postBoardMessage({
           swarmId: swarm.id,
           channelId: advisorChannel.id,
           authorLabel: "User",

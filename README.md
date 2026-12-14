@@ -84,7 +84,7 @@ containers, deliberately limited to exactly those two (no arbitrary docking or
 nested layouts). Tabs can show:
 
 - browser tabs and local previews;
-- terminals;
+- terminals with Command+F to search the output;
 - the aggregate Diff view;
 - normal files and `filename (Working Tree)` whole-file diffs;
 - Linear issues;
@@ -182,6 +182,8 @@ row disappear; it never archives or detaches chats. Issue status is read through
 the environment's own Linear connection.
 
 ### Composer and agent controls
+
+In **Settings → Voice**, turn on **Raw audio** to send a recording directly to a model that accepts audio. Other models still get a transcript.
 
 Images, videos, voice notes, pasted text, and file-only messages keep distinct attachment cards in the conversation. When a provider reaches its usage limit, configured load balancing can choose an available provider. Stop completes even when the provider does not cooperate, with force stop available for a stuck agent.
 

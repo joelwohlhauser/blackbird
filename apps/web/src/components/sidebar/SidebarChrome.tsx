@@ -22,6 +22,7 @@ import {
   useCanNavigateHistory,
   type HistoryDirection,
 } from "../../navigationHistory";
+import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
@@ -245,6 +246,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const workListLinksEnabled = useClientSettings(
     (settings) => settings.sidebarWorkListLinksEnabled,
   );
+  const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const pullRequestsSupported = usePullRequestsSupported();
   const [awakeState] = useDesktopAwakeState();
   const awakeEnabled = useClientSettings((settings) => settings.awakeEnabled);
@@ -317,9 +319,18 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       ) : (
         <>
           <SidebarUtilityItem
-            icon={<SettingsIcon />}
+            icon={
+              <>
+                <SettingsIcon />
+                {hasMcpFailures ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+                  />
+                ) : null}
+              </>
+            }
             label={settingsLabel}
-            badgeCount={failedScheduledTasks}
             onClick={handleSettingsClick}
           />
           {workListLinksEnabled &&
@@ -366,6 +377,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       {followsSpaces ? (
         <SidebarThreadUndoNotice className="-mr-8 min-w-8 [[data-update-capsule]~&]:grow-0" />
       ) : null}
+      <SidebarHostPressureWarning />
     </SidebarMenu>
   );
 });
@@ -378,10 +390,9 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
   spacesSlotRef: Ref<HTMLDivElement>;
 }) {
   return (
-    <SidebarFooter>
+    <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
-        <SidebarHostPressureWarning />
         <SidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>

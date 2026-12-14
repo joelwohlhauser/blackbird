@@ -615,13 +615,18 @@ function WorkspaceSurfaceTab(props: {
                 }
               }}
             >
-              <span className={cn("truncate", isPreviewFileSurface(props.surface) && "italic")}>
+              <span
+                dir={textDirection(title)}
+                className={cn("truncate", isPreviewFileSurface(props.surface) && "italic")}
+              >
                 {title}
               </span>
             </button>
           }
         />
-        <TooltipPopup>{title}</TooltipPopup>
+        <TooltipPopup>
+          <div dir={textDirection(title)}>{title}</div>
+        </TooltipPopup>
       </Tooltip>
     </div>
   );

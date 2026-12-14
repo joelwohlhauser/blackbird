@@ -26,6 +26,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   AssistantCitationCommentEditor,
   type AssistantCitationCommentEditorHandle,
+  type AssistantCitationSpeechTarget,
 } from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
@@ -56,6 +57,17 @@ const flat = (text: string) => text.replace(/\s+/g, " ");
  * The card a response shows as inside a message. Clicking it goes to the source; a comment follows
  * as text. `leading` and `trailing` say it starts or ends its block, which already has spacing.
  */
+export const citationCardClassName =
+  "block min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-sm text-muted-foreground! no-underline! wrap-break-word hover:bg-black/14 focus-visible:outline-2 focus-visible:outline-ring dark:bg-black/35 dark:hover:bg-black/50";
+
+export function CitationCardTitle({ children }: { children: ReactNode }) {
+  return (
+    <span className="block truncate text-xs font-medium text-foreground/80" dir="auto">
+      {children}
+    </span>
+  );
+}
+
 function ResponseCard({
   citation,
   copyMarkdown,
@@ -188,6 +200,7 @@ export function AssistantCitationChip({
     onOpenChange: (open: boolean) => void;
     onSave: (comment: string) => boolean;
     onSaveAndSend?: (comment: string) => boolean;
+    speechTarget?: AssistantCitationSpeechTarget | undefined;
     onDraftChange?: (comment: string) => void;
     onRestoreFocus?: () => void;
   };
@@ -312,6 +325,7 @@ export function AssistantCitationChip({
                 citation={citation}
                 inputRef={commentInputRef}
                 editorRef={editorRef}
+                speechTarget={commentEditor.speechTarget}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;

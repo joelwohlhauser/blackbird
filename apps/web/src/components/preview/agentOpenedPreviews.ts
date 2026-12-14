@@ -18,6 +18,7 @@ import {
   browserMiniPlayerSource,
   type PreviewMiniPlayerSource,
   previewMiniPlayerSourceKey,
+  previewMiniPlayerSourceThreadRef,
   usePreviewMiniPlayerStore,
 } from "../../previewMiniPlayerStore";
 import {
@@ -28,6 +29,7 @@ import {
   type ThreadPreviewState,
 } from "../../previewStateStore";
 import {
+  rightPanelHostRef,
   type RightPanelSurface,
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,
@@ -52,19 +54,47 @@ export function revealServerTabs(
   options: { readonly autoShowFloatingPreview: boolean },
 ): void {
   if (!readEnvironmentSupportsServerBrowser(threadRef.environmentId)) return;
+  const hostRef = rightPanelHostRef(threadRef);
   for (const session of sessions) {
     const force = session.revealRequest?.force === true;
     if (!options.autoShowFloatingPreview && !force) continue;
+    if (hostRef !== threadRef) {
+      // The host's panel cannot hold another thread's browser, so the tab floats over its chat.
+      usePreviewMiniPlayerStore
+        .getState()
+        .open(hostRef, browserMiniPlayerSource(session.tabId, threadRef.threadId));
+      continue;
+    }
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
     const surface = [...panel.surfaces, ...panel.mainSurfaces].find(
       (surface) => surface.kind === "preview" && surface.resourceId === session.tabId,
     );
     if (surface && force) {
       useRightPanelStore.getState().revealSurface(threadRef, surface.id);
+      setActivePreviewTab(threadRef, session.tabId);
+      dockFloatingPreviewInPanel(threadRef);
     } else if (!surface || !panel?.isOpen) {
       usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(session.tabId));
     }
   }
+}
+
+const isHiddenFromPanel = (session: PreviewSessionSnapshot, closingTabIds: ReadonlySet<string>) =>
+  (session.runtime === "server" && session.reveal === false) || closingTabIds.has(session.tabId);
+
+/** The tab the browser shortcut opens: never one an agent keeps in the background or one closing. */
+export function panelBrowserTabId(
+  state: ThreadPreviewState,
+  panelTabId: string | null,
+): string | null {
+  const shown = (session: PreviewSessionSnapshot | undefined) =>
+    session && !isHiddenFromPanel(session, state.closingTabIds) ? session : undefined;
+  return (
+    shown(state.activeTabId ? state.sessions[state.activeTabId] : undefined)?.tabId ??
+    shown(panelTabId ? state.sessions[panelTabId] : undefined)?.tabId ??
+    Object.values(state.sessions).findLast((session) => shown(session))?.tabId ??
+    null
+  );
 }
 
 /**
@@ -85,7 +115,8 @@ export function followPreviewSessions(
     [...panel.surfaces, ...panel.mainSurfaces].some(
       (surface) =>
         (surface.kind === "preview" || surface.kind === "linear" || surface.kind === "github-pr") &&
-        (surface.resourceId === null || !state.sessions[surface.resourceId]),
+        (surface.resourceId === null ||
+          (!state.sessions[surface.resourceId] && !previous?.sessions[surface.resourceId])),
     );
   const sessions = Object.values(state.sessions);
   // A closed popup returns to the tab that opened it, while that tab is still open.
@@ -105,24 +136,35 @@ export function followPreviewSessions(
       sessions.map((session) => session.tabId),
       new Set(
         sessions
-          .filter(
-            (session) =>
-              (session.runtime === "server" && session.reveal === false) ||
-              state.closingTabIds.has(session.tabId),
-          )
+          .filter((session) => isHiddenFromPanel(session, state.closingTabIds))
           .map((session) => session.tabId),
       ),
       openerTabIds,
     );
-    const panelOpenerTabId = panelTabId ? openerTabIds.get(panelTabId) : undefined;
-    if (panelOpenerTabId) setActivePreviewTab(threadRef, panelOpenerTabId);
+    if (panelTabId && !state.sessions[panelTabId]) {
+      // The preview store picks its own fallback tab, which can differ from the panel's.
+      const next = selectActiveRightPanelSurface(
+        useRightPanelStore.getState().byThreadKey,
+        threadRef,
+      );
+      if (next?.kind === "preview" && next.resourceId)
+        setActivePreviewTab(threadRef, next.resourceId);
+    }
   }
-  const miniPlayer = usePreviewMiniPlayerStore.getState();
-  const source = miniPlayer.byThreadKey[scopedThreadKey(threadRef)]?.source;
-  if (source?.kind !== "browser" || state.sessions[source.tabId]) return;
-  const openerTabId = openerTabIds.get(source.tabId);
-  if (openerTabId) miniPlayer.open(threadRef, browserMiniPlayerSource(openerTabId));
-  else miniPlayer.close(threadRef);
+  const hostRef = rightPanelHostRef(threadRef);
+  for (const floatRef of hostRef === threadRef ? [threadRef] : [threadRef, hostRef]) {
+    const miniPlayer = usePreviewMiniPlayerStore.getState();
+    const source = miniPlayer.byThreadKey[scopedThreadKey(floatRef)]?.source;
+    if (source?.kind !== "browser") continue;
+    if (previewMiniPlayerSourceThreadRef(floatRef, source).threadId !== threadRef.threadId)
+      continue;
+    if (state.sessions[source.tabId]) continue;
+    const openerTabId = openerTabIds.get(source.tabId);
+    if (openerTabId)
+      miniPlayer.open(floatRef, browserMiniPlayerSource(openerTabId, source.threadId));
+    else miniPlayer.close(floatRef);
+  }
+  dockFloatingPreviewInPanel(threadRef);
 }
 
 /**

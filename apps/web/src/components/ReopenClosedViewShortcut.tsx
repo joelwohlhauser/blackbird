@@ -73,6 +73,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "sidebar.toggle",
   "rightPanel.toggle",
   "rightPanel.close",
+  "thread.copyReference",
   "preview.focusUrl",
   "preview.zoomIn",
   "preview.zoomOut",

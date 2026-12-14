@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the real backstop shell script against a temporary journal and a fake sudo.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the real backstop shell script against a temporary journal and a fake sudo.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

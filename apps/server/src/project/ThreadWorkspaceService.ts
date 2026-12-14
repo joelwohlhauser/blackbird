@@ -328,7 +328,7 @@ const make = Effect.gen(function* () {
         }
         return { projectId, cwd: repaired.workspaceRoot };
       }
-      const worktreePath = yield* Effect.gen(function* () {
+      const resolveWorktreePath = Effect.fnUntraced(function* () {
         if (directoryTarget?.type === "directory") {
           return yield* fileSystem
             .realPath(directoryTarget.path)
@@ -340,24 +340,25 @@ const make = Effect.gen(function* () {
         }
         if (!isScratch || isQuickChatsProjectId(projectId)) return null;
         if (thread.projectId === projectId && thread.worktreePath !== null) {
-          const worktreePath = thread.worktreePath;
-          const exists = yield* fileSystem.stat(worktreePath).pipe(
+          const existingPath = thread.worktreePath;
+          const exists = yield* fileSystem.stat(existingPath).pipe(
             Effect.map((stat) => stat.type === "Directory"),
             Effect.catch((error) =>
               error.reason._tag === "NotFound"
                 ? Effect.succeed(false)
                 : Effect.fail(
                     new ThreadWorkspaceError({
-                      reason: `Could not check the thread's folder: ${worktreePath}`,
+                      reason: `Could not check the thread's folder: ${existingPath}`,
                       cause: error,
                     }),
                   ),
             ),
           );
-          if (exists) return worktreePath;
+          if (exists) return existingPath;
         }
         return null;
       });
+      const worktreePath = yield* resolveWorktreePath();
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
       yield* Effect.uninterruptible(
         Effect.gen(function* () {

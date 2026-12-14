@@ -14,6 +14,7 @@ import {
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
 export type ThreadDetailsLimits =
+  | { readonly kind: "stale" }
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
   | { readonly kind: "pool"; readonly windows: readonly LimitPoolWindow[] };
 
@@ -42,8 +43,12 @@ export function resolveThreadDetailsLimits(
   const hubs = instanceHubs(provider, sources);
   if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
-  const windows = hubLimitWindows(provider.driver, model, providers, hubs, now);
-  return windows ? { kind: "pool", windows } : { kind: "instance", limits: own };
+  const pool = hubLimitWindows(provider.driver, model, providers, hubs, now);
+  if (!pool) return { kind: "instance", limits: own };
+  const windows = pool.flatMap((window) =>
+    window.currentMembers.length ? [{ ...window, members: window.currentMembers }] : [],
+  );
+  return windows.length > 0 ? { kind: "pool", windows } : { kind: "stale" };
 }
 
 export function resolveThreadHttpQuotas(
@@ -73,7 +78,7 @@ export function nextPoolReset(window: LimitPoolWindow, now: number) {
   );
 }
 
-export function poolSources(window: LimitPoolWindow) {
+export function poolSources(window: Pick<LimitPoolWindow, "members">) {
   const hubs = window.members.flatMap(({ account }) =>
     account.environments.length === 0 && account.sourceLabel ? [account.sourceLabel] : [],
   );

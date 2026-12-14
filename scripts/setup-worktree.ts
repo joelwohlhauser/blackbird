@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - worktrees have no dependencies installed, so only Node built-ins exist.
+// oxlint-disable effecttsgo/node-builtin-import -- runs before `vp i`, so only Node built-ins exist.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

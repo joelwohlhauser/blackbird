@@ -33,3 +33,5 @@ Provider updates are separate from desktop and remote-service updates. **Setting
 ## If an update fails
 
 Retry the offered action after reading its error. If the app cannot apply the update, quit Blackbird and install the latest release DMG manually. Keep the existing data directory.
+
+If Blackbird reports an incompatible migration history, use the build that last wrote to the database or install a compatible update. An older version may be unable to open the database even if it started successfully before.

@@ -12,6 +12,9 @@ import { normalizeProjectPathForComparison, preferredPathSeparator } from "./pro
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+/** The English title the server gives a new scratch project; shown translated. */
+export const SCRATCH_PROJECT_TITLE = "No project";
+
 const SCRATCH_PROJECT_SCOPE_KEY = "\0no-project";
 
 export interface ProjectGroupingSettings {
@@ -519,7 +522,9 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
       key,
       label:
         representative.isScratch &&
-        (input.groupScratchProjects || representative.hasCustomTitle !== true)
+        (input.groupScratchProjects ||
+          representative.hasCustomTitle !== true ||
+          representative.title === SCRATCH_PROJECT_TITLE)
           ? resolve(msg("Quick chats"))
           : members.length > 1
             ? deriveProjectGroupLabel({

@@ -11,9 +11,9 @@ export function DiffOverviewRuler({ files }: DiffOverviewRulerProps) {
 
   return (
     <div aria-hidden="true" className="diff-overview-ruler">
-      {markers.map((marker, index) => (
+      {markers.map((marker) => (
         <span
-          key={`${marker.kind}:${marker.topPercent}:${index}`}
+          key={`${marker.kind}:${marker.topPercent}:${marker.heightPercent}`}
           className={cn(
             "diff-overview-marker",
             marker.kind === "addition"

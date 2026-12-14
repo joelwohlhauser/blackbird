@@ -1,5 +1,6 @@
-function isFocusWithin(selector: string): boolean {
-  const activeElement = document.activeElement;
+/** `doc` is the window to ask about: each thread pop-out has its own focus. */
+function isFocusWithin(selector: string, doc: Document): boolean {
+  const activeElement = doc.activeElement;
   if (!(activeElement instanceof HTMLElement)) return false;
   if (!activeElement.isConnected) return false;
   if (activeElement.tagName.toLowerCase() === "webview") return true;
@@ -12,12 +13,12 @@ function isFocusWithin(selector: string): boolean {
   );
 }
 
-export function isPreviewFocused(): boolean {
-  return isFocusWithin("[data-preview-panel-mode]");
+export function isPreviewFocused(doc: Document = document): boolean {
+  return isFocusWithin("[data-preview-panel-mode]", doc);
 }
 
-export function isBrowserTabFocused(): boolean {
-  return isFocusWithin("[data-preview-runtime-tab-id]");
+export function isBrowserTabFocused(doc: Document = document): boolean {
+  return isFocusWithin("[data-preview-runtime-tab-id]", doc);
 }
 
 /** Narrower than isPreviewFocused, whose panel also hosts PR, diff, files and other surfaces. */

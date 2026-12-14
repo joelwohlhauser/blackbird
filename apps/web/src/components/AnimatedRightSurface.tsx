@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 
 const TRANSITION_FALLBACK_MS = 250;
@@ -24,6 +25,7 @@ export function AnimatedRightSurface(props: {
   const [animating, setAnimating] = useState(false);
   const [contentWidth, setContentWidth] = useState(0);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the mounted panel before its opening animation.
   useLayoutEffect(() => {
     if (!mounted) return;
     const content = contentRef.current;
@@ -36,17 +38,17 @@ export function AnimatedRightSurface(props: {
     };
 
     measure();
-    const resizeObserver = new ResizeObserver(measure);
-    resizeObserver.observe(content);
-    return () => resizeObserver.disconnect();
+    return observeResize(content, measure);
   }, [mounted]);
 
+  if (props.open && !mounted) setMounted(true);
+  if (!props.open && visible) {
+    setAnimating(true);
+    setVisible(false);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the panel mounted until its CSS transition finishes, including reduced motion.
   useEffect(() => {
     if (props.open) {
-      if (!mounted) {
-        setMounted(true);
-        return;
-      }
       if (!visible && contentWidth > 0) {
         const frameId = window.requestAnimationFrame(() => {
           setAnimating(true);
@@ -62,11 +64,6 @@ export function AnimatedRightSurface(props: {
     }
 
     if (!mounted) return;
-    if (visible) {
-      setAnimating(true);
-      setVisible(false);
-      return;
-    }
 
     const timeoutId = window.setTimeout(() => {
       setAnimating(false);
@@ -85,11 +82,14 @@ export function AnimatedRightSurface(props: {
       className={cn(
         "flex h-full min-h-0 shrink-0 overflow-hidden",
         animating &&
-          "transition-[width,opacity,translate] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+          "transition-[width,opacity,translate] duration-200 motion-reduce:transition-none",
         visible ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-2 opacity-0",
         props.className,
       )}
-      style={{ width: visible ? `${contentWidth}px` : "0px" }}
+      style={{
+        transitionTimingFunction: "cubic-bezier(0.32,0.72,0,1)",
+        width: visible ? `${contentWidth}px` : "0px",
+      }}
       onTransitionEnd={(event) => {
         if (event.target !== event.currentTarget || event.propertyName !== "width") return;
         setAnimating(false);

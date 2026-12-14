@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Worktree links use native path resolution.
 import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_SETTINGS, type WorktreeEnvFileMode } from "@t3tools/contracts";

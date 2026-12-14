@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Tests inspect SQLite snapshots and their WAL files directly.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -478,9 +478,9 @@ it.effect(
         assert.isEmpty(rebuilt.providerThreads);
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(
-            databaseLayer(NodePath.join(targetDirectory, "statev2.sqlite")),
-            ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer)),
+          ContextHandoffService.layer.pipe(
+            Layer.provide(IdAllocator.layer),
+            Layer.provideMerge(databaseLayer(NodePath.join(targetDirectory, "statev2.sqlite"))),
           ),
         ),
       );
@@ -497,7 +497,7 @@ it.effect(
       Effect.ensuring(
         Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
       ),
-      Effect.provide(Logger.layer([], { mergeWithExisting: false })),
+      Effect.provide(Layer.merge(NodeCrypto.layer, Logger.layer([], { mergeWithExisting: false }))),
     );
   },
 );

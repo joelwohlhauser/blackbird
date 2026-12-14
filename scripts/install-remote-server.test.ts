@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises the deployment shell script against a disposable local filesystem and stub services.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the deployment shell script against a disposable local filesystem and stub services.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

@@ -1,3 +1,4 @@
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -190,6 +191,7 @@ function parseInAppThreadLink(
 }
 
 function useHtmlFrameLinkOpener(threadRef: ScopedThreadRef | undefined) {
+  const ownerWindow = useOwnerWindow();
   const navigate = useNavigate();
   const openChangeRequestLink = useOpenChangeRequestLink(threadRef);
   const openIssueLink = useOpenIssueLink(threadRef);
@@ -200,7 +202,11 @@ function useHtmlFrameLinkOpener(threadRef: ScopedThreadRef | undefined) {
       void navigate({
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(
-          resolveThreadOpenRoute(targetThread, readThreadShell(targetThread)),
+          resolveThreadOpenRoute(
+            targetThread,
+            readThreadShell(targetThread),
+            ownerWindow !== window,
+          ),
         ),
       });
       return;

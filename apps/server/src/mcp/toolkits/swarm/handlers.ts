@@ -73,6 +73,7 @@ const resolveCallerIdentity = Effect.fn("swarmMcp.resolveCallerIdentity")(
       const shell = yield* threads.getThreadShell(scope.thread.threadId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- Thread lookup details must not reach the calling agent.
             new OrchestratorMcpFailure({
               code: "capability_denied",
               message: "Calling thread could not be verified.",

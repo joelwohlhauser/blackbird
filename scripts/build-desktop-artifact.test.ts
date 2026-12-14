@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher to verify electron-builder exclusions.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests use Node's glob matcher to verify electron-builder exclusions.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
@@ -26,6 +26,7 @@ import {
   MAC_APPLE_SPEECH_EXTRA_RESOURCES,
   MAC_HOTSPOT_EXTRA_RESOURCES,
   packWindowsServerAsar,
+  pruneOnnxBindings,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
@@ -34,6 +35,7 @@ import {
   resolveDesktopProductName,
   RemoteResourceMonitorDirectoryError,
   stageRemoteServerResourceMonitors,
+  StagePackageMutationOutsideStageError,
   stageWslRuntimeArchive,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
@@ -1270,6 +1272,81 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         );
         assert.instanceOf(incompleteError, RemoteResourceMonitorDirectoryError);
         assert.include(incompleteError.detail, "linux-x64/t3-resource-monitor");
+      }),
+    ),
+  );
+  it.effect("refuses to prune onnxruntime-node bindings that resolve outside the stage", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stage-gvs-guard-" });
+        const externalStore = path.join(root, "global-virtual-store/onnxruntime-node");
+        const stageDir = path.join(root, "stage");
+
+        yield* fs.makeDirectory(path.join(externalStore, "bin/napi-v6/linux/x64"), {
+          recursive: true,
+        });
+        yield* fs.makeDirectory(path.join(externalStore, "bin/napi-v6/darwin/arm64"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(externalStore, "bin/napi-v6/darwin/arm64/onnxruntime_binding.node"),
+          "darwin-binary",
+        );
+        yield* fs.makeDirectory(path.join(stageDir, "node_modules"), { recursive: true });
+
+        if (symlinksSupported) {
+          yield* fs.symlink(externalStore, path.join(stageDir, "node_modules/onnxruntime-node"));
+
+          const exit = yield* Effect.exit(pruneOnnxBindings(stageDir, "linux", "x64"));
+          assert.isTrue(Exit.isFailure(exit));
+          if (Exit.isFailure(exit)) {
+            const err = Cause.squash(exit.cause);
+            assert.instanceOf(err, StagePackageMutationOutsideStageError);
+          }
+          assert.isTrue(
+            yield* fs.exists(
+              path.join(externalStore, "bin/napi-v6/darwin/arm64/onnxruntime_binding.node"),
+            ),
+          );
+
+          yield* fs.remove(path.join(stageDir, "node_modules/onnxruntime-node"));
+        }
+
+        const localStore = path.join(
+          stageDir,
+          "node_modules/.pnpm/onnxruntime-node@1.0.0/node_modules/onnxruntime-node",
+        );
+        yield* fs.makeDirectory(path.join(localStore, "bin/napi-v6/linux/x64"), {
+          recursive: true,
+        });
+        yield* fs.makeDirectory(path.join(localStore, "bin/napi-v6/linux/arm64"), {
+          recursive: true,
+        });
+        yield* fs.makeDirectory(path.join(localStore, "bin/napi-v6/darwin/arm64"), {
+          recursive: true,
+        });
+        if (symlinksSupported) {
+          yield* fs.symlink(localStore, path.join(stageDir, "node_modules/onnxruntime-node"));
+        } else {
+          yield* fs.copy(localStore, path.join(stageDir, "node_modules/onnxruntime-node"));
+        }
+
+        yield* pruneOnnxBindings(stageDir, "linux", "x64");
+        assert.isTrue(
+          yield* fs.exists(
+            path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6/linux/x64"),
+          ),
+        );
+        assert.isFalse(
+          yield* fs.exists(
+            path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6/linux/arm64"),
+          ),
+        );
+        assert.isFalse(
+          yield* fs.exists(path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6/darwin")),
+        );
       }),
     ),
   );

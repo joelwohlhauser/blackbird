@@ -15,7 +15,7 @@ import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
-import * as Exit from "effect/Exit";
+
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -422,14 +422,12 @@ export const runSkillSyncPass = Effect.fn("SkillSync.runPass")(function* (input:
   }).pipe(
     // Links made before a failure or interruption must stay recorded, or removing their
     // source later would leave them behind.
-    Effect.onExit((exit) =>
-      Exit.isSuccess(exit)
-        ? Effect.void
-        : saveRecords.pipe(
-            Effect.catch((cause) =>
-              Effect.logError("Could not record skill links", { statePath, cause }),
-            ),
-          ),
+    Effect.onError(() =>
+      saveRecords.pipe(
+        Effect.catch((cause) =>
+          Effect.logError("Could not record skill links", { statePath, cause }),
+        ),
+      ),
     ),
   );
   yield* saveRecords.pipe(

@@ -3,6 +3,8 @@ import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/cont
 import { resolveShortcutCommand, type ShortcutMatchContext } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isBrowserTabFocused, isPreviewFocused } from "../lib/previewFocus";
+import { eventDocument } from "../lib/ownerWindow";
+
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -50,12 +52,13 @@ const captureScopes: CommandScope[] = [];
 const observerScopes: CommandScope[] = [];
 
 function readFocusContext(event: KeyboardEvent): Partial<ShortcutMatchContext> {
+  const doc = eventDocument(event);
   return {
-    terminalFocus: isTerminalFocused(),
-    previewFocus: isPreviewFocused(),
-    browserFocus: isBrowserTabFocused(),
+    terminalFocus: isTerminalFocused(doc),
+    previewFocus: isPreviewFocused(doc),
+    browserFocus: isBrowserTabFocused(doc),
     editableFocus: isEditableFocused(event.target),
-    modelPickerOpen: isModelPickerOpen(),
+    modelPickerOpen: isModelPickerOpen(doc),
   };
 }
 
@@ -161,6 +164,20 @@ export function registerCommands(
 ): () => void {
   const scopes = options.observe ? observerScopes : options.capture ? captureScopes : globalScopes;
   return pushScope(scopes, { commands, options });
+}
+
+/**
+ * Runs this page's handler for an app-wide command whose key was pressed in a thread pop-out.
+ * The caller names the command, so a key never reaches a command of the main window's own thread.
+ */
+export function runMainWindowCommand(command: KeybindingCommand, event: KeyboardEvent): boolean {
+  for (let index = globalScopes.length - 1; index >= 0; index -= 1) {
+    const scope = globalScopes[index];
+    const handler = scope?.options.view === undefined ? scope?.commands[command] : undefined;
+    if (!handler || (scope?.options.when && !scope.options.when(event))) continue;
+    if (handler(event) !== false) return true;
+  }
+  return false;
 }
 
 type MenuActionHandler = () => void;

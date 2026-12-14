@@ -20,6 +20,11 @@ export async function runCliCommand() {
   if (command === "__import-t3-conversations") {
     const { runT3ConversationImportCli } = await import("./persistence/importT3Conversations.ts");
     await runT3ConversationImportCli(process.argv.slice(3));
+    return;
+  }
+  if (command === "__remove-worktree-contents") {
+    const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
+    removeWorktreeContents(process.argv[3]!);
   } else if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {

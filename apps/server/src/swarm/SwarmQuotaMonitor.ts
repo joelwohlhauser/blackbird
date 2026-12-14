@@ -475,7 +475,7 @@ const make = Effect.gen(function* () {
     const channel = yield* boardStore.findChannel(swarmId, "general").pipe(Effect.option);
     if (channel._tag !== "Some") return;
     yield* boardStore
-      .postMessage({
+      .postBoardMessage({
         swarmId,
         channelId: channel.value.id,
         authorThreadId: null,

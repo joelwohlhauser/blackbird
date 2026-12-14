@@ -9,7 +9,6 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
-  ClientSettingsPatch,
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
@@ -23,7 +22,6 @@ import {
 } from "./settings.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
-const decodeClientSettingsPatch = Schema.decodeUnknownSync(ClientSettingsPatch);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
@@ -192,7 +190,7 @@ describe("ClientSettings composer context strip", () => {
   it("defaults to a persistent strip and accepts a draft-only preference", () => {
     expect(decodeClientSettings({}).persistComposerContextStrip).toBe(true);
     expect(
-      decodeClientSettingsPatch({ persistComposerContextStrip: false }).persistComposerContextStrip,
+      decodeClientSettings({ persistComposerContextStrip: false }).persistComposerContextStrip,
     ).toBe(false);
   });
 });
@@ -215,13 +213,11 @@ describe("ClientSettings external links", () => {
   });
 
   it.each(["ask", "preview", "external"] as const)("accepts the %s mode", (mode) => {
-    expect(decodeClientSettingsPatch({ externalLinkOpenMode: mode }).externalLinkOpenMode).toBe(
-      mode,
-    );
+    expect(decodeClientSettings({ externalLinkOpenMode: mode }).externalLinkOpenMode).toBe(mode);
   });
 
   it("rejects unsupported link modes", () => {
-    expect(() => decodeClientSettingsPatch({ externalLinkOpenMode: "new-tab" })).toThrow();
+    expect(() => decodeClientSettings({ externalLinkOpenMode: "new-tab" })).toThrow();
   });
 });
 

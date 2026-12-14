@@ -19,13 +19,7 @@ type AgentStopShell = Pick<
   "hasPendingApprovals" | "hasPendingUserInput" | "runtime" | "latestRun" | "pendingBackgroundTasks"
 >;
 
-/**
- * The reason a thread's agent is currently stopped, or null while it is
- * working (or has never run). The `key` changes whenever a new stop occurs, so
- * a repeated completion of the same thread reads as a fresh event. A completion
- * that background work still holds has no kind: its key is remembered without
- * being announced, so only the follow-up run's completion notifies.
- */
+// Remember held completions without announcing them. Only the follow-up run should notify.
 export function resolveAgentStop(
   shell: AgentStopShell,
 ): { readonly kind: AgentStopKind | null; readonly key: string } | null {

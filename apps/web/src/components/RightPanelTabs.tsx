@@ -1,3 +1,4 @@
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import type { EnvironmentId, PreviewSessionSnapshot } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
@@ -367,6 +368,7 @@ export function NewTabPage(props: {
     });
   }
 
+  const view = useOwnerWindow();
   const isOpen = props.open ?? true;
   const availableActions = actions.filter((action) => action.available);
   const highlightIndex =
@@ -375,9 +377,9 @@ export function NewTabPage(props: {
     if (!isOpen) return;
     const action = surfaceShortcutActionForKey(availableActions, event);
     if (!action) return;
-    if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
+    if (view.document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
     const target = event.composedPath()[0] ?? event.target;
-    if (target instanceof Element && surfaceShortcutTargetsTypingContext(target)) return;
+    if (isElementOfAnyWindow(target) && surfaceShortcutTargetsTypingContext(target)) return;
     event.preventDefault();
     event.stopPropagation();
     action.onClick();
@@ -385,9 +387,9 @@ export function NewTabPage(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a capture-phase window keydown listener for surface shortcuts while the menu is mounted
   useEffect(() => {
     const handler = (event: KeyboardEvent) => handleShortcut(event);
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, []);
+    view.addEventListener("keydown", handler, true);
+    return () => view.removeEventListener("keydown", handler, true);
+  }, [view]);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -496,6 +498,7 @@ export function NewTabPage(props: {
 }
 
 export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+  const view = useOwnerWindow();
   useImperativeHandle(ref, () => ({ closeSelectedTabs: () => false }), []);
   const gt = useGT();
   const messages = useMessages();
@@ -532,7 +535,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           focusedSurface?.kind === "preview" ||
             focusedSurface?.kind === "linear" ||
             focusedSurface?.kind === "github-pr"
-            ? dispatchPreviewAction
+            ? (action) => dispatchPreviewAction(action, undefined, view)
             : undefined,
         )
       }

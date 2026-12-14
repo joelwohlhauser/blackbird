@@ -521,6 +521,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     const response = yield* management(hub, "auth-files");
     const { files } = yield* decodeAuthFiles(response).pipe(
       Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- The decode error contains private account data.
         () => new UsageLimitSourceError({ detail: "The hub could not list accounts." }),
       ),
     );

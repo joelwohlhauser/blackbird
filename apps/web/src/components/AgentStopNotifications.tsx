@@ -9,13 +9,7 @@ import { isQuickChatsProject } from "../quickChats";
 import { useProjects, useThreadShells } from "../state/entities";
 import { buildThreadRouteParams } from "../threadRoutes";
 
-/**
- * Desktop-only headless observer: posts a macOS notification through the
- * renderer's Notification API whenever an agent stops (finished, failed,
- * waiting for approval or input) while the Blackbird window is not focused.
- * Only chats whose bell was turned on notify. Clicking the notification opens
- * the thread.
- */
+// Only chats with the bell enabled notify while Blackbird is in the background.
 export function AgentStopNotifications() {
   const enabled = useClientSettings((settings) => settings.notifyWhenAgentStops);
   const [preferences] = useThreadNotificationPreferences();
@@ -24,6 +18,7 @@ export function AgentStopNotifications() {
   const navigate = useNavigate();
   const seenStopKeysRef = useRef<ReadonlyMap<string, string | null> | null>(null);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Send native notifications only for new stops while the window is in the background.
   useEffect(() => {
     if (typeof Notification === "undefined") {
       seenStopKeysRef.current = null;

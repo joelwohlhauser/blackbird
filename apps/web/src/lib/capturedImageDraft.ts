@@ -1,3 +1,4 @@
+import { readResizeImageAttachments } from "../hooks/useResizeImageAttachments";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -20,7 +21,9 @@ export async function fitCapturedImage(capture: {
   const { compressImageToByteLimit, dataUrlToFile, readFileAsDataUrl } =
     await import("./imageCompression");
   const original = dataUrlToFile(capture.dataUrl, capture.name, capture.mimeType);
-  const compressed = await compressImageToByteLimit(original, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES);
+  const compressed = await compressImageToByteLimit(original, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES, {
+    resize: readResizeImageAttachments(),
+  });
   if (!compressed.ok) return null;
   return {
     file: compressed.file,

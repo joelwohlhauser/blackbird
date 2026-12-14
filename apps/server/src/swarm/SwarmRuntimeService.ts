@@ -265,7 +265,7 @@ export class SwarmRuntimeService extends Context.Service<
     readonly createChannel: (
       input: BoardCreateChannelInput,
     ) => Effect.Effect<BoardChannel, SwarmRequestError>;
-    readonly postMessage: (
+    readonly postBoardMessage: (
       input: SwarmPostMessageInput,
     ) => Effect.Effect<BoardMessage, SwarmRequestError>;
     readonly postMessageWithDelivery: (input: SwarmPostMessageInput) => Effect.Effect<
@@ -2366,7 +2366,7 @@ const make = Effect.gen(function* () {
         const generalOpt = yield* boardStore.findChannel(swarm.id, "general").pipe(Effect.option);
         if (generalOpt._tag === "Some") {
           yield* boardStore
-            .postMessage({
+            .postBoardMessage({
               swarmId: swarm.id,
               channelId: generalOpt.value.id,
               authorThreadId: swarm.rootThreadId,
@@ -2989,7 +2989,7 @@ const make = Effect.gen(function* () {
             ? (input.notify ?? true)
             : false;
 
-      const message = yield* boardStore.postMessage({
+      const message = yield* boardStore.postBoardMessage({
         swarmId: swarm.id,
         channelId: channel.id,
         authorThreadId: input.authorThreadId ?? null,
@@ -3500,7 +3500,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const postMessage = Effect.fn("SwarmRuntimeService.postMessage")(function* (
+  const postBoardMessage = Effect.fn("SwarmRuntimeService.postBoardMessage")(function* (
     input: SwarmPostMessageInput,
   ) {
     const result = yield* postMessageWithDelivery(input);
@@ -3858,7 +3858,7 @@ const make = Effect.gen(function* () {
           if (kind === "ADVICE") {
             const posted = yield* Effect.gen(function* () {
               const channel = yield* boardStore.ensureAdvisorChannel(input.swarmId);
-              return yield* postMessage({
+              return yield* postBoardMessage({
                 swarmId: input.swarmId,
                 channelId: channel.id,
                 exactChannelId: true,
@@ -4969,7 +4969,7 @@ const make = Effect.gen(function* () {
             ? `Channel #${channel.name} was created: ${channel.description}`
             : `Channel #${channel.name} was created.`;
           yield* boardStore
-            .postMessage({
+            .postBoardMessage({
               swarmId: input.swarmId,
               channelId: generalOpt.value.id,
               authorThreadId: null,
@@ -4982,7 +4982,7 @@ const make = Effect.gen(function* () {
       }
       return channel;
     }),
-    postMessage,
+    postBoardMessage,
     postMessageWithDelivery,
     assertThreadSendAllowed,
     createTask: Effect.fn("SwarmRuntimeService.createTask")(function* (input) {

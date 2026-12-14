@@ -551,6 +551,7 @@ function makeRuntimeHarness(options?: {
     Layer.provide(
       Layer.succeed(AgentScope, {
         controlGroups: Effect.undefined,
+        hold: () => Effect.void,
         wrap: ({ command, args }) => Effect.succeed({ command, args }),
         oomKilled: (threadId) =>
           Ref.get(oomKilledThreadIdsRef).pipe(Effect.map((set) => set.has(threadId))),
@@ -762,7 +763,7 @@ it.effect(
 
       // Human message in #general immediately wakes Orchestrator!
       const generalId = snapshot.channels.find((c) => c.name === "general")!.id;
-      yield* runtime.postMessage({
+      yield* runtime.postBoardMessage({
         swarmId,
         channelId: generalId,
         body: "Please prioritize backend routes first.",
@@ -835,7 +836,7 @@ it.effect(
 
       // Posting in #general as user while completed wakes the Orchestrator to decide whether to reopen.
       const beforeCompletedWakeCount = (yield* Ref.get(h.sendsRef)).length;
-      yield* runtime.postMessage({
+      yield* runtime.postBoardMessage({
         swarmId,
         channelId: generalId,
         body: "One more edge case: please also check cookie flags.",
@@ -908,7 +909,7 @@ it.effect(
       assert.equal((yield* Ref.get(h.sendsRef)).length, 0);
 
       // Human post in domain channel wakes orchestrator; non-root agent post in domain channel stays quiet.
-      yield* runtime.postMessage({
+      yield* runtime.postBoardMessage({
         swarmId,
         channelId: backendChannel.id,
         body: "Human note in #backend",
@@ -917,7 +918,7 @@ it.effect(
       assert.equal(afterHumanDomainPost.length, 1);
       assert.include(afterHumanDomainPost[0]?.text ?? "", "New message in #backend");
 
-      yield* runtime.postMessage({
+      yield* runtime.postBoardMessage({
         swarmId,
         channelId: backendChannel.id,
         authorThreadId: h.childThreadId,
@@ -927,7 +928,7 @@ it.effect(
       assert.equal((yield* Ref.get(h.sendsRef)).length, 1);
 
       // Non-root agent post in #general wakes the orchestrator immediately.
-      yield* runtime.postMessage({
+      yield* runtime.postBoardMessage({
         swarmId,
         channelId: generalChannel.id,
         authorThreadId: h.childThreadId,
@@ -976,7 +977,7 @@ it.effect(
       });
       const afterBlockedUpdate = yield* Ref.get(h.sendsRef);
       assert.equal(afterBlockedUpdate.length, beforeBlockedCount + 1);
-      assert.include(afterBlockedUpdate.at(-1)?.text ?? "", `${assignedTask.key}`);
+      assert.include(afterBlockedUpdate.at(-1)?.text ?? "", assignedTask.key);
       assert.include(afterBlockedUpdate.at(-1)?.text ?? "", "was marked blocked");
 
       yield* runtime.releaseTask({
@@ -1005,7 +1006,7 @@ it.effect(
       });
       const afterReleaseBlocked = yield* Ref.get(h.sendsRef);
       assert.equal(afterReleaseBlocked.length, beforeBlockedCount + 2);
-      assert.include(afterReleaseBlocked.at(-1)?.text ?? "", `${secondTask.key}`);
+      assert.include(afterReleaseBlocked.at(-1)?.text ?? "", secondTask.key);
     }).pipe(Effect.provide(h.layer));
   },
 );
@@ -1150,7 +1151,7 @@ it.effect(
       });
       yield* runtime.updateTask({ swarmId, taskId: t2.key, status: "done" });
 
-      const m1 = yield* runtime.postMessage({
+      const m1 = yield* runtime.postBoardMessage({
         swarmId,
         channelId: generalId,
         authorThreadId: h.rootThreadId,
@@ -1159,7 +1160,7 @@ it.effect(
         notify: false,
       });
       yield* TestClock.adjust(Duration.seconds(1));
-      yield* runtime.postMessage({
+      yield* runtime.postBoardMessage({
         swarmId,
         channelId: generalId,
         authorThreadId: h.rootThreadId,
@@ -1338,7 +1339,7 @@ it.effect(
           mode: "mentions",
         });
 
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: arch.id,
           authorThreadId: h.rootThreadId,
@@ -1373,7 +1374,7 @@ it.effect(
                 : s,
           ),
         );
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: arch.id,
           authorThreadId: w2.threadId,
@@ -1381,7 +1382,7 @@ it.effect(
           body: "First passive update in #arch",
         });
         yield* TestClock.adjust(Duration.seconds(1));
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: arch.id,
           authorThreadId: w2.threadId,
@@ -1425,7 +1426,7 @@ it.effect(
                   : shell,
               ),
             );
-            const parent = yield* runtime.postMessage({
+            const parent = yield* runtime.postBoardMessage({
               swarmId,
               channelId: arch.id,
               authorThreadId: h.rootThreadId,
@@ -2881,7 +2882,7 @@ it.effect(
             );
 
             // Advisor posts to #advisor -> Orchestrator is woken with thread-reply instruction.
-            const adviceMsg = yield* runtime.postMessage({
+            const adviceMsg = yield* runtime.postBoardMessage({
               swarmId,
               channelId: "advisor",
               authorThreadId: adv1.threadId,
@@ -2897,7 +2898,7 @@ it.effect(
 
             // Orchestrator replies inside that #advisor message thread -> Advisor must NEVER be woken.
             const sendsCountBeforeReply = sendsAfterAdvice.length;
-            yield* runtime.postMessage({
+            yield* runtime.postBoardMessage({
               swarmId,
               channelId: "advisor",
               parentMessageId: adviceMsg.id,
@@ -3177,7 +3178,7 @@ it.effect(
         });
 
         // Top-level post by Worker A wakes Orchestrator + subscriber Worker C.
-        const parentMsg = yield* runtime.postMessage({
+        const parentMsg = yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           authorThreadId: workerA.threadId,
@@ -3189,7 +3190,7 @@ it.effect(
 
         // Thread reply by Worker B wakes ONLY Worker A (parent author), NOT uninvolved subscriber Worker C.
         const beforeReply1 = sendsAfterTop.length;
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           parentMessageId: parentMsg.id,
@@ -3204,7 +3205,7 @@ it.effect(
 
         // Thread reply by Worker A mentioning @worker-c wakes Worker B (prior participant) + Worker C (@mentioned).
         const beforeReply2 = (yield* Ref.get(h.sendsRef)).length;
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           parentMessageId: parentMsg.id,
@@ -3219,7 +3220,7 @@ it.effect(
 
         // A second immediate reply to idle Worker A (<5s later) still delivers immediately instead of stalling.
         const beforeReply3 = (yield* Ref.get(h.sendsRef)).length;
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           parentMessageId: parentMsg.id,
@@ -3253,7 +3254,7 @@ it.effect(
         // Human reply in a finished-worker-only thread (no active run or in_progress task)
         // wakes the Orchestrator instead of waking finished workers.
         const beforeFinishedHumanReply = (yield* Ref.get(h.sendsRef)).length;
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           parentMessageId: parentMsg.id,
@@ -3278,7 +3279,7 @@ it.effect(
           threadId: workerA.threadId,
         });
         const beforeHumanReply = (yield* Ref.get(h.sendsRef)).length;
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           parentMessageId: parentMsg.id,
@@ -3992,7 +3993,7 @@ it.effect(
             oneShot: true,
           });
 
-          const rootPost = yield* runtime.postMessage({
+          const rootPost = yield* runtime.postBoardMessage({
             swarmId,
             channelId: "general",
             authorThreadId: disabledWorker.threadId,
@@ -4023,7 +4024,7 @@ it.effect(
           });
           yield* Ref.set(h.sendsRef, []);
 
-          yield* runtime.postMessage({
+          yield* runtime.postBoardMessage({
             swarmId,
             channelId: domainChannel.name,
             authorThreadId: h.rootThreadId,
@@ -4035,7 +4036,7 @@ it.effect(
           assert.isFalse(afterChannelPost.some((s) => s.threadId === disabledWorker.threadId));
 
           yield* Ref.set(h.sendsRef, []);
-          yield* runtime.postMessage({
+          yield* runtime.postBoardMessage({
             swarmId,
             channelId: "general",
             parentMessageId: rootPost.id,
@@ -4118,7 +4119,7 @@ it.effect(
             },
           });
           yield* Ref.set(h.sendsRef, []);
-          yield* runtime.postMessage({
+          yield* runtime.postBoardMessage({
             swarmId,
             channelId: domainChannel.name,
             authorThreadId: h.rootThreadId,
@@ -4209,7 +4210,7 @@ it.effect(
         );
 
         yield* Ref.set(h.sendsRef, []);
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: ch.name,
           authorThreadId: h.rootThreadId,
@@ -4739,7 +4740,7 @@ it.effect(
         assert.isFalse(sendsAfterHumanBroadcast.some((s) => s.threadId === wIdlePrompt.threadId));
 
         // Thread reply @all from human also skips finished W-3 and idle prompt-only workers.
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           parentMessageId: humanBroadcast.message.id,
@@ -4851,7 +4852,7 @@ it.effect(
           mode: "all",
         });
         yield* Ref.set(h.sendsRef, []);
-        yield* runtime.postMessage({
+        yield* runtime.postBoardMessage({
           swarmId,
           channelId: "general",
           authorThreadId: h.rootThreadId,

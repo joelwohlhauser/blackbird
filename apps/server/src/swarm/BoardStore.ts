@@ -608,7 +608,7 @@ export class BoardStore extends Context.Service<
       swarmId: SwarmId,
       messageId: string,
     ) => Effect.Effect<BoardMessage, SwarmRequestError>;
-    readonly postMessage: (input: {
+    readonly postBoardMessage: (input: {
       readonly swarmId: SwarmId;
       readonly channelId: string;
       readonly authorThreadId?: ThreadId | null | undefined;
@@ -1822,7 +1822,7 @@ const make = Effect.gen(function* () {
       );
     }),
 
-    postMessage: Effect.fn("BoardStore.postMessage")(function* (input) {
+    postBoardMessage: Effect.fn("BoardStore.postBoardMessage")(function* (input) {
       const body = input.body.trim();
       if (!body) {
         return yield* new SwarmRequestError({
@@ -3195,11 +3195,7 @@ const make = Effect.gen(function* () {
             const heldRows = yield* sql<LockRow>`
               SELECT * FROM board_locks WHERE swarm_id = ${input.swarmId} AND holder_thread_id = ${input.threadId}
             `;
-            const results: Array<BoardLockHandoff> = [];
-            for (const row of heldRows) {
-              results.push(yield* promoteOrDeleteLockRow(row, now));
-            }
-            return results;
+            return yield* Effect.forEach(heldRows, (row) => promoteOrDeleteLockRow(row, now));
           }),
         )
         .pipe(Effect.orDie);
@@ -3235,11 +3231,7 @@ const make = Effect.gen(function* () {
               SELECT * FROM board_locks
               WHERE swarm_id = ${swarmId} AND lease_expires_at <= ${now}
             `;
-              const results: Array<BoardLockHandoff> = [];
-              for (const row of expiredRows) {
-                results.push(yield* promoteOrDeleteLockRow(row, now));
-              }
-              return results;
+              return yield* Effect.forEach(expiredRows, (row) => promoteOrDeleteLockRow(row, now));
             }),
           )
           .pipe(Effect.orDie);

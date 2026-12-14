@@ -239,6 +239,7 @@ function makeHarness(initial: {
     Layer.provide(
       Layer.succeed(AgentScope, {
         controlGroups: Effect.undefined,
+        hold: () => Effect.void,
         wrap: ({ command, args }) => Effect.succeed({ command, args }),
         oomKilled: () => Effect.succeed(false),
         stop: () => Effect.void,
