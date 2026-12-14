@@ -695,12 +695,12 @@ export function SwarmTasksPanel({
             description={gt`Open a task to see its details, comments and assigned agent.`}
           >
             <Button
-              size="compact"
+              size="xs"
               variant="outline"
               aria-expanded={composerOpen}
               onClick={() => setComposerOpen((v) => !v)}
             >
-              <PlusIcon />
+              <PlusIcon className="size-3" />
               {gt`New task`}
             </Button>
           </SwarmPageHeader>

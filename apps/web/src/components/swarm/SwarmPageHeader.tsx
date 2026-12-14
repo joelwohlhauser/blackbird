@@ -10,7 +10,7 @@ export function SwarmPageHeader({
   readonly children?: ReactNode;
 }) {
   return (
-    <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+    <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs [--control-radius:var(--radius-md)]">
       <h3 className="mr-auto flex min-h-6 min-w-0 items-center gap-1.5 text-sm font-medium wrap-anywhere text-foreground">
         {title}
       </h3>

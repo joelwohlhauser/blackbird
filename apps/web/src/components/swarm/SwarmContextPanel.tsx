@@ -363,22 +363,17 @@ export function SwarmContextPanel({
       >
         <div className="flex flex-wrap gap-1.5">
           {dirty && (
-            <Button
-              size="compact"
-              variant="outline"
-              disabled={saving}
-              onClick={() => setDraft(null)}
-            >
+            <Button size="xs" variant="outline" disabled={saving} onClick={() => setDraft(null)}>
               {gt`Discard`}
             </Button>
           )}
           <Button
-            size="compact"
+            size="xs"
             variant="outline"
             disabled={!onSave || saving || (!dirty && !!current.context)}
             onClick={save}
           >
-            <CheckIcon />
+            <CheckIcon className="size-3" />
             {saving ? gt`Saving…` : gt`Save changes`}
           </Button>
         </div>

@@ -1128,7 +1128,7 @@ export function SwarmQuotaPanel({
           description={gt`Usage updates live. Save changes to apply limits and burns across providers.`}
         >
           <Button
-            size="compact"
+            size="xs"
             variant="outline"
             disabled={refreshing || !onRefresh}
             aria-busy={refreshing}
@@ -1138,7 +1138,7 @@ export function SwarmQuotaPanel({
               void onRefresh().finally(() => setRefreshing(false));
             }}
           >
-            <RefreshCwIcon className={refreshing ? "animate-spin" : undefined} />
+            <RefreshCwIcon className={refreshing ? "size-3 animate-spin" : "size-3"} />
             {refreshing ? gt`Refreshing…` : gt`Refresh`}
           </Button>
         </SwarmPageHeader>

@@ -77,12 +77,12 @@ export function SwarmBriefPanel({
         {!editing ? (
           <Button
             type="button"
-            size="compact"
+            size="xs"
             variant="outline"
             className="shrink-0"
             onClick={openEditor}
           >
-            <PencilIcon />
+            <PencilIcon className="size-3" />
             {brief.trim() ? gt`Edit` : gt`Add brief`}
           </Button>
         ) : null}

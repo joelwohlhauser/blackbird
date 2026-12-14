@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
-import { ExternalLinkIcon, MessageSquareIcon, PlayIcon } from "lucide-react";
+import { ChevronDownIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
@@ -225,28 +225,31 @@ export function SwarmAdvisorPanel({
               )}
             </div>
             {onSetAdvisorInterval ? (
-              <div className="w-fit">
-                <Select
-                  value={String(effectiveIntervalSec)}
-                  onValueChange={(value) => void handleIntervalChange(value)}
-                  disabled={savingInterval}
+              <Select
+                value={String(effectiveIntervalSec)}
+                onValueChange={(value) => void handleIntervalChange(value)}
+                disabled={savingInterval}
+              >
+                <SelectTrigger
+                  size="xs"
+                  className="w-fit min-w-0"
+                  aria-label={gt`Advisor cadence`}
+                  icon={<ChevronDownIcon className="size-3 opacity-70" />}
                 >
-                  <SelectTrigger size="compact" aria-label={gt`Advisor cadence`}>
-                    <SelectValue>
-                      {(value: string | null) =>
-                        formatCadenceOption(Number(value ?? effectiveIntervalSec), gt)
-                      }
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {cadenceOptions.map((seconds) => (
-                      <SelectItem key={seconds} value={String(seconds)}>
-                        {formatCadenceOption(seconds, gt)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
+                  <SelectValue>
+                    {(value: string | null) =>
+                      formatCadenceOption(Number(value ?? effectiveIntervalSec), gt)
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup matchTriggerWidth={false}>
+                  {cadenceOptions.map((seconds) => (
+                    <SelectItem key={seconds} value={String(seconds)}>
+                      {formatCadenceOption(seconds, gt)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             ) : (
               <span className="text-muted-foreground">
                 {formatCadenceOption(effectiveIntervalSec, gt)}
@@ -255,12 +258,12 @@ export function SwarmAdvisorPanel({
           </div>
           {onRunAdvisor ? (
             <Button
-              size="compact"
+              size="xs"
               variant="outline"
               disabled={busy || advisorDisabled || swarmStatus === "stopped"}
               onClick={() => void handleRunNow()}
             >
-              <PlayIcon />
+              <PlayIcon className="size-3" />
               {busy ? gt`Running…` : gt`Run Advisor now`}
             </Button>
           ) : null}
