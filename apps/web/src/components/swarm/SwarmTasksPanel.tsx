@@ -24,6 +24,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { isEditableFocused } from "~/lib/editableFocus";
+import { cn } from "~/lib/utils";
 import { toastManager } from "../ui/toast";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -32,7 +33,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { SwarmDetailSplit } from "./SwarmDetailSplit";
+import { SwarmDetailSplit, swarmSplitWidth } from "./SwarmDetailSplit";
 import { SwarmFilterTabs } from "./SwarmFilterTabs";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 import { SwarmMessageTime } from "./SwarmMessageTime";
@@ -467,7 +468,7 @@ export function SwarmTasksPanel({
         </div>
       </div>
 
-      <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5">
+      <div className="-mr-3 min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden py-2.5 pr-3">
         <div className="space-y-2 border-b border-border/50 pb-3">
           <h3 className="text-sm font-medium wrap-anywhere text-foreground">{task.title}</h3>
           {renderAssignee(task.assigneeThreadId)}
@@ -563,7 +564,11 @@ export function SwarmTasksPanel({
   );
 
   const renderTaskList = () => (
-    <div ref={listRef} data-swarm-task-list className="min-w-0 overflow-y-auto overflow-x-hidden">
+    <div
+      ref={listRef}
+      data-swarm-task-list
+      className="min-w-0 overflow-y-auto overflow-x-hidden px-(--swarm-gutter)"
+    >
       {visibleTasks.length === 0 ? (
         <p role="status" className="p-6 text-center text-xs text-muted-foreground">
           {tasks.length === 0 ? gt`No tasks yet.` : gt`No tasks match this filter.`}
@@ -665,6 +670,7 @@ export function SwarmTasksPanel({
     </div>
   );
 
+  const split = displayTask !== null && !isCompact;
   const compactOverlayActive = isCompact && isDetailsOpen;
 
   return (
@@ -673,186 +679,195 @@ export function SwarmTasksPanel({
       tabIndex={-1}
       onKeyDown={handlePanelKeyDown}
       data-swarm-tasks-panel
-      className="@container relative flex h-full min-h-0 min-w-0 flex-col focus:outline-none"
+      className={cn(
+        "relative flex h-full min-h-0 min-w-0 flex-col focus:outline-none",
+        split && swarmSplitWidth,
+      )}
     >
       <div
         aria-hidden={compactOverlayActive || undefined}
         inert={compactOverlayActive || undefined}
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
       >
-        <SwarmPageHeader
-          title={gt`Tasks`}
-          description={gt`Open a task to see its details, comments and assigned agent.`}
-        >
-          <Button
-            size="compact"
-            variant="outline"
-            aria-expanded={composerOpen}
-            onClick={() => setComposerOpen((v) => !v)}
+        <div className="mx-(--swarm-gutter) flex shrink-0 flex-col gap-3">
+          <SwarmPageHeader
+            title={gt`Tasks`}
+            description={gt`Open a task to see its details, comments and assigned agent.`}
           >
-            <PlusIcon />
-            {gt`New task`}
-          </Button>
-        </SwarmPageHeader>
-        <SwarmFilterTabs
-          data-swarm-task-tabs
-          label={gt`Task status`}
-          value={filter}
-          onChange={(next) => {
-            onFilterChange(next);
-            selectTask(null);
-          }}
-          options={([...TASK_STATUSES, "all"] as const).map((status) => ({
-            value: status,
-            label: status === "all" ? gt`All` : statusLabel(status, gt),
-            count: countByStatus[status],
-          }))}
-        />
+            <Button
+              size="compact"
+              variant="outline"
+              aria-expanded={composerOpen}
+              onClick={() => setComposerOpen((v) => !v)}
+            >
+              <PlusIcon />
+              {gt`New task`}
+            </Button>
+          </SwarmPageHeader>
+          <SwarmFilterTabs
+            data-swarm-task-tabs
+            label={gt`Task status`}
+            value={filter}
+            onChange={(next) => {
+              onFilterChange(next);
+              selectTask(null);
+            }}
+            options={([...TASK_STATUSES, "all"] as const).map((status) => ({
+              value: status,
+              label: status === "all" ? gt`All` : statusLabel(status, gt),
+              count: countByStatus[status],
+            }))}
+          />
 
-        {composerOpen ? (
-          <form
-            onSubmit={(e) => void handleCreate(e)}
-            className="space-y-2 rounded-lg border border-border bg-card/70 p-3"
-          >
-            <div className="flex flex-wrap gap-2">
-              <Input
-                size="sm"
-                className="flex-1"
-                placeholder={gt`Task title`}
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-              />
-              <Select<BoardTaskPriority>
-                value={newPriority}
-                onValueChange={(value) => {
-                  if (value) setNewPriority(value);
-                }}
-              >
-                <SelectTrigger size="sm" className="w-32" aria-label={gt`Priority`}>
-                  <SelectValue>{priorityLabel(newPriority, gt)}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {TASK_PRIORITIES.map((priority) => (
-                    <SelectItem key={priority} value={priority}>
-                      <span className="inline-flex items-center gap-1.5">
-                        <TaskPriorityIcon priority={priority} />
-                        {priorityLabel(priority, gt)}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-            <Textarea
-              rows={2}
-              placeholder={gt`Optional description & acceptance criteria`}
-              value={newDescription}
-              onChange={(e) => setNewDescription(e.target.value)}
-            />
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => setComposerOpen(false)}
-              >
-                {gt`Cancel`}
-              </Button>
-              <Button type="submit" size="xs" disabled={!newTitle.trim() || submitting}>
-                {gt`Create task`}
-              </Button>
-            </div>
-          </form>
-        ) : null}
-
-        {locks.length > 0 && (
-          <section className="max-h-36 shrink-0 overflow-y-auto rounded-lg border border-border bg-card/60 px-3 py-2 text-xs">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1">
-              <h4 className="inline-flex items-center gap-1.5 font-medium">
-                <LockIcon className="size-3.5" />
-                {gt`Resource locks`}
-              </h4>
-              <span className="text-2xs text-muted-foreground">{gt`Other agents wait until the holder releases the resource.`}</span>
-            </div>
-            <div className="divide-y divide-border/50">
-              {locks.map((lock) => {
-                const holder = chatByThreadId.get(lock.holderThreadId);
-                const assigned = tasks.filter(
-                  (task) =>
-                    task.assigneeThreadId === lock.holderThreadId &&
-                    task.status !== "done" &&
-                    task.status !== "cancelled",
-                );
-                return (
-                  <div
-                    key={lock.resource}
-                    className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1 last:pb-0"
-                  >
-                    <span className="min-w-0 font-mono wrap-anywhere">{lock.resource}</span>
-                    <span className="text-muted-foreground">{gt`Held by`}</span>
-                    <Button
-                      variant="link"
-                      size="xs"
-                      className="min-w-0 max-w-full"
-                      onClick={() => onOpenChat(lock.holderThreadId)}
-                    >
-                      <MessageSquareIcon />
-                      <span className="truncate">{holder?.workerKey ?? lock.holderLabel}</span>
-                    </Button>
-                    {assigned.map((task) => (
-                      <Tooltip key={task.id}>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => openLockedTask(task)}
-                            />
-                          }
-                        >
-                          {task.key}
-                        </TooltipTrigger>
-                        <TooltipPopup>{task.title}</TooltipPopup>
-                      </Tooltip>
+          {composerOpen ? (
+            <form
+              onSubmit={(e) => void handleCreate(e)}
+              className="space-y-2 rounded-lg border border-border bg-card/70 p-3"
+            >
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  size="sm"
+                  className="flex-1"
+                  placeholder={gt`Task title`}
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                />
+                <Select<BoardTaskPriority>
+                  value={newPriority}
+                  onValueChange={(value) => {
+                    if (value) setNewPriority(value);
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-32" aria-label={gt`Priority`}>
+                    <SelectValue>{priorityLabel(newPriority, gt)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {TASK_PRIORITIES.map((priority) => (
+                      <SelectItem key={priority} value={priority}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <TaskPriorityIcon priority={priority} />
+                          {priorityLabel(priority, gt)}
+                        </span>
+                      </SelectItem>
                     ))}
-                    {lock.waiters.length > 0 && (
-                      <Menu>
-                        <MenuTrigger
-                          render={<Button size="xs" variant="ghost-muted" className="ml-auto" />}
-                        >
-                          {gt`+${{ count: lock.waiters.length }} waiting`}
-                        </MenuTrigger>
-                        <MenuPopup align="end">
-                          {lock.waiters.map((waiter) => (
-                            <MenuItem
-                              key={waiter.threadId}
-                              onClick={() => onOpenChat(waiter.threadId)}
-                            >
-                              <MessageSquareIcon />
-                              <span className="truncate">{waiter.label}</span>
-                            </MenuItem>
-                          ))}
-                        </MenuPopup>
-                      </Menu>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <Textarea
+                rows={2}
+                placeholder={gt`Optional description & acceptance criteria`}
+                value={newDescription}
+                onChange={(e) => setNewDescription(e.target.value)}
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setComposerOpen(false)}
+                >
+                  {gt`Cancel`}
+                </Button>
+                <Button type="submit" size="xs" disabled={!newTitle.trim() || submitting}>
+                  {gt`Create task`}
+                </Button>
+              </div>
+            </form>
+          ) : null}
 
-        {isCompact ? (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">{renderTaskList()}</div>
-        ) : (
-          <SwarmDetailSplit
-            open={isDetailsOpen}
-            onClosed={() => setExitingTask(null)}
-            detail={displayTask ? renderDetails(displayTask, isDetailsOpen) : null}
-          >
-            {renderTaskList()}
-          </SwarmDetailSplit>
-        )}
+          {locks.length > 0 && (
+            <section className="max-h-36 shrink-0 overflow-y-auto rounded-lg border border-border bg-card/60 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1">
+                <h4 className="inline-flex items-center gap-1.5 font-medium">
+                  <LockIcon className="size-3.5" />
+                  {gt`Resource locks`}
+                </h4>
+                <span className="text-2xs text-muted-foreground">{gt`Other agents wait until the holder releases the resource.`}</span>
+              </div>
+              <div className="divide-y divide-border/50">
+                {locks.map((lock) => {
+                  const holder = chatByThreadId.get(lock.holderThreadId);
+                  const assigned = tasks.filter(
+                    (task) =>
+                      task.assigneeThreadId === lock.holderThreadId &&
+                      task.status !== "done" &&
+                      task.status !== "cancelled",
+                  );
+                  return (
+                    <div
+                      key={lock.resource}
+                      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1 last:pb-0"
+                    >
+                      <span className="min-w-0 font-mono wrap-anywhere">{lock.resource}</span>
+                      <span className="text-muted-foreground">{gt`Held by`}</span>
+                      <Button
+                        variant="link"
+                        size="xs"
+                        className="min-w-0 max-w-full"
+                        onClick={() => onOpenChat(lock.holderThreadId)}
+                      >
+                        <MessageSquareIcon />
+                        <span className="truncate">{holder?.workerKey ?? lock.holderLabel}</span>
+                      </Button>
+                      {assigned.map((task) => (
+                        <Tooltip key={task.id}>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => openLockedTask(task)}
+                              />
+                            }
+                          >
+                            {task.key}
+                          </TooltipTrigger>
+                          <TooltipPopup>{task.title}</TooltipPopup>
+                        </Tooltip>
+                      ))}
+                      {lock.waiters.length > 0 && (
+                        <Menu>
+                          <MenuTrigger
+                            render={<Button size="xs" variant="ghost-muted" className="ml-auto" />}
+                          >
+                            {gt`+${{ count: lock.waiters.length }} waiting`}
+                          </MenuTrigger>
+                          <MenuPopup align="end">
+                            {lock.waiters.map((waiter) => (
+                              <MenuItem
+                                key={waiter.threadId}
+                                onClick={() => onOpenChat(waiter.threadId)}
+                              >
+                                <MessageSquareIcon />
+                                <span className="truncate">{waiter.label}</span>
+                              </MenuItem>
+                            ))}
+                          </MenuPopup>
+                        </Menu>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+        <SwarmDetailSplit split={split}>
+          {renderTaskList()}
+          {split && (
+            <div
+              onTransitionEnd={(event) => {
+                if (!isDetailsOpen && event.target === event.currentTarget) setExitingTask(null);
+              }}
+              className={cn(
+                "min-h-0 min-w-0 transition-opacity duration-150 motion-reduce:transition-none",
+                !isDetailsOpen && "pointer-events-none opacity-0",
+              )}
+            >
+              {renderDetails(displayTask, isDetailsOpen)}
+            </div>
+          )}
+        </SwarmDetailSplit>
       </div>
 
       {isCompact && displayTask ? (
@@ -864,7 +879,7 @@ export function SwarmTasksPanel({
               setExitingTask(null);
             }
           }}
-          className={`absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col bg-background transition-[opacity,transform] duration-200 ease-out focus:outline-none starting:translate-x-3 starting:opacity-0 ${
+          className={`absolute inset-x-4 inset-y-0 z-10 flex min-h-0 min-w-0 flex-col bg-background transition-[opacity,transform] duration-200 ease-out focus:outline-none starting:translate-x-3 starting:opacity-0 ${
             isDetailsOpen
               ? "translate-x-0 opacity-100"
               : "pointer-events-none translate-x-3 opacity-0"

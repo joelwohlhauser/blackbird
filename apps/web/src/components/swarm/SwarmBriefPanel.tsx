@@ -77,12 +77,12 @@ export function SwarmBriefPanel({
         {!editing ? (
           <Button
             type="button"
-            size="xs"
+            size="compact"
             variant="outline"
             className="shrink-0"
             onClick={openEditor}
           >
-            <PencilIcon className="size-3" />
+            <PencilIcon />
             {brief.trim() ? gt`Edit` : gt`Add brief`}
           </Button>
         ) : null}
@@ -141,7 +141,7 @@ export function SwarmBriefPanel({
           </div>
         </form>
       ) : brief.trim() ? (
-        <div className="min-w-0 overflow-y-auto rounded-lg border border-border bg-card/60 p-4 leading-relaxed">
+        <div className="min-w-0 shrink-0 rounded-lg border border-border bg-card/60 p-4 leading-relaxed">
           <SwarmMarkdown
             text={brief}
             cwd={cwd}

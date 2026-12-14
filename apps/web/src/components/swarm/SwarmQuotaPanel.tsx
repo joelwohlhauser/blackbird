@@ -1122,13 +1122,13 @@ export function SwarmQuotaPanel({
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-(--swarm-gutter)">
         <SwarmPageHeader
           title={gt`Quota`}
           description={gt`Usage updates live. Save changes to apply limits and burns across providers.`}
         >
           <Button
-            size="xs"
+            size="compact"
             variant="outline"
             disabled={refreshing || !onRefresh}
             aria-busy={refreshing}
@@ -1138,7 +1138,7 @@ export function SwarmQuotaPanel({
               void onRefresh().finally(() => setRefreshing(false));
             }}
           >
-            <RefreshCwIcon className={refreshing ? "size-3 animate-spin" : "size-3"} />
+            <RefreshCwIcon className={refreshing ? "animate-spin" : undefined} />
             {refreshing ? gt`Refreshing…` : gt`Refresh`}
           </Button>
         </SwarmPageHeader>
@@ -1228,7 +1228,7 @@ export function SwarmQuotaPanel({
         )}
       </div>
       {dirty ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background pt-3">
+        <div className="mx-(--swarm-gutter) flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background pt-3">
           <span
             role="status"
             className={cn(

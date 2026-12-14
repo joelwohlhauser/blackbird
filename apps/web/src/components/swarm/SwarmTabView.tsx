@@ -242,6 +242,7 @@ export function SwarmTabViewContent({
   }, [drawerOpen]);
 
   const section = uiState.section;
+  const isDocument = section.kind === "brief" || section.kind === "context";
   const isNarrowContainer = containerWidth > 0 && containerWidth < NARROW_CONTAINER_PX;
   const sidebarVisibleInline = !isNarrowContainer && uiState.sidebarCollapsed !== true;
   const mainWidth =
@@ -623,11 +624,17 @@ export function SwarmTabViewContent({
           }}
           tabIndex={-1}
           className={cn(
-            "min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 scrollbar-gutter-both focus:outline-none",
-            section.kind === "quota" ? "overflow-y-hidden" : "overflow-y-auto",
+            "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto py-4 scrollbar-gutter-both [--swarm-gutter:max(1rem,50%_-_36rem)] focus:outline-none",
+            (isDocument || section.kind === "compute") && "px-4",
           )}
         >
-          <div className="mx-auto h-full w-full max-w-6xl">
+          <div
+            className={cn(
+              "mx-auto h-full w-full",
+              isDocument && "max-w-4xl",
+              section.kind === "compute" && "max-w-6xl",
+            )}
+          >
             {section.kind === "quota" ? (
               <SwarmQuotaPanel
                 key={storageKey}
@@ -761,7 +768,10 @@ export function SwarmTabViewContent({
               </div>
             )}
             {(section.kind === "chats" || returnTo === "chats") && (
-              <div className="h-full overflow-y-auto" hidden={section.kind !== "chats"}>
+              <div
+                className="h-full overflow-y-auto px-(--swarm-gutter)"
+                hidden={section.kind !== "chats"}
+              >
                 <SwarmChatsPanel
                   environmentId={environmentId}
                   chats={participantChats}

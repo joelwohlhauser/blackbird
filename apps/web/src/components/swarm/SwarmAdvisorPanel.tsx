@@ -204,71 +204,75 @@ export function SwarmAdvisorPanel({
 
   return (
     <div className="@container flex h-full min-h-0 min-w-0 flex-col gap-3 text-xs">
-      <SwarmPageHeader
-        title={gt`Advisor`}
-        description={gt`Reviews the swarm's progress and posts recommendations in #advisor.`}
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-2 @max-lg:order-last @max-lg:mt-1 @max-lg:w-full">
-          <div className="text-2xs text-muted-foreground tabular-nums">
-            {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
-              <Tooltip>
-                <TooltipTrigger render={<time dateTime={nextAdvisorAt} />}>
-                  {nextRunText}
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {formatDateTimeTimestamp(nextAdvisorAt, timestampFormat)}
-                </TooltipPopup>
-              </Tooltip>
+      <div className="mx-(--swarm-gutter) flex shrink-0 flex-col gap-3">
+        <SwarmPageHeader
+          title={gt`Advisor`}
+          description={gt`Reviews the swarm's progress and posts recommendations in #advisor.`}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @max-lg:order-last @max-lg:mt-1 @max-lg:w-full">
+            <div className="text-2xs text-muted-foreground tabular-nums">
+              {!advisorDisabled && nextAdvisorAt && swarmStatus === "running" && !busy ? (
+                <Tooltip>
+                  <TooltipTrigger render={<time dateTime={nextAdvisorAt} />}>
+                    {nextRunText}
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    {formatDateTimeTimestamp(nextAdvisorAt, timestampFormat)}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : (
+                <span>{nextRunText}</span>
+              )}
+            </div>
+            {onSetAdvisorInterval ? (
+              <div className="w-fit">
+                <Select
+                  value={String(effectiveIntervalSec)}
+                  onValueChange={(value) => void handleIntervalChange(value)}
+                  disabled={savingInterval}
+                >
+                  <SelectTrigger size="compact" aria-label={gt`Advisor cadence`}>
+                    <SelectValue>
+                      {(value: string | null) =>
+                        formatCadenceOption(Number(value ?? effectiveIntervalSec), gt)
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {cadenceOptions.map((seconds) => (
+                      <SelectItem key={seconds} value={String(seconds)}>
+                        {formatCadenceOption(seconds, gt)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
             ) : (
-              <span>{nextRunText}</span>
+              <span className="text-muted-foreground">
+                {formatCadenceOption(effectiveIntervalSec, gt)}
+              </span>
             )}
           </div>
-          {onSetAdvisorInterval ? (
-            <Select
-              value={String(effectiveIntervalSec)}
-              onValueChange={(value) => void handleIntervalChange(value)}
-              disabled={savingInterval}
+          {onRunAdvisor ? (
+            <Button
+              size="compact"
+              variant="outline"
+              disabled={busy || advisorDisabled || swarmStatus === "stopped"}
+              onClick={() => void handleRunNow()}
             >
-              <SelectTrigger size="sm" variant="ghost" aria-label={gt`Advisor cadence`}>
-                <SelectValue>
-                  {(value: string | null) =>
-                    formatCadenceOption(Number(value ?? effectiveIntervalSec), gt)
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {cadenceOptions.map((seconds) => (
-                  <SelectItem key={seconds} value={String(seconds)}>
-                    {formatCadenceOption(seconds, gt)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          ) : (
-            <span className="text-muted-foreground">
-              {formatCadenceOption(effectiveIntervalSec, gt)}
-            </span>
-          )}
-        </div>
-        {onRunAdvisor ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || advisorDisabled || swarmStatus === "stopped"}
-            onClick={() => void handleRunNow()}
-          >
-            <PlayIcon className="size-3" />
-            {busy ? gt`Running…` : gt`Run Advisor now`}
-          </Button>
-        ) : null}
-      </SwarmPageHeader>
-      <SwarmFilterTabs
-        label={gt`Advisor checks`}
-        value={filter}
-        onChange={onFilterChange}
-        options={filters.map(([value, label]) => ({ value, label, count: runs[value].length }))}
-      />
-      <div key={filter} className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+              <PlayIcon />
+              {busy ? gt`Running…` : gt`Run Advisor now`}
+            </Button>
+          ) : null}
+        </SwarmPageHeader>
+        <SwarmFilterTabs
+          label={gt`Advisor checks`}
+          value={filter}
+          onChange={onFilterChange}
+          options={filters.map(([value, label]) => ({ value, label, count: runs[value].length }))}
+        />
+      </div>
+      <div key={filter} className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-(--swarm-gutter)">
         {runs[filter].length === 0 ? (
           <p className="py-6 text-center text-muted-foreground">
             {filter === "advice"

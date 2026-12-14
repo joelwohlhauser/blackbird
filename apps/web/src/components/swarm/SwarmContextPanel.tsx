@@ -356,22 +356,29 @@ export function SwarmContextPanel({
   };
 
   return (
-    <div className="mx-auto min-w-0 max-w-4xl space-y-3 text-xs">
+    <div className="min-w-0 space-y-3 text-xs">
       <SwarmPageHeader
         title={gt`Context`}
         description={gt`Changes apply on the next turn after background work ends. Chat history stays intact.`}
       >
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {dirty && (
-            <Button size="xs" variant="outline" disabled={saving} onClick={() => setDraft(null)}>
+            <Button
+              size="compact"
+              variant="outline"
+              disabled={saving}
+              onClick={() => setDraft(null)}
+            >
               {gt`Discard`}
             </Button>
           )}
           <Button
-            size="xs"
+            size="compact"
+            variant="outline"
             disabled={!onSave || saving || (!dirty && !!current.context)}
             onClick={save}
           >
+            <CheckIcon />
             {saving ? gt`Saving…` : gt`Save changes`}
           </Button>
         </div>

@@ -25,6 +25,7 @@ import { cn } from "~/lib/utils";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { SwarmDetailSplit, swarmSplitWidth } from "./SwarmDetailSplit";
 import { SwarmMarkdown } from "./SwarmMarkdown";
 import { SwarmMessageTime } from "./SwarmMessageTime";
 import { SwarmPageHeader } from "./SwarmPageHeader";
@@ -404,10 +405,8 @@ export function SwarmChannelsPanel({
           }
         }}
         className={cn(
-          "grid min-h-0 min-w-0 rounded-lg border border-border bg-card p-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-safe:transition-opacity motion-safe:duration-150 starting:opacity-0",
-          isCompact
-            ? "absolute inset-0 z-10 grid-rows-[auto_minmax(0,1fr)_auto]"
-            : "row-span-full grid-rows-subgrid",
+          "grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] rounded-lg border border-border bg-card p-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-safe:transition-opacity motion-safe:duration-150 starting:opacity-0",
+          isCompact && "absolute inset-y-0 inset-x-4 z-10",
         )}
       >
         <div className="flex items-center gap-2 border-b border-border/50 pb-2">
@@ -436,7 +435,7 @@ export function SwarmChannelsPanel({
         <div
           ref={threadMessagesRef}
           data-swarm-thread-replies
-          className="min-h-0 overflow-x-hidden overflow-y-auto pr-1"
+          className="-mr-3 min-h-0 overflow-x-hidden overflow-y-auto pr-3"
         >
           <div className="py-3">{renderMessage(parent)}</div>
           <div className="flex items-center gap-2 text-2xs text-muted-foreground">
@@ -477,9 +476,9 @@ export function SwarmChannelsPanel({
   const renderChannelFeed = () => (
     <div
       inert={isCompact && isThreadOpen}
-      className="row-span-full grid min-h-0 min-w-0 grid-rows-subgrid"
+      className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto]"
     >
-      <div className="min-w-0 pb-3">
+      <div className="mx-(--swarm-gutter) min-w-0 pb-3">
         <SwarmPageHeader
           title={
             <>
@@ -509,7 +508,7 @@ export function SwarmChannelsPanel({
           }
           if (el.scrollTop < el.clientHeight) showOlderMessages();
         }}
-        className="min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto pb-3"
+        className="min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto px-(--swarm-gutter) pb-3"
       >
         {hiddenOlderCount > 0 ? (
           <div className="flex justify-center py-1.5">
@@ -607,19 +606,17 @@ export function SwarmChannelsPanel({
           })
         )}
       </div>
-      {renderComposer()}
+      <div className="mx-(--swarm-gutter)">{renderComposer()}</div>
     </div>
   );
 
+  const split = isThreadOpen && !isCompact;
   return (
-    <div
-      className={cn(
-        "relative grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]",
-        isThreadOpen && !isCompact && "grid-cols-[minmax(0,53fr)_minmax(0,47fr)] gap-x-3",
-      )}
-    >
-      {renderChannelFeed()}
-      {selectedParent && renderThreadDrawer(selectedParent)}
+    <div className={cn("flex h-full flex-col", split && swarmSplitWidth)}>
+      <SwarmDetailSplit split={split}>
+        {renderChannelFeed()}
+        {selectedParent && renderThreadDrawer(selectedParent)}
+      </SwarmDetailSplit>
     </div>
   );
 }
