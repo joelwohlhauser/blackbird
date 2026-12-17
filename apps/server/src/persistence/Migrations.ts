@@ -7,9 +7,9 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -163,6 +163,11 @@ import Migration0148 from "./Migrations/148_ActiveShellIndexDelegatedFrom.ts";
 import Migration0149 from "./Migrations/149_TurnItemFoldPlanningIndexes.ts";
 import Migration0150 from "./Migrations/150_LimitRecoveryWakeIndex.ts";
 import Migration0151 from "./Migrations/151_PendingHandoffIndex.ts";
+import Migration0152 from "./Migrations/152_ThreadWorktreeLookupIndex.ts";
+import Migration0153 from "./Migrations/153_IssueThreadIndex.ts";
+import Migration0154 from "./Migrations/154_ScheduledTaskSendMode.ts";
+import Migration0155 from "./Migrations/155_SubagentResultTransferIndex.ts";
+import Migration0156 from "./Migrations/156_EffectOutboxPruneIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -317,6 +322,11 @@ const migrationEntries = [
   [149, "TurnItemFoldPlanningIndexes", Migration0149],
   [150, "LimitRecoveryWakeIndex", Migration0150],
   [151, "PendingHandoffIndex", Migration0151],
+  [152, "ThreadWorktreeLookupIndex", Migration0152],
+  [153, "IssueThreadIndex", Migration0153],
+  [154, "ScheduledTaskSendMode", Migration0154],
+  [155, "SubagentResultTransferIndex", Migration0155],
+  [156, "EffectOutboxPruneIndex", Migration0156],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -324,6 +334,12 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 const knownBlackbirdLedgerNames = new Map<number, string>([
   [41, "WorkspaceHandoffs"],
   [42, "WorkspaceHandoffs"],
+]);
+
+// Each of these scans or rewrites every turn item, event, or message: 149 took 38s on a 10 GB
+// database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  63, 65, 67, 69, 71, 72, 75, 76, 91, 92, 95, 96, 98, 103, 105, 106, 111, 140, 143, 144, 149,
 ]);
 
 const makeMigrationLoader = (throughId?: number) =>
@@ -402,10 +418,20 @@ export const isDatabaseBusy = (cause: unknown) =>
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
 ) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
   );
 });
 
@@ -433,13 +459,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+      };
       if (Option.isSome(progress)) {
-        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+        yield* Ref.set(progress.value.current, step);
       }
       if (latestRecordedId > 0) {
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${index + 1} of ${pending.length}`,

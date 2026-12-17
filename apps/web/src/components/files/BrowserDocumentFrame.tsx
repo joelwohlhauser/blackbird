@@ -1,4 +1,3 @@
-import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -67,6 +66,7 @@ import { shortcutConflictKey } from "~/keybindings";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import { cn, newMessageId } from "~/lib/utils";
 import { readThreadShell } from "~/state/entities";
@@ -88,6 +88,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "filePicker.toggle",
   "projectSearch.toggle",
   "chat.find",
+  "preview.find",
   "sidebar.toggle",
   "rightPanel.toggle",
   "threadPanel.toggle",
@@ -377,6 +378,31 @@ interface WatchedFilePreviewEntry {
   lastSnapshot: string | null;
 }
 
+const popoutPosters = new WeakMap<Window, (target: Window, message: unknown) => void>();
+
+/**
+ * Preview pages take scroll restores and HTML render shortcuts only from their parent (see
+ * FILE_PREVIEW_SCROLL_SCRIPT, which older servers also inject, and the HTML render bootstrap), and a
+ * message's source is the window whose code sent it. A pop-out runs no code of its own, so it gets a
+ * one-line script that posts for this page.
+ */
+function postMessageFrom(view: Window, target: Window, message: unknown) {
+  let post = view === window ? undefined : popoutPosters.get(view);
+  if (view !== window && post === undefined) {
+    const script = view.document.createElement("script");
+    script.textContent = "window.t3PostMessage=function(t,m){t.postMessage(m,'*')}";
+    view.document.head.append(script);
+    script.remove();
+    const posted: unknown = Reflect.get(view, "t3PostMessage");
+    if (typeof posted === "function") {
+      post = (to, data) => Reflect.apply(posted, undefined, [to, data]);
+      popoutPosters.set(view, post);
+    }
+  }
+  if (post === undefined) target.postMessage(message, "*");
+  else post(target, message);
+}
+
 // URL renewals keep a revision's first URL, so they do not discard form input or scroll. A new
 // revision loads beneath the page on screen, takes its scroll position and replaces it once
 // painted, so no blank frame shows and the reader keeps their place.
@@ -409,6 +435,7 @@ function FileDocument(props: {
           : { key: props.documentKey, src: withThemeFragment(props.src, theme) },
     });
   }
+  const view = useOwnerWindow();
   const { next } = frames;
   const shownFrame = useRef<HTMLIFrameElement>(null);
   const nextFrame = useRef<HTMLIFrameElement>(null);
@@ -422,7 +449,9 @@ function FileDocument(props: {
   const scroll = useRef<FilePreviewScroll | null>(null);
   // Two frames let the browser paint the incoming page before it is uncovered.
   const reveal = (revision: FileDocumentRevision) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => setFrames(showRevision(revision))));
+    view.requestAnimationFrame(() =>
+      view.requestAnimationFrame(() => setFrames(showRevision(revision))),
+    );
 
   const activeFrameForSource = (source: MessageEventSource | null): HTMLIFrameElement | null => {
     if (source === null) return null;
@@ -436,7 +465,7 @@ function FileDocument(props: {
 
   const postToWindow = (source: Window, message: unknown) => {
     if (!isSourceActive(source)) return;
-    source.postMessage(message, "*");
+    postMessageFrom(view, source, message);
   };
 
   const syncWatcherCount = () => {
@@ -464,9 +493,11 @@ function FileDocument(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to active preview frames
   useEffect(() => {
     const message = htmlRenderThemeMessage(theme);
-    shownFrame.current?.contentWindow?.postMessage(message, "*");
-    nextFrame.current?.contentWindow?.postMessage(message, "*");
-  }, [theme]);
+    const shownWindow = shownFrame.current?.contentWindow;
+    if (shownWindow) postMessageFrom(view, shownWindow, message);
+    const nextWindow = nextFrame.current?.contentWindow;
+    if (nextWindow) postMessageFrom(view, nextWindow, message);
+  }, [theme, view]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops watchers and queued requests belonging to a swapped-out frame
   useEffect(() => {
@@ -714,7 +745,6 @@ function FileDocument(props: {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fileBridgeGranted, watcherCount, watchPollMs]);
-
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
@@ -780,9 +810,9 @@ function FileDocument(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll, link, and file bridge messages
   useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => onFrameMessage(event);
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, []);
+    view.addEventListener("message", onMessage);
+    return () => view.removeEventListener("message", onMessage);
+  }, [view]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- swaps in a revision whose load event never arrives
   useEffect(() => {
     if (next === null) return;
@@ -824,10 +854,9 @@ function FileDocument(props: {
           className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-xs text-foreground"
         >
           <span className="min-w-0 truncate">
-            {m(msg("Allow {file} to read and write files in {folder}?"), {
-              file: htmlFileName(props.fileBridge.htmlRelativePath),
-              folder: scopeFolderLabel,
-            })}
+            {m(
+              msg`Allow ${{ file: htmlFileName(props.fileBridge.htmlRelativePath) }} to read and write files in ${{ folder: scopeFolderLabel }}?`,
+            )}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button size="xs" variant="ghost" onClick={denyAccess}>
@@ -853,16 +882,18 @@ function FileDocument(props: {
               inert={revision === next}
               aria-hidden={revision === next ? true : undefined}
               onLoad={(event) => {
-                event.currentTarget.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
+                const page = event.currentTarget.contentWindow;
+                if (page !== null) {
+                  postMessageFrom(view, page, htmlRenderThemeMessage(theme));
+                }
                 if (revision !== next) return;
                 if (scroll.current === null) {
                   reveal(revision);
                   return;
                 }
-                event.currentTarget.contentWindow?.postMessage(
-                  filePreviewRestoreScrollMessage(scroll.current),
-                  "*",
-                );
+                if (page !== null) {
+                  postMessageFrom(view, page, filePreviewRestoreScrollMessage(scroll.current));
+                }
               }}
             />
           ),
@@ -928,9 +959,13 @@ export function HtmlRenderDocument(props: {
   }
   const shortcuts = [...shortcutsByKey.values()];
   const postShortcuts = () => {
-    frameRef.current?.contentWindow?.postMessage(
+    const frame = frameRef.current;
+    const page = frame?.contentWindow;
+    if (!frame || !page) return;
+    postMessageFrom(
+      frame.ownerDocument.defaultView ?? window,
+      page,
       htmlRenderShortcutsMessage(shortcuts, blocked),
-      "*",
     );
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts allowed and blocked shortcuts to the sandboxed iframe's window

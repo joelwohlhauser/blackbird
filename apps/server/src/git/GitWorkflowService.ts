@@ -675,6 +675,10 @@ export const layerGitOnly = Layer.effect(
       runStackedAction: () => unsupported("runStackedAction"),
       createWorktree: (input, options) => git.createWorktree(input, options),
       updateWorktreeSubmodules: (input) => git.updateWorktreeSubmodules(input.worktreePath),
-    });
+    }).pipe(
+      Effect.provideService(WorktreeLifecycle.WorktreeLifecycle, {
+        prepareCreatedWorktree: () => Effect.void,
+      }),
+    );
   }),
 );

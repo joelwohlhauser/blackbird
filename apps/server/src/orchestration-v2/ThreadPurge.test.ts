@@ -100,7 +100,7 @@ const makeLayer = (
                   : Effect.sync(() =>
                       recorded.nativeDeleted.push(providerThread.nativeThreadRef?.nativeId ?? ""),
                     ),
-            } as unknown as ProviderAdapter.ProviderAdapterV2["Service"]),
+            } as unknown as ProviderAdapter.ProviderAdapter["Service"]),
           list: () => Effect.succeed([instanceId]),
         }),
         Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {

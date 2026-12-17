@@ -22,6 +22,7 @@ import {
   SWARM_RUNNING_TAG,
   swarmTagForId,
   isSwarmThreadTag,
+  sameThreadGroup,
   threadIssueKeysEqual,
 } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
@@ -106,6 +107,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
@@ -164,6 +166,7 @@ import {
   providerTurnCapabilities,
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
+  unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
@@ -575,7 +578,15 @@ export interface OrchestratorV2Shape {
   readonly hasUnsettledCheckpointCapture: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
-  readonly awaitActiveSteerDelivery: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly hasUnreadSteer: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /** Wait for all in-flight steers, or one message and the checkpoint blocking its requeue. */
+  readonly awaitActiveSteerDelivery: (
+    threadId: ThreadId,
+    delivery?: { readonly messageId: MessageId; readonly runId: RunId },
+  ) => Effect.Effect<void>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -600,11 +611,7 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     options: Parameters<ProjectionStoreV2["Service"]["getThreadSnapshotWindow"]>[1],
   ) => Effect.Effect<
-    {
-      readonly schemaVersion: number;
-      readonly snapshotSequence: number;
-      readonly projection: OrchestrationV2ThreadProjection;
-    },
+    Effect.Success<ReturnType<ProjectionStoreV2["Service"]["getThreadSnapshotWindow"]>>,
     OrchestratorV2Error
   >;
   readonly getPullRequestSnapshot: (
@@ -634,6 +641,7 @@ export interface OrchestratorV2Shape {
   >;
   readonly listActiveThreads: (
     projectId?: ProjectId,
+    liveCandidatesOnly?: boolean,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, OrchestratorV2Error>;
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
@@ -1887,6 +1895,8 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
       isOrchestrationV2WorkActive(task.status),
   );
 
+const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
@@ -2015,7 +2025,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const swarmBoard = Option.getOrUndefined(yield* Effect.serviceOption(BoardStore));
   const readSwarmContext = yield* makeSwarmContextReader;
   const providerSessionIdFor = Effect.fn("Orchestrator.providerSessionIdFor")(function* (input: {
-    readonly adapter: ProviderAdapter.ProviderAdapterV2["Service"];
+    readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly thread: OrchestrationV2AppThread;
     readonly existing: ProviderSessionId | null | undefined;
@@ -3976,9 +3986,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   const awaitActiveSteerDelivery = Effect.fn("Orchestrator.awaitActiveSteerDelivery")(
-    function* (threadId: ThreadId) {
-      const effectIds = yield* effectOutbox.listUnsettledSteerEffectIds(threadId);
+    function* (
+      threadId: ThreadId,
+      delivery?: { readonly messageId: MessageId; readonly runId: RunId },
+    ) {
+      const effectIds = yield* effectOutbox.listUnsettledSteerEffectIds(
+        threadId,
+        delivery?.messageId,
+      );
       yield* Effect.forEach(effectIds, effectOutbox.awaitSettled, { discard: true });
+      // requeueUnreadSteers cannot move an unread prompt until its host checkpoint settles.
+      if (delivery !== undefined) {
+        yield* effectOutbox.awaitSettled(`effect:checkpoint.capture:${delivery.runId}`);
+      }
     },
     (effect) => Effect.ignore(effect),
   );
@@ -5089,6 +5109,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     if (command.type === "thread.group.set") {
+      // Older clients drop the icon, so the membership check reads only id and name.
       const sameGroup = (group: ThreadGroup | null | undefined) =>
         group?.id === thread.group?.id && group?.name === thread.group?.name;
       // Clients hide groups while the setting is off. This refuses one that still writes.
@@ -5106,7 +5127,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "The thread group changed. Review its membership and try again.",
         });
       }
-      if (sameGroup(command.group)) return;
+      if (
+        command.group?.icon?.kind === "monogram" &&
+        countProjectMonogramGraphemes(command.group.icon.text, monogramSegmenter) > 2
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Group monograms must contain at most two characters.",
+        });
+      }
+      if (sameThreadGroup(command.group, thread.group)) return;
     }
     if (
       command.type === "thread.metadata.update" &&
@@ -8686,6 +8717,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "start_immediately" };
     }
+    // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
+    // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
+    const unattended = command.scheduledTaskId !== undefined && command.deliveryIntent === "auto";
+    if (
+      unattended &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
+      !unattendedSteerAllowed(
+        projection,
+        dispatchMode.targetRunId,
+        modelSelection,
+        command.attachments.length > 0,
+      )
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     const freshContext = command.freshContext === true;
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
     // A run that continues one cut short still owes that run's result.
@@ -8739,6 +8785,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (message) => message.id === target.userMessageId,
         );
         if (
+          !unattended &&
           isLiveRun(target) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
@@ -13734,6 +13781,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
+    const unattendedRefusal = new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: "The current turn can't take this message as is, so it stays queued.",
+    });
+    // Unlike Send now, a scheduled task's promotion never skips, stops, reorders or restarts.
+    if (
+      command.unattended === true &&
+      (parsedGoalCommand !== null ||
+        isSlashCommand(queuedMessage) ||
+        !unattendedSteerAllowed(
+          projection,
+          command.targetRunId,
+          modelSelection,
+          queuedMessage.attachments.length > 0,
+        ))
+    ) {
+      return yield* unattendedRefusal;
+    }
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
       target !== undefined &&
@@ -13800,6 +13866,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )
         : false;
     if (isCommand || needsOwnTurn) {
+      if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
       }
@@ -20095,6 +20162,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ),
     getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture,
+    hasUnreadSteer: Effect.fn("Orchestrator.hasUnreadSteer")(
+      function* (threadId: ThreadId, messageId: MessageId) {
+        // The item starts completed. A provider that buffers the steer marks it pending during delivery.
+        if ((yield* effectOutbox.listUnsettledSteerEffectIds(threadId, messageId)).length > 0) {
+          return true;
+        }
+        const item = yield* projectionStore.getTurnItem({
+          threadId,
+          itemId: idAllocator.derive.userTurnItem({ messageId }),
+        });
+        return item !== null && isUnreadSteer(item);
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
     awaitActiveSteerDelivery,
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
       function (threadId) {
@@ -20160,11 +20244,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     listActiveShellIndex: Effect.fn("OrchestratorV2.listActiveShellIndex")(function () {
       return projectionStore.listActiveShellIndex().pipe(Effect.mapError(shellProjectionError));
     }),
-    listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(function (projectId) {
-      return projectionStore
-        .listActiveThreads(projectId)
-        .pipe(Effect.mapError(shellProjectionError));
-    }),
+    listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(
+      function (projectId, liveCandidatesOnly) {
+        return projectionStore
+          .listActiveThreads(projectId, liveCandidatesOnly)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     listOlderSettledThreads: Effect.fn("OrchestratorV2.listOlderSettledThreads")(function (query) {
       return projectionStore
         .listOlderSettledThreads(query)

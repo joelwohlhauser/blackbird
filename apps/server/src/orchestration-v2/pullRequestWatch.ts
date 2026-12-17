@@ -296,7 +296,9 @@ export function evaluatePullRequestWatch(
     reviewThreads !== null &&
     reviewThreads.every((thread) => thread.isResolved || thread.isOutdated);
   const readyHeadSha = watch.readyHeadSha ?? null;
-  if (ready && readyHeadSha !== headSha) changes.push({ kind: "ready" });
+  if (watch.awaitingBaseline !== "all" && ready && readyHeadSha !== headSha) {
+    changes.push({ kind: "ready" });
+  }
 
   const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
   const progress = headMoved || (changes.length > 0 && !commentsOnly);

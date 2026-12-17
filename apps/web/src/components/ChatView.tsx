@@ -371,7 +371,7 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "../lib/composerContextReferences";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
@@ -384,7 +384,7 @@ import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
 } from "@t3tools/client-runtime/providerSkills";
-import { vcsEnvironment } from "../state/vcs";
+import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
   useEnvironment,
@@ -2258,16 +2258,25 @@ export default function ChatView(props: ChatViewProps) {
     workspaceRevision.revision === null || gitStatusCwd === null
       ? undefined
       : `${environmentId}\u0000${gitStatusCwd}\u0000${workspaceRevision.revision}`;
-  const gitStatusQuery = useEnvironmentQuery(
-    gitStatusAtom === null
-      ? null
-      : workspaceRevision.pending
-        ? revisionedQuery(gitStatusAtom, undefined, { startedUnder: gitStatusRevision })
-        : revisionedQuery(
-            gitStatusAtom,
-            workspaceMutationId === null ? undefined : gitStatusRevision,
-          ),
-  );
+  const gitStatusQuery = {
+    data: useAtomValue(
+      gitStatusAtom
+        ? chatGitStatusAtom(
+            workspaceRevision.pending
+              ? revisionedQuery(gitStatusAtom, undefined, { startedUnder: gitStatusRevision })
+              : revisionedQuery(
+                  gitStatusAtom,
+                  workspaceMutationId === null ? undefined : gitStatusRevision,
+                ),
+          )
+        : NO_CHAT_GIT_STATUS_ATOM,
+    ),
+    refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
+  };
+  // A checkout changes files without a workspace mutation, so Files also keys on Git's branch.
+  const filesRefName = gitStatusQuery.data?.refName ?? null;
+  const filesMutationId =
+    filesRefName === null ? workspaceMutationId : `${workspaceMutationId ?? ""}:${filesRefName}`;
   const githubPullRequest = githubPullRequestFromStatus(gitStatusQuery.data);
   const linkedLinearIssueUrl = linearIssueLinks(serverThread?.issues).at(-1)?.url ?? LINEAR_APP_URL;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -2733,6 +2742,7 @@ export default function ChatView(props: ChatViewProps) {
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
     enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
+    poppedOut,
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
     runningTurnId: activeRunningTurnId,
@@ -5038,7 +5048,7 @@ export default function ChatView(props: ChatViewProps) {
               folderTrail={surface.folderTrail}
               onPendingChange={handleFilePendingChangeStable}
               selectedFilePending={surface.kind === "file" && pendingFileSurfaceIds.has(surface.id)}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={filesMutationId}
             />
           </Suspense>
         );

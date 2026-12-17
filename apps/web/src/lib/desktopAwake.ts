@@ -6,6 +6,7 @@ export const getDesktopAwakeBridge = (): DesktopBridge["awake"] =>
 
 export function useDesktopAwakeState() {
   const [state, setState] = useState<DesktopAwakeState | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Electron's desktop awake IPC listener while mounted
   useEffect(() => {
     const bridge = getDesktopAwakeBridge();
     if (!bridge) return;

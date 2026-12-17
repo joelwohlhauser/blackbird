@@ -10,12 +10,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import {
@@ -30,11 +28,6 @@ import {
 } from "./agentScope.ts";
 
 const GiB = 1024 ** 3;
-const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
-vi.mock("node:os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:os")>()),
-  totalmem: () => memory.total,
-}));
 
 interface FakeUnit {
   activeState: string;
@@ -51,27 +44,22 @@ const withFakeSystemd = <A, E>(
     readonly failingVerbs: Set<string>;
     readonly stateDir: string;
     readonly cgroupRoot: string;
+    readonly memory: { total: number; swapKb: number };
   }) => Effect.Effect<A, E>,
   // A user manager older than systemd 253 rejects OOMPolicy on scopes.
   {
     oomPolicy = true,
-    stopFails = false,
     leftovers = false,
     liveOwner = false,
     noBinSh = false,
-    noScopes = false,
-    relativePath = false,
     procSelfCgroup = "",
     procSelfStatus = "",
     rejectSwapMax = false,
   }: {
     readonly oomPolicy?: boolean;
-    readonly stopFails?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
     readonly noBinSh?: boolean;
-    readonly noScopes?: boolean;
-    readonly relativePath?: boolean;
     readonly procSelfCgroup?: string;
     readonly procSelfStatus?: string;
     readonly rejectSwapMax?: boolean;
@@ -79,14 +67,14 @@ const withFakeSystemd = <A, E>(
 ) =>
   Effect.gen(function* () {
     const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-agent-scope-"));
-    for (const name of ["systemd-run", "systemctl", "agent", "sh"]) {
+    for (const name of ["systemd-run", "systemctl", "agent"]) {
       NodeFS.writeFileSync(NodePath.join(bin, name), "", { mode: 0o755 });
     }
     const cgroupRoot = NodePath.join(bin, "cgroup");
-    const searchPath = relativePath ? NodePath.relative(process.cwd(), bin) : bin;
     const units = new Map<string, FakeUnit>();
     const calls: Array<ReadonlyArray<string>> = [];
     const failingVerbs = new Set<string>();
+    const memory = { total: 16 * GiB, swapKb: 2 * 1024 ** 2 };
     const output = (stdout: string, code = 0): ProcessRunner.ProcessRunOutput => ({
       stdout,
       stderr: "",
@@ -109,13 +97,6 @@ const withFakeSystemd = <A, E>(
           }
           const [, verb, unit = ""] = args;
           if (failingVerbs.has(verb!)) return output("", 1);
-          if (stopFails && verb === "stop") {
-            return {
-              ...output(""),
-              stderr: `Failed to stop ${args.at(-1)}: Unit not loaded.`,
-              code: ChildProcessSpawner.ExitCode(5),
-            };
-          }
           if (verb === "reset-failed") units.delete(unit);
           if (verb !== "show") return output("");
           const state = units.get(unit);
@@ -136,10 +117,11 @@ const withFakeSystemd = <A, E>(
       Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: liveOwner }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(
-        HostProcess.Environment,
-        noScopes ? { PATH: searchPath } : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
-      ),
+      Effect.provideService(HostProcess.TotalMemoryBytes, () => memory.total),
+      Effect.provideService(HostProcess.Environment, {
+        PATH: bin,
+        XDG_RUNTIME_DIR: "/run/user/1",
+      }),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
         exists: (path) =>
@@ -160,7 +142,7 @@ const withFakeSystemd = <A, E>(
           fileSystem.writeFileString(path.replace("/sys/fs/cgroup", cgroupRoot), data, options),
       }),
     );
-    return yield* body({ scope, units, calls, failingVerbs, stateDir, cgroupRoot }).pipe(
+    return yield* body({ scope, units, calls, failingVerbs, stateDir, cgroupRoot, memory }).pipe(
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(bin, { recursive: true, force: true }))),
     );
   }).pipe(
@@ -315,10 +297,8 @@ describe("AgentScope service", () => {
       ),
   );
 
-  it.effect("follows a live memory or swap change at the next launch", () => {
-    memory.total = 16 * GiB;
-    memory.swapKb = 2 * 1024 ** 2;
-    return withFakeSystemd(({ scope, calls, failingVerbs }) =>
+  it.effect("follows a live memory or swap change at the next launch", () =>
+    withFakeSystemd(({ scope, calls, failingVerbs, memory }) =>
       Effect.gen(function* () {
         const launch = scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         const memoryLimits = () =>
@@ -351,25 +331,9 @@ describe("AgentScope service", () => {
         memory.swapKb = 0;
         yield* launch;
         expect(memoryLimits().at(-1)).toEqual(["MemoryHigh=infinity", `MemoryMax=${18 * GiB}`]);
-        memory.swapKb = 2 * 1024 ** 2;
       }),
-    );
-  });
-
-  it.effect("says why agent scopes are off when XDG_RUNTIME_DIR is unset", () => {
-    const messages: string[] = [];
-    const logger = Logger.make(({ message }) => {
-      messages.push(String(message));
-    });
-    return withFakeSystemd(() => Effect.void, { noScopes: true }).pipe(
-      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
-      Effect.map(() =>
-        expect(messages.filter((message) => message.startsWith("Agent scopes are"))).toEqual([
-          "Agent scopes are off: XDG_RUNTIME_DIR is not set",
-        ]),
-      ),
-    );
-  });
+    ),
+  );
 
   it.effect("stops agents a killed server left before startup completes", () =>
     withFakeSystemd(
@@ -476,10 +440,10 @@ describe("AgentScope service", () => {
 
   it.effect(
     "routes swarm threads and sliceClass=swarm into the sibling swarm slice and updates limits live",
-    () => {
-      memory.total = 16 * GiB;
-      return withFakeSystemd(({ scope, units, calls, cgroupRoot, stateDir }) =>
+    () =>
+      withFakeSystemd(({ scope, units, calls, cgroupRoot, stateDir, memory }) =>
         Effect.gen(function* () {
+          memory.total = 16 * GiB;
           const expectedSwarmSlice = ownedSwarmSlice(stateDir);
           const normal = yield* scope.wrap({
             command: "agent",
@@ -561,17 +525,16 @@ describe("AgentScope service", () => {
             appliedMaxCpuPercent: 30,
           });
         }),
-      );
-    },
+      ),
   );
 
   it.effect("derives appliedMaxCpuPercent from the rounded CPUQuota sent to systemd", () => {
-    memory.total = 8 * GiB;
     const procSelfCgroup =
       "0::/user.slice/user-1000.slice/user@1000.service/app.slice/server.service\n";
     return withFakeSystemd(
-      ({ scope, cgroupRoot }) =>
+      ({ scope, cgroupRoot, memory }) =>
         Effect.gen(function* () {
+          memory.total = 8 * GiB;
           const userSliceDir = NodePath.join(cgroupRoot, "user.slice/user-1000.slice");
           const serverUnitDir = NodePath.join(
             userSliceDir,
@@ -591,13 +554,13 @@ describe("AgentScope service", () => {
   });
 
   it.effect("clamps agent and swarm slices to ancestor cgroup limits rather than host RAM", () => {
-    memory.total = 32 * GiB;
-    memory.swapKb = 2 * 1024 ** 2;
     const procSelfCgroup =
       "0::/user.slice/user-1000.slice/user@1000.service/app.slice/server.service\n";
     return withFakeSystemd(
-      ({ scope, calls, cgroupRoot, stateDir }) =>
+      ({ scope, calls, cgroupRoot, stateDir, memory }) =>
         Effect.gen(function* () {
+          memory.total = 32 * GiB;
+          memory.swapKb = 2 * 1024 ** 2;
           const userSliceDir = NodePath.join(cgroupRoot, "user.slice/user-1000.slice");
           const serverUnitDir = NodePath.join(
             userSliceDir,
@@ -648,11 +611,11 @@ describe("AgentScope service", () => {
     );
   });
 
-  it.effect("falls back cleanly when systemctl rejects MemorySwapMax on swarm slice", () => {
-    memory.total = 16 * GiB;
-    return withFakeSystemd(
-      ({ scope, calls, stateDir }) =>
+  it.effect("falls back cleanly when systemctl rejects MemorySwapMax on swarm slice", () =>
+    withFakeSystemd(
+      ({ scope, calls, stateDir, memory }) =>
         Effect.gen(function* () {
+          memory.total = 16 * GiB;
           const expectedSwarmSlice = ownedSwarmSlice(stateDir);
           yield* scope.updateSwarmLimits!({ maxCpuPercent: 50, maxMemoryPercent: 50 });
           const swarmCalls = calls.filter(
@@ -665,8 +628,8 @@ describe("AgentScope service", () => {
           expect(swarmCalls[1]).toContain("TasksMax=4096");
         }),
       { rejectSwapMax: true },
-    );
-  });
+    ),
+  );
 
   it.effect("reports live swarm scopes in controlGroups alongside regular agent scopes", () =>
     withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>

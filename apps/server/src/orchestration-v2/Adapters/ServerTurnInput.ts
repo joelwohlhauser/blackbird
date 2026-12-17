@@ -1,7 +1,7 @@
-import type { ProviderAdapterV2TurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 
 // These fields travel with the in-memory turn, including native retries, never the saved selection.
-export interface ServerTurnInput extends ProviderAdapterV2TurnInput {
+export interface ServerTurnInput extends ProviderAdapterTurnInput {
   readonly requestModel?: string;
   readonly swarmQuotaSummary?: string;
 }

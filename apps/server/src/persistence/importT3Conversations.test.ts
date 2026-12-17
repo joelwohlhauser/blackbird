@@ -40,7 +40,7 @@ import * as ContextHandoffService from "../orchestration-v2/ContextHandoffServic
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
+import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import { runMigrations } from "./Migrations.ts";
 import { importT3Conversations } from "./importT3Conversations.ts";
 import * as Sqlite from "./Sqlite.ts";

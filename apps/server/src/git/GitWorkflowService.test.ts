@@ -14,30 +14,43 @@ import * as WorktreeLifecycle from "./WorktreeLifecycle.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
-const WorktreeLifecycleTestLayer = Layer.mock(WorktreeLifecycle.WorktreeLifecycle)({
-  prepareCreatedWorktree: () => Effect.void,
-});
-
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
   it.effect("prepares the worktree created by GitManager", () => {
-    const createWorktree = vi.fn((input) =>
-      Effect.succeed({
-        worktree: {
-          path: "/configured/worktree",
-          refName: input.newRefName ?? input.refName,
-        },
-      }),
+    const createWorktree = vi.fn(
+      (input: { readonly refName: string; readonly newRefName?: string }) =>
+        Effect.succeed({
+          worktree: {
+            path: "/configured/worktree",
+            refName: input.newRefName ?? input.refName,
+          },
+        }),
     );
     const prepareCreatedWorktree = vi.fn(() => Effect.void);
     const layerTest = GitWorkflowService.layer.pipe(
       Layer.provide(
-        Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-          resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
-        }),
+        Layer.succeed(
+          VcsDriverRegistry.VcsDriverRegistry,
+          VcsDriverRegistry.VcsDriverRegistry.of({
+            get: () => Effect.die("unused"),
+            detect: () => Effect.die("unused"),
+            resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
+          }),
+        ),
       ),
-      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-      Layer.provide(Layer.mock(GitManager.GitManager)({ createWorktree })),
-      Layer.provide(Layer.mock(WorktreeLifecycle.WorktreeLifecycle)({ prepareCreatedWorktree })),
+      Layer.provide(
+        Layer.succeed(GitVcsDriver.GitVcsDriver, {} as GitVcsDriver.GitVcsDriver["Service"]),
+      ),
+      Layer.provide(
+        Layer.succeed(GitManager.GitManager, {
+          createWorktree,
+        } as unknown as GitManager.GitManager["Service"]),
+      ),
+      Layer.provide(
+        Layer.succeed(
+          WorktreeLifecycle.WorktreeLifecycle,
+          WorktreeLifecycle.WorktreeLifecycle.of({ prepareCreatedWorktree }),
+        ),
+      ),
     );
 
     return Effect.gen(function* () {
@@ -85,14 +98,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        GitWorkflowService.layer.pipe(
-          Layer.provide(
-            Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-              resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
-            }),
-          ),
-          Layer.provide(Layer.mock(GitManager.GitManager)({})),
-          Layer.provide(WorktreeLifecycleTestLayer),
+        GitWorkflowService.layerGitOnly.pipe(
+          Layer.provide(VcsDriverRegistry.layer),
           Layer.provideMerge(GitVcsDriver.layer),
           Layer.provideMerge(VcsProcess.layer),
           Layer.provideMerge(

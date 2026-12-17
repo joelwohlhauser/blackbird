@@ -22,7 +22,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
-import { windowsKillJob } from "./windowsJob.ts";
+import { type WindowsKillJob, windowsKillJob } from "./windowsJob.ts";
 
 const AGENT_SLICE = "app-t3code-agents.slice";
 // Owns every agent slice and competes with the server's unit or scope under app.slice.
@@ -224,22 +224,23 @@ const unitName = (name: string, suffix: string) =>
 
 // A job is created only once the agent runs, so a unit that is never held costs nothing.
 function makeWindows(): AgentScopeShape {
-  const endJobByUnit = new Map<string, () => void>();
+  const jobs = new Map<string, WindowsKillJob>();
   return {
     ...AgentScope.defaultValue(),
     wrap: ({ command, args, name }) =>
       Effect.sync(() => ({ command, args, unit: unitName(name, "job") })),
     hold: (unit, pid) =>
       Effect.sync(() => {
-        if (endJobByUnit.has(unit)) return;
-        const endJob = windowsKillJob(pid);
-        if (endJob !== undefined) endJobByUnit.set(unit, endJob);
+        if (jobs.has(unit)) return;
+        const job = windowsKillJob(pid);
+        if (job !== undefined) jobs.set(unit, job);
       }),
+    windowsJobPids: (unit) => jobs.get(unit)?.pids() ?? [],
     stop: (unit) =>
       Effect.sync(() => {
-        const endJob = endJobByUnit.get(unit);
-        endJobByUnit.delete(unit);
-        endJob?.();
+        const job = jobs.get(unit);
+        jobs.delete(unit);
+        job?.stop();
       }),
   };
 }
@@ -272,6 +273,7 @@ export const make = Effect.gen(function* () {
   const hostEnvironment = yield* HostProcess.Environment;
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const { hasOtherLiveOwner } = yield* ProviderProcesses.ProviderProcesses;
+  const totalMemoryBytes = yield* HostProcess.TotalMemoryBytes;
   const ownedSlice = ownedAgentSlice(stateDir);
   const swarmSlice = ownedSwarmSlice(stateDir);
   const swarmThreads = new Set<string>();
@@ -455,7 +457,7 @@ export const make = Effect.gen(function* () {
         }
         const hostCpuCount = parseCpuListCount(procSelfStatus) ?? Math.max(1, NodeOS.cpus().length);
         return {
-          memoryBytes: Math.min(NodeOS.totalmem(), ancestorMemoryBytes),
+          memoryBytes: Math.min(totalMemoryBytes(), ancestorMemoryBytes),
           cpuCount: Math.max(0.1, Math.min(hostCpuCount, ancestorCpuCores)),
           hasSwap: hostHasSwap && ancestorAllowsSwap,
           ancestorPidsMax: Number.isFinite(ancestorPidsMax) ? ancestorPidsMax : null,
