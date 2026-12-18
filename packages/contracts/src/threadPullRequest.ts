@@ -101,9 +101,12 @@ export const ThreadPullRequestWatch = Schema.Struct({
   awaitingApproval: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** The agent was told checks await approval on this head, so later ones stay quiet. */
   approvalAnnounced: Schema.optional(Schema.Boolean),
+  /** Inclusive lower bound for late remarks. */
   remarksThrough: IsoDateTime,
   /** Reported remarks at remarksThrough, so late arrivals at that timestamp still count. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
+  /** Last reported version of each remark newer than the boundary. */
+  recentRemarks: Schema.optional(Schema.Record(TrimmedNonEmptyString, IsoDateTime)),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */

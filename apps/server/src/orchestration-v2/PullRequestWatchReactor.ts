@@ -28,6 +28,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
@@ -56,6 +57,7 @@ import {
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  remarksSince,
 } from "./pullRequestWatch.ts";
 
 /**
@@ -264,6 +266,7 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     (left.approvalAnnounced ?? false) === (right.approvalAnnounced ?? false) &&
     left.remarksThrough === right.remarksThrough &&
     left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
+    Equal.equals(left.recentRemarks, right.recentRemarks) &&
     left.conflicting === right.conflicting &&
     left.rebaseRequired === right.rebaseRequired &&
     left.mergeQueueRemovalId === right.mergeQueueRemovalId &&
@@ -815,9 +818,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       if (next && pending?.seen.has(cursor)) {
         pending = undefined;
       } else if (pending) {
-        const since = Math.min(
-          ...group.targets.map(({ watch }) => Date.parse(watch.remarksThrough)),
-        );
+        const since = Math.min(...group.targets.map(({ watch }) => remarksSince(watch)));
         for (const comment of page.comments) {
           if (Date.parse(comment.editedAt ?? comment.createdAt) >= since) {
             pending.comments.set(comment.id, comment);

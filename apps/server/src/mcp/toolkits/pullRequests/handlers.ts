@@ -836,8 +836,9 @@ const make = Effect.gen(function* () {
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
-    // Detail first: when the checkout's own push left its cached head behind, the read that
-    // refreshes it also clears the activity and diff read after it.
+    // Detail and conversation expire independently. A new read must refresh both, while
+    // cursor offsets refer to the previous read's lists.
+    if (cursor === undefined) yield* pullRequests.invalidate({ reference: ref });
     const detail = yield* git
       .pullRequestDetail({ cwd, reference: ref })
       .pipe(Effect.mapError(forgeFailure));

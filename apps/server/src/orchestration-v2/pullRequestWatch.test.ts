@@ -668,6 +668,28 @@ describe("evaluatePullRequestWatch", () => {
     ]);
   });
 
+  it("reports late remarks and edits once, including the watch's first second", () => {
+    const startedAt = "2026-10-02T12:00:00.253Z";
+    const initial = watch({ startedAt, remarksThrough: startedAt });
+    const previous = remark("reviewer", "2026-10-02T11:59:59Z");
+    const first = remark("reviewer", "2026-10-02T12:00:00Z");
+    const latest = remark("reviewer", "2026-10-02T12:01:30Z");
+    const baseline = evaluatePullRequestWatch(initial, detail(), [previous, first, latest]);
+    assert.deepEqual(baseline.changes, [{ kind: "remarks", remarks: [first, latest] }]);
+
+    const late = remark("reviewer", "2026-10-02T12:01:00Z");
+    const edited = { ...first, editedAt: "2026-10-02T12:01:10Z" };
+    const comments = [latest, late, edited];
+    const next = evaluatePullRequestWatch(baseline.next, detail(), comments);
+    assert.deepEqual(next.changes, [{ kind: "remarks", remarks: [late, edited] }]);
+    assert.deepEqual(evaluatePullRequestWatch(next.next, detail(), comments).changes, []);
+
+    const newer = remark("reviewer", "2026-10-02T12:04:00Z");
+    const advanced = evaluatePullRequestWatch(next.next, detail(), [newer]);
+    assert.deepEqual(advanced.next.recentRemarks, { [newer.id]: newer.createdAt });
+    assert.deepEqual(evaluatePullRequestWatch(advanced.next, detail(), comments).changes, []);
+  });
+
   it("reports edits after the watermark once and counts them toward the wake limit", () => {
     const old = remark("greptile[bot]", "2026-10-02T11:00:00Z");
     const watching = watch({
@@ -679,8 +701,7 @@ describe("evaluatePullRequestWatch", () => {
     const edited = { ...old, editedAt: "2026-10-02T12:06:00Z" };
     const report = evaluatePullRequestWatch(watching, detail(), [edited]);
     assert.deepEqual(report.changes, [{ kind: "remarks", remarks: [edited] }]);
-    assert.equal(report.next.remarksThrough, edited.editedAt);
-    assert.deepEqual(report.next.remarkIds, [old.id]);
+    assert.deepEqual(report.next.recentRemarks, { [old.id]: edited.editedAt });
     assert.isTrue(report.exhausted);
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), [edited]).changes, []);
     const late = { ...edited, id: "late" };
@@ -705,7 +726,7 @@ describe("evaluatePullRequestWatch", () => {
     ];
     const report = evaluatePullRequestWatch(watch(), detail(), comments);
     assert.deepEqual(report.changes, [{ kind: "remarks", remarks: [comments[1]!] }]);
-    assert.equal(report.next.remarksThrough, "2026-10-02T12:06:00Z");
+    assert.deepEqual(report.next.recentRemarks, { [comments[1]!.id]: comments[1]!.createdAt });
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 

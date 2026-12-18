@@ -1157,8 +1157,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         assert.include(wake?.text ?? "", "Twelfth reply.");
       }
       const watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
-      assert.equal(watch?.remarksThrough, remark.createdAt);
-      assert.deepEqual(watch?.remarkIds, [remark.id]);
+      assert.equal(watch?.recentRemarks?.[remark.id], remark.createdAt);
       assert.deepEqual(
         { headSha: watch?.headSha, failedChecks: watch?.failedChecks, wakes: watch?.wakes },
         { headSha: "abc1234def", failedChecks: ["lint"], wakes: 1 },

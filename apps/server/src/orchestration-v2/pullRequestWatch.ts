@@ -53,6 +53,14 @@ function isReviewAcknowledgement(remark: PullRequestComment): boolean {
   );
 }
 
+const REMARK_OVERLAP_MS = 2 * 60_000;
+
+export function remarksSince(watch: ThreadPullRequestWatch): number {
+  const since = Date.parse(watch.remarksThrough);
+  // GitHub timestamps comments to the second, even when the watch started mid-second.
+  return watch.remarksThrough === watch.startedAt ? Math.floor(since / 1_000) * 1_000 : since;
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
@@ -236,25 +244,36 @@ export function evaluatePullRequestWatch(
   }
 
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
-  const through = Date.parse(watch.remarksThrough);
-  const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
-  // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
-  const fresh = (remarks ?? []).filter((remark) => {
-    const at = Date.parse(activeAt(remark));
-    return (
-      (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
-      remark.author?.login.toLowerCase() !== own
-    );
-  });
-  const actionable = fresh.filter((remark) => !isReviewAcknowledgement(remark));
+  const since = remarksSince(watch);
+  const seen = new Map(Object.entries(watch.recentRemarks ?? {}));
+  const boundary = new Set(watch.remarkIds);
+  let cutoff = since;
+  const actionable: Array<PullRequestComment> = [];
+  for (const remark of remarks ?? []) {
+    const stamp = remark.editedAt ?? remark.createdAt;
+    const at = Date.parse(stamp);
+    const previous = seen.get(remark.id);
+    if (
+      !Number.isFinite(at) ||
+      at < since ||
+      (at === since && boundary.has(remark.id)) ||
+      (previous !== undefined && at <= Date.parse(previous)) ||
+      remark.author?.login.toLowerCase() === own
+    )
+      continue;
+    seen.set(remark.id, stamp);
+    cutoff = Math.max(cutoff, at - REMARK_OVERLAP_MS);
+    if (!isReviewAcknowledgement(remark)) actionable.push(remark);
+  }
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
-  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
-  const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
-  const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
-  const remarkIds = [
-    ...(latest === through ? watch.remarkIds : []),
-    ...atLatest.map((remark) => remark.id),
-  ];
+  const remarksThrough =
+    cutoff === since ? watch.remarksThrough : DateTime.formatIso(DateTime.makeUnsafe(cutoff));
+  if (cutoff > since) boundary.clear();
+  for (const [id, stamp] of seen) {
+    const at = Date.parse(stamp);
+    if (at === cutoff) boundary.add(id);
+    if (at <= cutoff) seen.delete(id);
+  }
 
   // Like a failed check, a conflict or rebase a push did not resolve is news for the new head.
   const toldConflict = !headMoved && watch.conflicting;
@@ -315,7 +334,8 @@ export function evaluatePullRequestWatch(
       awaitingApproval,
       approvalAnnounced,
       remarksThrough,
-      remarkIds,
+      remarkIds: [...boundary],
+      ...(seen.size > 0 && { recentRemarks: Object.fromEntries(seen) }),
       conflicting,
       rebaseRequired,
       mergeQueueRemovalId,

@@ -889,6 +889,29 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect("refreshes the conversation along with the checks on a new read", () =>
+      Effect.gen(function* () {
+        let cached: PullRequestActivity | undefined;
+        let current: PullRequestActivity = { ...activity, reviewThreads: [] };
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: () => Effect.succeed(detail),
+            activity: () => Effect.sync(() => (cached ??= current)),
+            invalidate: ({ reference }) =>
+              Effect.sync(() => {
+                if (reference?.number === 42) cached = undefined;
+              }),
+          },
+        });
+        expect((yield* harness.call("pull_request_read", {})).unresolvedThreads).toBe(0);
+        current = activity;
+        const result = yield* harness.call("pull_request_read", { include: ["checks", "threads"] });
+        expect(result.unresolvedThreads).toBe(1);
+        expect(result.conversation?.reviewThreads?.[0]?.id).toBe("open-thread");
+      }),
+    );
+
     it.effect("reads an Azure DevOps PR by number at its organization and project", () =>
       Effect.gen(function* () {
         const asked: Array<PullRequestRef> = [];
