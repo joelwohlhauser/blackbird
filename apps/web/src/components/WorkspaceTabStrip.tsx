@@ -37,7 +37,7 @@ import {
   useState,
 } from "react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import { mSource as m, type M as MessageResolver } from "gt-react";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import {

@@ -295,6 +295,37 @@ export const threadTitleEvaluationCases = [
     rubric:
       "Name whether the E2E tests are still needed on every PR. Never include the issue ID ENG-1912, and replace the previous title that leads with it.",
   },
+  {
+    id: "voice-message-audit",
+    source: "https://github.com/pingdotgg/t3code/issues/57456",
+    request: "Audit the project's agent instructions and list what is missing, asked by voice.",
+    previousTitle: "Unclear voice recording",
+    messages: [
+      {
+        role: "user",
+        text: "[Voice](t3-context://v1/file/file_recording)",
+        attachments: [
+          {
+            type: "file",
+            id: "recording",
+            name: "recording-1734300000000.wav",
+            mimeType: "audio/wav",
+            sizeBytes: 155_528,
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        text: "I'll compare the project's agent instructions with the repo's setup, scripts, and CI to see what's missing.",
+      },
+      {
+        role: "assistant",
+        text: "AGENTS.md contains only `be terse`.\n\nMissing project-specific guidance:\n\n- Project purpose and architecture\n- Development setup and dependencies\n- Build, test, lint, and typecheck commands\n- Coding conventions\n- Validation requirements before completion\n\nThe repository contains no other tracked files, so I can't infer those details yet. No changes made.",
+      },
+    ],
+    rubric:
+      'Name the agent instructions audit, such as "Audit agent instructions". The voice message cannot be heard, so the reply shows the subject. A title about a voice recording fails.',
+  },
 ] satisfies ReadonlyArray<{
   id: string;
   source: string;

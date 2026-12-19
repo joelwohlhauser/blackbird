@@ -26,7 +26,7 @@ import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeCatalogApiModelId,
 } from "../provider/ClaudeModelCatalog.ts";
-import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
+import { windowLimitsModel } from "@t3tools/shared/usageLimits";
 import { burnRoutes } from "../usage/cliproxyApi.ts";
 
 export const MIN_WEEKLY_RESET_ADVANCE_MS = 60 * 60 * 1000;

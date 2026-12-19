@@ -4,7 +4,7 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import type { IssueState } from "@t3tools/contracts";
 import { msg, part, plural } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { mSource as m, type M as MessageResolver } from "gt-react";
 import type { LinearIssuesStatus } from "../linear/linearIssues";
 
 export interface WorkspaceChatLike {

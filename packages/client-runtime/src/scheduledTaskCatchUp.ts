@@ -1,6 +1,6 @@
 import type { ScheduledTask } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { mFallback, msg, part, plural } from "gt-i18n";
+import { mSource, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 const local = (value: string | number) =>
@@ -28,7 +28,7 @@ const isSameDay = (a: DateTime.Zoned, b: DateTime.Zoned) => {
 export function formatScheduledTaskCatchUp(
   task: Pick<ScheduledTask, "lastRunAt" | "lastRunStatus" | "lastRunCatchUp">,
   now: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | null {
   const record = task.lastRunCatchUp;
   if (record === undefined || task.lastRunStatus === "never") return null;

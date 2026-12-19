@@ -6,14 +6,14 @@ import { AGENT_STOP_LABELS, diffAgentStops } from "../agentStopNotifications";
 import { useClientSettings } from "../hooks/useSettings";
 import { useThreadNotificationPreferences } from "../hooks/useThreadNotificationPreferences";
 import { isQuickChatsProject } from "../quickChats";
-import { useProjects, useThreadShells } from "../state/entities";
+import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { buildThreadRouteParams } from "../threadRoutes";
 
 // Only chats with the bell enabled notify while Blackbird is in the background.
 export function AgentStopNotifications() {
   const enabled = useClientSettings((settings) => settings.notifyWhenAgentStops);
   const [preferences] = useThreadNotificationPreferences();
-  const shells = useThreadShells();
+  const shells = useVisibleThreadShells();
   const projects = useProjects();
   const navigate = useNavigate();
   const seenStopKeysRef = useRef<ReadonlyMap<string, string | null> | null>(null);

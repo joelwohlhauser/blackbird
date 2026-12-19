@@ -18,7 +18,7 @@ const APP_BUNDLE_ID = isDevelopment
   ? `com.blackbird.app.dev.${devBundleIdSuffix || "local"}`
   : "com.blackbird.app";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["blackbird-dev"] : ["blackbird"];
-const LAUNCHER_VERSION = 21;
+const LAUNCHER_VERSION = 22;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
   "assets",

@@ -1,3 +1,4 @@
+import { useServerConfigs } from "../../state/entities";
 import {
   LINEAR_ISSUE_TRACKER,
   threadIssueKeyOf,
@@ -6,11 +7,11 @@ import {
 } from "@t3tools/contracts";
 import { useGT, useLocale, plural, part } from "gt-react";
 import { MessageSquareIcon } from "lucide-react";
-import type { MouseEvent } from "react";
+import { memo, type MouseEvent } from "react";
 
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { useQuietThreadShell, useServerConfigs } from "~/state/entities";
+import { useThreadIssueLinks } from "~/state/entities";
 import { useLinkedIssueDetail } from "~/state/issues";
 import { textDirection } from "~/textDirection";
 import { setThreadDetailsExpanded, useThreadDetailsExpanded } from "~/threadDetailsExpandedStore";
@@ -224,7 +225,8 @@ export function ThreadDetailsIssueRows({
   const expanded = useThreadDetailsExpanded(compact ? threadRef : null, "issues");
   const row = (link: ThreadIssueLink) => (
     <LinkedIssueRow
-      key={threadIssueKeyOf(link)}
+      // Legacy threads can hold one issue under two key spellings until it is unlinked.
+      key={`${threadIssueKeyOf(link)}\u0000${link.key}`}
       link={link}
       threadRef={threadRef}
       compact={compact}
@@ -251,7 +253,13 @@ export function ThreadDetailsIssueRows({
   );
 }
 
-export function ThreadDetailsThreadIssueRows({ threadRef }: { threadRef: ScopedThreadRef }) {
-  const links = useQuietThreadShell(threadRef)?.issues ?? [];
-  return <ThreadDetailsIssueRows links={links} threadRef={threadRef} />;
-}
+// Panel parents re-render on every shell and config change; only the issue links matter here.
+export const ThreadDetailsThreadIssueRows = memo(
+  function ThreadDetailsThreadIssueRows({ threadRef }: { threadRef: ScopedThreadRef }) {
+    const links = useThreadIssueLinks(threadRef);
+    return <ThreadDetailsIssueRows links={links} threadRef={threadRef} />;
+  },
+  (previous, next) =>
+    previous.threadRef.environmentId === next.threadRef.environmentId &&
+    previous.threadRef.threadId === next.threadRef.threadId,
+);

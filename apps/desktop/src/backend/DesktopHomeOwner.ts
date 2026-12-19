@@ -114,7 +114,7 @@ const isSshLaunchedServe = (pid: number) =>
   );
 
 /**
- * A server that a T3 Code app on another machine launched over SSH, recorded as `managed`
+ * A server that a Blackbird app on another machine launched over SSH, recorded as `managed`
  * under `<home>/ssh-launch/<key>/`. A newer one may have migrated the database past this app.
  */
 const isYieldingSshServer = Effect.fn("DesktopHomeOwner.isYieldingSshServer")(function* (
@@ -148,7 +148,7 @@ const isYieldingSshServer = Effect.fn("DesktopHomeOwner.isYieldingSshServer")(fu
 });
 
 /**
- * Stops a server that another machine's T3 Code app launched over SSH on this home, so this app
+ * Stops a server that another machine's Blackbird app launched over SSH on this home, so this app
  * can own it. That app restarts its server through the launch script, which waits on the launch
  * lock held here until this app's backend owns the home, and then adopts that backend instead.
  */
@@ -183,7 +183,7 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
       return false;
     }
 
-    yield* Effect.logInfo("stopping a server launched over SSH to use this T3 home", owner.value);
+    yield* Effect.logInfo("stopping a server launched over SSH to use this home", owner.value);
     yield* Effect.try({
       try: () => process.kill(owner.value.pid, "SIGTERM"),
       catch: () => undefined,
@@ -220,14 +220,26 @@ export const awaitHomeAvailable = Effect.fn("DesktopHomeOwner.awaitHomeAvailable
   return true;
 });
 
-export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
-  Option.match(owner, {
-    onNone: () =>
-      m(
+/**
+ * For a home whose owner is unknown. `baseDir` is the T3 home itself (not its `userdata`), or null
+ * when the backend's home is not known here, as for a WSL distro without an absolute T3CODE_HOME.
+ */
+export const unknownHomeOwnerMessage = (baseDir: string | null): string =>
+  baseDir === null
+    ? m(
         msg(
           "Another Blackbird server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server, or run `blackbird service uninstall` and optionally reinstall with `blackbird service install`, passing `--base-dir` with the service's home to each command. Then reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.",
         ),
-      ),
+      )
+    : m(
+        msg`Another Blackbird server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server, or run \`blackbird service uninstall\` and optionally reinstall with \`blackbird service install\`, passing \`${{ flag: `--base-dir "${baseDir}"` }}\` to each command. Then reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
+      );
+
+/** `baseDir` is the T3 home itself, not its `userdata` state directory. */
+export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, baseDir: string): string => {
+  const uninstallCommand = `blackbird service uninstall --base-dir "${baseDir}"`;
+  return Option.match(owner, {
+    onNone: () => unknownHomeOwnerMessage(baseDir),
     onSome: (owner) => {
       const variables = {
         pid: String(owner.pid),
@@ -237,10 +249,10 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
       if (owner.serviceManaged) {
         return owner.serverVersion
           ? m(
-              msg`The Blackbird background service is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`blackbird service uninstall\`, passing \`--base-dir\` with this home, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
+              msg`The Blackbird background service is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
             )
           : m(
-              msg`The Blackbird background service is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`blackbird service uninstall\`, passing \`--base-dir\` with this home, and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
+              msg`The Blackbird background service is using this home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen Blackbird. You can also set a separate T3CODE_HOME and pair with the running server.`,
             );
       }
       return owner.serverVersion
@@ -252,3 +264,4 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
           );
     },
   });
+};

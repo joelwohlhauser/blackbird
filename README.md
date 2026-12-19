@@ -183,6 +183,8 @@ the environment's own Linear connection.
 
 ### Composer and agent controls
 
+Type `:skill-name` to insert a local skill's instructions into your draft. You can edit the text before sending. Use `$` to invoke a skill by name.
+
 In **Settings → Voice**, turn on **Raw audio** to send a recording directly to a model that accepts audio. Other models still get a transcript.
 
 Images, videos, voice notes, pasted text, and file-only messages keep distinct attachment cards in the conversation. When a provider reaches its usage limit, configured load balancing can choose an available provider. Stop completes even when the provider does not cooperate, with force stop available for a stuck agent.

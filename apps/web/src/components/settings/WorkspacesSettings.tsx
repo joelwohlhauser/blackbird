@@ -29,7 +29,7 @@ import {
   usePrimaryEnvironmentId,
   type EnvironmentPresentation,
 } from "../../state/environments";
-import { useProjects, useThreadShells } from "../../state/entities";
+import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useKnownTerminalSessions } from "../../state/terminalSessions";
@@ -225,7 +225,7 @@ export function WorkspacesSettingsPanel() {
         }),
   );
 
-  const activeChats = useThreadShells().filter(
+  const activeChats = useVisibleThreadShells().filter(
     (thread) => thread.environmentId === effectiveEnvironmentId,
   );
   const archivedChats = archivedSnapshots.flatMap(({ snapshot }) =>

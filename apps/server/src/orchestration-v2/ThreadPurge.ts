@@ -90,6 +90,7 @@ const LEGACY_TABLES = [
 ] as const;
 
 const THREAD_TABLES = [
+  "home_widgets",
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
   "orchestration_v2_projection_messages",

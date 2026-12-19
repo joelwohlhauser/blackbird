@@ -164,6 +164,10 @@ const seedThread = Effect.fn(function* (input: {
     lineage: { parentThreadId: input.parentThreadId },
   });
   yield* sql`
+    INSERT INTO home_widgets (widget_id, title, elements_json, thread_id, created_at, updated_at)
+    VALUES (${input.threadId}, 'Widget', '[]', ${input.threadId}, ${now}, ${now})
+  `;
+  yield* sql`
     INSERT INTO orchestration_v2_projection_threads (
       thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
       created_at, updated_at, deleted_at, payload_json
@@ -333,6 +337,7 @@ it.effect("purges a deleted thread with its subagent and leaves other threads al
     for (const threadId of [parent, child]) {
       assert.strictEqual(yield* rowCount("orchestration_events", "stream_id", threadId), 0);
       for (const table of [
+        "home_widgets",
         "orchestration_v2_projection_threads",
         "orchestration_v2_projection_messages",
         "orchestration_v2_projection_provider_threads",
@@ -343,6 +348,7 @@ it.effect("purges a deleted thread with its subagent and leaves other threads al
         assert.strictEqual(yield* rowCount(table, "thread_id", threadId), 0, table);
       }
     }
+    assert.strictEqual(yield* rowCount("home_widgets", "thread_id", other), 1);
     assert.strictEqual(yield* rowCount("orchestration_events", "stream_id", other), 2);
     assert.strictEqual(
       yield* rowCount("orchestration_v2_projection_threads", "thread_id", other),

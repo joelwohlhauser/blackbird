@@ -1,6 +1,7 @@
+import type { MessageResolver } from "~/i18n/messages";
 import { useNavigate } from "@tanstack/react-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m, type MessageResolver } from "~/i18n/messages";
+
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -353,7 +354,7 @@ export function PreviewView({
         title: gt`Could not open this address`,
         description: isPreviewUrlNormalizationError(error)
           ? gt`Enter an http or https URL.`
-          : (thrownErrorMessage(error, m) ?? gt`An error occurred.`),
+          : (thrownErrorMessage(error, messages) ?? gt`An error occurred.`),
       });
     }
   };
@@ -373,7 +374,7 @@ export function PreviewView({
         title: gt`Could not open this address`,
         description: isPreviewUrlNormalizationError(error)
           ? gt`Enter an http or https URL.`
-          : (thrownErrorMessage(error, m) ?? gt`An error occurred.`),
+          : (thrownErrorMessage(error, messages) ?? gt`An error occurred.`),
       });
     }
   };
@@ -399,7 +400,7 @@ export function PreviewView({
       toastManager.add({
         type: "error",
         title: gt`Unable to change the browser tab`,
-        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
       return;
     }
@@ -564,7 +565,7 @@ export function PreviewView({
       toastManager.add({
         type: "error",
         title: gt`Unable to move the browser tab`,
-        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
       return;
     }
@@ -637,7 +638,7 @@ export function PreviewView({
       toastManager.add({
         type: "error",
         title: gt`Unable to update popped-out preview`,
-        description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
     });
   };
@@ -675,7 +676,7 @@ export function PreviewView({
       if (artifact.blob === undefined || artifact.sizeBytes > maxBytes) {
         return "error" in limit
           ? limit.error
-          : fileAttachmentTooLargeMessage(name, artifact.blob ? maxBytes : readableBytes, m);
+          : fileAttachmentTooLargeMessage(name, artifact.blob ? maxBytes : readableBytes, messages);
       }
       if (composerRef?.current?.getAttachmentTargetKey() !== draftKey) return wrongChat;
       file = new File([artifact.blob], name, { type: artifact.mimeType });
@@ -686,13 +687,12 @@ export function PreviewView({
     return (await staging) ? null : gt`The chat isn't ready to accept input right now.`;
   };
 
-  const showSavedCaptureToast = (
+  const showSavedRecordingToast = (
     bridge: NonNullable<typeof previewBridge>,
     captureThreadRef: ScopedThreadRef,
-    kind: "screenshot" | "recording",
     artifact: SavedCaptureArtifact,
   ) => {
-    const savedTitle = kind === "screenshot" ? gt`Screenshot saved` : gt`Recording saved`;
+    const savedTitle = gt`Recording saved`;
     let attaching = false;
     let pathCopied = false;
     // Changed only by an outcome; the Copy path label resets without touching it.
@@ -741,7 +741,7 @@ export function PreviewView({
       renderCaptureToast();
     };
     const failureDescription = (error: unknown) =>
-      thrownErrorMessage(error, m) ?? gt`An error occurred.`;
+      thrownErrorMessage(error, messages) ?? gt`An error occurred.`;
 
     function attachToChat() {
       if (attaching) return;
@@ -765,10 +765,7 @@ export function PreviewView({
       const reportCopyFailure = (description: string) =>
         toastManager.add({
           type: "error",
-          title:
-            kind === "screenshot"
-              ? gt`Unable to copy screenshot path`
-              : gt`Unable to copy recording path`,
+          title: gt`Unable to copy recording path`,
           description,
         });
       if (!navigator.clipboard?.writeText) {
@@ -798,13 +795,13 @@ export function PreviewView({
     if (recordingRuntimeTabId) {
       void stopBrowserRecording(recordingRuntimeTabId).then(
         (artifact) => {
-          if (artifact) showSavedCaptureToast(bridge, captureThreadRef, "recording", artifact);
+          if (artifact) showSavedRecordingToast(bridge, captureThreadRef, artifact);
         },
         (error) => {
           toastManager.add({
             type: "error",
             title: gt`Unable to stop recording`,
-            description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
           });
         },
       );
@@ -812,7 +809,7 @@ export function PreviewView({
     }
     if (record) {
       void startBrowserRecording(runtimeTabId, threadRef, tabId).catch((error) => {
-        const description = thrownErrorMessage(error, m) ?? gt`An error occurred.`;
+        const description = thrownErrorMessage(error, messages) ?? gt`An error occurred.`;
         if (isBrowserRecordingStartCancelledError(error)) return;
         toastManager.add({
           type: "error",
@@ -825,7 +822,7 @@ export function PreviewView({
     void bridge.captureScreenshot(runtimeTabId).then(
       (artifact) => {
         const RevealIcon = revealInFileExplorerIcon(navigator.platform);
-        const captureThreadRef = threadRef;
+        const savedTitle = gt`Screenshot saved`;
         let pathCopied = false;
         let imageCopied = false;
         let pasteState: "idle" | "pasting" | "pasted" = "idle";
@@ -881,7 +878,7 @@ export function PreviewView({
 
         const updateScreenshotToast = (
           type: "success" | "error" = "success",
-          title = gt`Screenshot saved`,
+          title = savedTitle,
           description?: string,
         ) => {
           toastManager.update(toastId, screenshotToast(type, title, description));
@@ -910,7 +907,7 @@ export function PreviewView({
               updateScreenshotToast(
                 "error",
                 gt`Unable to copy screenshot path`,
-                thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
               );
             },
           );
@@ -930,7 +927,7 @@ export function PreviewView({
               updateScreenshotToast(
                 "error",
                 gt`Unable to copy screenshot`,
-                thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
               );
             },
           );
@@ -952,7 +949,7 @@ export function PreviewView({
             updateScreenshotToast(
               "error",
               gt`Unable to paste screenshot`,
-              thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+              thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
             );
             return;
           }
@@ -976,13 +973,13 @@ export function PreviewView({
           dispatchSnapShotComposerFocus();
         };
 
-        toastId = toastManager.add(screenshotToast("success", gt`Screenshot saved`));
+        toastId = toastManager.add(screenshotToast("success", savedTitle));
       },
       (error) => {
         toastManager.add({
           type: "error",
           title: gt`Unable to capture screenshot`,
-          description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
         });
       },
     );

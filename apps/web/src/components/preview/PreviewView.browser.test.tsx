@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   recordingRuntimeTabId: null as string | null,
   recordVisitForThread: vi.fn(),
   captureScreenshot: vi.fn(),
+  attachScreenshot: vi.fn(),
   stopBrowserRecording: vi.fn(),
   readArtifact: vi.fn(async (_path: string) => new Uint8Array([1, 2, 3])),
 }));
@@ -54,6 +55,10 @@ const STUB_BROWSER_DEFAULTS = {
   profiles: BUILT_IN_BROWSER_PROFILES,
   profileId: DEFAULT_BROWSER_PROFILE_ID,
 };
+
+vi.mock(import("./attachBrowserScreenshot"), () => ({
+  attachBrowserScreenshotToChat: mocks.attachScreenshot,
+}));
 
 // The desktop bridge only exists inside Electron; the view reads it once at import.
 vi.mock(import("./previewBridge"), async (original) => ({
@@ -272,16 +277,32 @@ describe("PreviewView", () => {
       </ComposerHandleContext>,
     );
 
-  it.each([
-    { kind: "screenshot", capture: "Capture screenshot", saved: "Screenshot saved" },
-  ] as const)("stages a saved $kind in its chat from Attach to chat", async (capture) => {
+  it("pastes the screenshot into the chat that captured it", async () => {
     setup();
-    const artifact = savedCapture(capture.kind);
+    const artifact = savedCapture("screenshot");
+    mocks.attachScreenshot.mockResolvedValue({ kind: "thread", threadRef: TEST_THREAD_REF });
+    await using _screen = await renderWithComposer({});
+    await userEvent.click(page.getByRole("button", { name: "Capture screenshot" }));
+    await expect.element(page.getByText("Screenshot saved")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Copy image" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Paste in chat" }));
+    await expect.element(page.getByRole("button", { name: "Pasted" })).toBeVisible();
+    expect(mocks.attachScreenshot).toHaveBeenCalledWith(
+      expect.any(Function),
+      artifact,
+      TEST_THREAD_REF,
+    );
+  });
+
+  it("stages a saved recording in its chat from Attach to chat", async () => {
+    setup();
+    const artifact = savedCapture("recording");
     const attachFilesToThread = vi.fn(async (_threadRef: unknown, _files: File[]) => true);
     const attachmentLimitFor = vi.fn(() => ({ maxBytes: 1024 }));
     await using _screen = await renderWithComposer({ attachFilesToThread, attachmentLimitFor });
-    await userEvent.click(page.getByRole("button", { name: capture.capture }));
-    await expect.element(page.getByText(capture.saved)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Stop recording" }));
+    await expect.element(page.getByText("Recording saved")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Copy image" })).not.toBeInTheDocument();
     await userEvent.click(page.getByRole("button", { name: "Attach to chat" }));

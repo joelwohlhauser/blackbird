@@ -11,10 +11,7 @@ import { offerImport } from "./DesktopConversationImport.ts";
 
 const dialogFor = (responses: number[], prompts: Electron.MessageBoxOptions[]) =>
   ElectronDialog.ElectronDialog.of({
-    pickFolder: () => Effect.die("unexpected folder picker"),
-    pickFiles: () => Effect.die("unexpected file picker"),
-    showErrorBox: () => Effect.die("unexpected error box"),
-    showMessageBoxSync: () => Effect.die("unexpected sync message box"),
+    ...ElectronDialog.make,
     showMessageBox: (options) =>
       Effect.sync(() => {
         prompts.push(options);

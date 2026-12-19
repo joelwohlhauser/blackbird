@@ -318,44 +318,14 @@ Type `/` for commands or `$` to add a skill from the selected environment and
 provider. On mobile, both are also available before starting a thread on
 **New task**.
 
-The slash menu also includes skills unless you turn off **Settings → Chat →
-Show skills in slash menu**, under Advanced. Only skills enabled for the provider are listed.
+Type `:skill-name` to use the same skill picker as a text expander on web, desktop, or mobile. Choosing a local skill inserts its instructions into your draft, without the YAML metadata. Edit or remove the text before sending; the skill file stays available for reuse. Unreadable or truncated files leave your draft unchanged. Remote-only skills still use `$` invocation.
 
-After you add or change skills, plugins, or MCP servers, use **Restart agent
-session** in the command palette on web and desktop. The conversation continues,
-and your next message starts the agent again with the new setup.
-
-Provider commands must start the message to run. T3 Code commands such as
-`/model` and skill mentions work on any line.
-
-## Shared skills and instructions
-
-**Settings → Skills** decides which skills every agent on an environment can use. Choose one environment first; each machine keeps its own sources, and `~` in a folder means that machine's home folder.
-
-Blackbird provides its own autopilot skills (shape, build, ship) together with instructions that tell every agent session when to use them. Switch **Autopilot** off to remove both. Blackbird also provides, when `playwright-cli` is installed, the Playwright CLI skill. Add your own sources below them. A source is a folder or git checkout with `skills/<name>/SKILL.md` and optionally an `AGENTS.md`. Leave the folder empty and enter a git remote to have Blackbird clone it for you.
-
-- **Git sync**: **Pull only** fast-forwards the checkout. **Two-way sync** also commits your local edits as `sync(<host>): <time>` and pushes them. Git sync only runs on a folder that is the root of its own checkout, and a checkout in the middle of a merge or rebase is skipped until you resolve it.
-- **Instructions**: **Add AGENTS.md to every session** gives every agent that file on top of its own instructions. **Use AGENTS.md as global instructions** links it as `~/.codex/AGENTS.md` and `~/.gemini/AGENTS.md`, and its `CLAUDE.md` as `~/.claude/CLAUDE.md`. Only one source can do this.
-- Each skill is linked into `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills` and `~/.gemini/config/skills`. Switch a skill off to remove its links everywhere. When two sources have a skill with the same name, the first one wins and the page lists the other as a conflict.
-- Blackbird only replaces or removes links it created. A file, folder or link you made yourself is listed as a conflict and left alone.
-
-Sources sync about once a minute and right after you change them; **Sync now** runs a sync immediately. A running agent sees new skills after **Restart agent session**.
-
-Send `/compact` in an existing conversation to reduce context usage when the
-provider supports it.
-
-Send `/clear` on its own, or pick it from the slash menu, to start a fresh session
-in the same thread. Your next message goes to a new provider session that doesn't see the
-earlier messages, and the thread marks where it began with **New session**.
-Earlier messages and diffs stay in the thread. Dismiss the notice above the
-composer to keep the current session instead.
-
-On web and desktop, turn on **Context window** in **Settings → Appearance →
-Thread details** to see context usage in the thread details card. It appears
-once the provider reports usage.
-
-Claude instances can also compact idle threads for you. See
-[compact long conversations](./providers-claude.md#compact-long-conversations).
+- Skills also appear in the `/` menu unless you disable **Settings → Chat → Show skills in slash menu** (under Advanced).
+- Provider commands must start the message; T3 Code commands (like `/model`) and `$` skills work on any line.
+- `/compact` reduces context usage when supported by the provider.
+- `/clear` starts a fresh provider session in the same thread (earlier messages and diffs stay visible above a **New session** divider).
+- After adding or changing skills, plugins, or MCP servers, run **Restart agent session** from the command palette so your next message picks up the new config.
+- Turn on **Settings → Appearance → Thread details → Context window** to view reported context usage. For automatic idle compaction on Claude, see [compact long conversations](./providers-claude.md#compact-long-conversations).
 
 ## Goals
 

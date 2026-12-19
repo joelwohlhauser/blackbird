@@ -426,6 +426,7 @@ export function NewTabPage(props: {
       data-workspace-focus-default
       tabIndex={0}
       onKeyDown={handleKeyDown}
+      role="group"
       aria-label={gt`Open a surface`}
       data-surface-launcher-keys={
         isOpen ? availableActions.map((action) => action.shortcut).join("") : undefined

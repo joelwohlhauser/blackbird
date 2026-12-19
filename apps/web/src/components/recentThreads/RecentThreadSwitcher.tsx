@@ -60,11 +60,7 @@ import {
   type SwitcherResult,
 } from "./recentThreadSwitcher.logic";
 import { recentThreadList } from "./recentThreadVisits.logic";
-import {
-  readThreadVisits,
-  recordThreadVisit,
-  setRecentThreadSwitcherOpen,
-} from "./recentThreadVisitsStore";
+import { readThreadVisits, recordThreadVisit } from "./recentThreadVisitsStore";
 
 const SHOW_DELAY_MS = 200;
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
@@ -121,7 +117,6 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
 
   const apply = (result: SwitcherResult, now = view?.now ?? "") => {
     view = result.state === null ? null : { open: result.state, now };
-    setRecentThreadSwitcherOpen(view !== null);
     for (const listener of listeners) listener();
     if (view === null) {
       clearTimeout(showTimer ?? undefined);

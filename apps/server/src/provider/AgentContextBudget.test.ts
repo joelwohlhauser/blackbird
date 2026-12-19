@@ -26,6 +26,7 @@ import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
+import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as WorktreeLifecycle from "../git/WorktreeLifecycle.ts";
@@ -206,6 +207,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   BoardStore.layer.pipe(Layer.provide(BoardSqlite.layerMemory)),
   DocumentText.layer,
   EnvironmentThemeService.layer,
+  HomeWidgets.layer,
   HostResources.layer,
   ProjectStore.layer,
   ProjectionStoreV2.layer,

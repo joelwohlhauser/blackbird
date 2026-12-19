@@ -490,6 +490,7 @@ export const swarmAntigravityProfile = Effect.fn("swarmAntigravityProfile")(func
       cwd,
       userHome,
       profileDirectory: profile.geminiHome,
+      expandsHome: false,
     });
     const [folder] = antigravityUserSkillDirectories(path, geminiHome);
     yield* fs.makeDirectory(folder, { recursive: true });

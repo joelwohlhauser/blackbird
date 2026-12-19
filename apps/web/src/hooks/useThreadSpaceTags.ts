@@ -5,7 +5,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
+import { mSource as m } from "gt-react";
 import { spaceTag, staleSpaceTags, useDraftSpaces, useSentThreadSpaces } from "../sidebarSpaces";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";

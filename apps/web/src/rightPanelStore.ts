@@ -11,12 +11,10 @@ import {
   type PreviewSessionSnapshot,
   type SwarmId,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
-import { m } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -49,7 +47,7 @@ const RIGHT_PANEL_KINDS = [
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
-export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code";
+export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "artifacts";
 
 export type FileTabMode = "preview" | "kept";
 
@@ -310,7 +308,7 @@ interface RightPanelStoreState {
     environmentId: string,
     device: Pick<DeviceTabTarget, "hostId" | "deviceId">,
   ) => void;
-  renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
+  renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string, fallback: string) => void;
   openFile: (
     ref: ScopedThreadRef,
     relativePath: string,
@@ -1561,17 +1559,14 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           return byThreadKey === state.byThreadKey ? state : { byThreadKey };
         });
       },
-      renameDevice: (ref, surfaceId, title) =>
+      renameDevice: (ref, surfaceId, title, fallback) =>
         set((state) => ({
           ...userAction(state, scopedThreadKey(ref), (current) => {
             const rename = (surface: RightPanelSurface): RightPanelSurface =>
               surface.id === surfaceId && surface.kind === "device"
                 ? {
                     ...surface,
-                    title:
-                      title.trim() ||
-                      surface.target?.name ||
-                      m(msg({ context: "a simulator or emulator" })`Device`),
+                    title: title.trim() || surface.target?.name || fallback,
                   }
                 : surface;
             return {

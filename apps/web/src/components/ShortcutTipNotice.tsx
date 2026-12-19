@@ -4,7 +4,7 @@ import { KeyboardIcon } from "lucide-react";
 
 import { getClientSettings, persistClientSettingsPatch } from "../hooks/useSettings";
 import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
-import { m } from "../i18n/messages";
+import { mSource as m } from "gt-react";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   availableShortcutTips,

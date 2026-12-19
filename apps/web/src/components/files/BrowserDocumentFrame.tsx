@@ -26,6 +26,7 @@ import {
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  htmlRenderHeightFollower,
   htmlRenderResult,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
@@ -44,6 +45,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -52,9 +54,10 @@ import {
 } from "react";
 import { msg } from "gt-react";
 import { isElectron } from "~/env";
-import { m } from "~/i18n/messages";
+import { mSource as m } from "gt-react";
 import { Button } from "~/components/ui/button";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
+import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 import type { PdfViewState } from "./PdfViewer";
 
 import { useOpenLink } from "~/browser/useOpenLink";
@@ -377,6 +380,7 @@ interface WatchedFilePreviewEntry {
   readonly relativePath: string;
   lastSnapshot: string | null;
 }
+const savedScrolls = createPositionMemory<FilePreviewScroll>();
 
 const popoutPosters = new WeakMap<Window, (target: Window, message: unknown) => void>();
 
@@ -444,9 +448,12 @@ function FileDocument(props: {
   const watchersRef = useRef<Map<Window, Map<string, WatchedFilePreviewEntry>>>(new Map());
   const writeSeqByTargetRef = useRef<Map<string, number>>(new Map());
   const [watcherCount, setWatcherCount] = useState(0);
+  const positionKey = useContext(PreviewPositionKey);
   // The page reports its scroll position (see FILE_PREVIEW_SCROLL_SCRIPT); the next revision
-  // scrolls there before it is uncovered.
-  const scroll = useRef<FilePreviewScroll | null>(null);
+  // scrolls there before it is uncovered, and a remount scrolls there once its page loads.
+  const [saved] = useState(() => savedScrolls.get(positionKey) ?? null);
+  const scroll = useRef(saved);
+  const restoreOnLoad = useRef(saved);
   // Two frames let the browser paint the incoming page before it is uncovered.
   const reveal = (revision: FileDocumentRevision) =>
     view.requestAnimationFrame(() =>
@@ -748,7 +755,10 @@ function FileDocument(props: {
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
-      if (event.source === shownFrame.current?.contentWindow) scroll.current = position;
+      if (event.source === shownFrame.current?.contentWindow) {
+        scroll.current = position;
+        if (positionKey) savedScrolls.set(positionKey, position);
+      }
       return;
     }
     if (
@@ -886,13 +896,14 @@ function FileDocument(props: {
                 if (page !== null) {
                   postMessageFrom(view, page, htmlRenderThemeMessage(theme));
                 }
-                if (revision !== next) return;
-                if (scroll.current === null) {
-                  reveal(revision);
+                const restore = revision === next ? scroll.current : restoreOnLoad.current;
+                restoreOnLoad.current = null;
+                if (restore === null) {
+                  if (revision === next) reveal(revision);
                   return;
                 }
                 if (page !== null) {
-                  postMessageFrom(view, page, filePreviewRestoreScrollMessage(scroll.current));
+                  postMessageFrom(view, page, filePreviewRestoreScrollMessage(restore));
                 }
               }}
             />
@@ -926,6 +937,7 @@ export function HtmlRenderDocument(props: {
   );
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  const [followHeight] = useState(htmlRenderHeightFollower);
   const postTheme = () => {
     frameRef.current?.contentWindow?.postMessage(htmlRenderThemeMessage(theme), "*");
   };
@@ -1040,7 +1052,7 @@ export function HtmlRenderDocument(props: {
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
-      props.onContentHeight?.(height);
+      props.onContentHeight?.(followHeight(height, event.timeStamp));
       return;
     }
     if (frame.ownerDocument.activeElement !== frame) return;

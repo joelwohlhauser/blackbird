@@ -16,12 +16,18 @@ import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   reconcileMountedTerminalThreadIds,
 } from "../ChatView.logic";
-import { PersistentThreadTerminalDrawer } from "../PersistentThreadTerminals";
+import {
+  PersistentThreadTerminalDrawer,
+  type PersistentTerminalLaunchContext,
+} from "../PersistentThreadTerminals";
 
 interface ChatTerminalDrawersProps {
   readonly activeThreadKey: string | null;
   readonly activeTerminalOpen: boolean;
   readonly composerHeight: number;
+  readonly launchContext: PersistentTerminalLaunchContext | null;
+  readonly onTerminalOpenChange: (open: boolean) => void;
+  readonly toggleShortcutLabel: string | undefined;
   readonly splitShortcutLabel: string | undefined;
   readonly splitVerticalShortcutLabel: string | undefined;
   readonly newShortcutLabel: string | undefined;
@@ -91,6 +97,9 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
       threadId={mountedThreadRef.threadId}
       visible={mountedThreadKey === activeThreadKey && props.activeTerminalOpen}
       composerHeight={mountedThreadKey === activeThreadKey ? props.composerHeight : 0}
+      launchContext={mountedThreadKey === activeThreadKey ? props.launchContext : null}
+      onTerminalOpenChange={props.onTerminalOpenChange}
+      toggleShortcutLabel={props.toggleShortcutLabel}
       splitShortcutLabel={props.splitShortcutLabel}
       splitVerticalShortcutLabel={props.splitVerticalShortcutLabel}
       newShortcutLabel={props.newShortcutLabel}

@@ -334,7 +334,7 @@ it.effect("synthesizes Gemini TTS SSE PCM into MP3 using the environment's key",
       expect(upstream).not.toHaveBeenCalled();
 
       yield* service.setKey("gemini", Redacted.make("gemini-key"));
-      expect(yield* service.configured).toMatchObject({ gemini: true });
+      expect(yield* service.configured()).toMatchObject({ gemini: true });
       expect(yield* service.synthesisModels("gemini")).toMatchObject({
         apiKeyProvider: "gemini",
         defaultModel: "gemini-3.1-flash-tts-preview",
