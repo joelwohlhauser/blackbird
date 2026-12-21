@@ -737,7 +737,7 @@ const make = Effect.gen(function* () {
     if (extractSwarmIdFromTags(shell.tags ?? []) !== swarm.id) return false;
     // Forks and user side chats inherit tags from the source thread, and local
     // delegate_task children carry forkedFrom (handled by DelegatedTaskQuestionReactor).
-    if (shell.lineage.relationshipToParent !== "subagent" || shell.lineage.sideChat === true) {
+    if (shell.lineage?.relationshipToParent !== "subagent" || shell.lineage?.sideChat === true) {
       return false;
     }
     if (shell.forkedFrom !== null && shell.forkedFrom !== undefined) {
@@ -745,6 +745,31 @@ const make = Effect.gen(function* () {
     }
     return true;
   };
+
+  const ensureSwarmWorkerRuntimeMode = Effect.fn(
+    "SwarmRuntimeService.ensureSwarmWorkerRuntimeMode",
+  )(function* (swarm: SwarmRecord, shell: OrchestrationV2ThreadShell) {
+    if (!isManagedSwarmChild(swarm, shell) || hasSwarmAdvisorTag(shell.tags)) return;
+    // Older swarms inherited the root's mode, which left workers in an approval-gated mode after
+    // the swarm default changed. Preserve an explicit approval-required worker setting.
+    if (shell.runtimeMode === "full-access" || shell.runtimeMode === "approval-required") return;
+    yield* threads
+      .dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make(`swarm:worker-runtime-mode:${yield* random.uuidV4()}`),
+        threadId: shell.id,
+        runtimeMode: "full-access",
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("SwarmRuntimeService failed to normalize worker runtime mode", {
+            swarmId: swarm.id,
+            threadId: shell.id,
+            cause,
+          }),
+        ),
+      );
+  });
 
   type SwarmChildKind = "worker" | "advisor";
 
@@ -2280,6 +2305,9 @@ const make = Effect.gen(function* () {
           ),
         });
         yield* setSwarmRunningTag(swarm.rootThreadId, true);
+        for (const shell of yield* listSwarmShells(swarm)) {
+          yield* ensureSwarmWorkerRuntimeMode(swarm, shell);
+        }
         yield* syncTightestComputeLimits();
         yield* Ref.update(heartbeatWatermarkRef, (current) => {
           const existing = current.get(swarm.id);
@@ -4068,6 +4096,7 @@ const make = Effect.gen(function* () {
           for (const shell of shells) {
             yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
             if (isManagedSwarmChild(swarm, shell)) {
+              yield* ensureSwarmWorkerRuntimeMode(swarm, shell);
               const childKind = classifySwarmChild(shell.tags);
               if (shouldAutoResolveSwarmQuestion(swarm, childKind)) {
                 const records = yield* threads

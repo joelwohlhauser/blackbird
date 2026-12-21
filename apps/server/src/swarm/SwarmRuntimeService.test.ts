@@ -474,6 +474,15 @@ function makeRuntimeHarness(options?: {
                 );
               }
             }
+            if (cmd.type === "thread.runtime-mode.set") {
+              yield* Ref.update(shellsRef, (list) =>
+                list.map((t) =>
+                  t.id === cmd.threadId
+                    ? ({ ...t, runtimeMode: cmd.runtimeMode } as OrchestrationV2ThreadShell)
+                    : t,
+                ),
+              );
+            }
             if (cmd.type === "thread.tag.set") {
               yield* Ref.update(tagsDispatchedRef, (arr) => [...arr, cmd.tag]);
               yield* Ref.update(tagEventsRef, (arr) => [
@@ -1119,6 +1128,75 @@ it.effect("syncs SWARM_RUNNING_TAG across control transitions and startup rehydr
     assert.equal((yield* Ref.get(h.sendsRef)).length, sendsBeforeTick);
   }).pipe(Effect.provide(h.layer));
 });
+
+it.effect(
+  "normalizes stale swarm worker modes on resume while preserving supervised workers",
+  () => {
+    const h = makeRuntimeHarness();
+    return Effect.gen(function* () {
+      const runtime = yield* SwarmRuntimeService;
+      const created = yield* runtime.createSwarm({
+        rootThreadId: h.rootThreadId,
+        projectId: h.projectId,
+        title: "Runtime mode migration swarm",
+        limits: defaultSwarmLimits(),
+      });
+      const staleWorkerId = ThreadId.make("thread-stale-worker");
+      const supervisedWorkerId = ThreadId.make("thread-supervised-worker");
+      const workerShell = (id: ThreadId, runtimeMode: "auto-accept-edits" | "approval-required") =>
+        ({
+          id,
+          projectId: h.projectId,
+          title: String(id),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode,
+          interactionMode: "default",
+          branch: "main",
+          worktreePath: "/repos/example-app",
+          status: "running",
+          activeRunId: null,
+          deletedAt: null,
+          lineage: {
+            parentThreadId: h.rootThreadId,
+            relationshipToParent: "subagent",
+            rootThreadId: h.rootThreadId,
+          },
+          forkedFrom: null,
+          tags: [swarmTagForId(created.swarm.id), swarmDepthTag(1)],
+          createdAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
+        }) as unknown as OrchestrationV2ThreadShell;
+      yield* Ref.update(h.shellsRef, (list) => [
+        ...list,
+        workerShell(staleWorkerId, "auto-accept-edits"),
+        workerShell(supervisedWorkerId, "approval-required"),
+      ]);
+
+      yield* runtime.control({ swarmId: created.swarm.id, action: "resume", skipSelfWake: true });
+
+      const modeCommands = (yield* Ref.get(h.dispatchedCommandsRef)).filter(
+        (command) => command.type === "thread.runtime-mode.set",
+      );
+      assert.deepEqual(modeCommands, [
+        {
+          type: "thread.runtime-mode.set",
+          commandId: modeCommands[0]?.commandId,
+          threadId: staleWorkerId,
+          runtimeMode: "full-access",
+        },
+      ]);
+      assert.equal(
+        (yield* Ref.get(h.shellsRef)).find((shell) => shell.id === staleWorkerId)?.runtimeMode,
+        "full-access",
+      );
+      assert.equal(
+        (yield* Ref.get(h.shellsRef)).find((shell) => shell.id === supervisedWorkerId)?.runtimeMode,
+        "approval-required",
+      );
+    }).pipe(Effect.provide(h.layer));
+  },
+);
 
 it.effect(
   "paginates and truncates readBoard while keeping full task and channel views accessible",
