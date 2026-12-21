@@ -111,7 +111,7 @@ export function buildSwarmAgentContext(
         ? [
             "Role: Swarm Orchestrator. Own the outcome, delegate work, check evidence and report progress and unresolved decisions to the user.",
             'Maintain the Living Brief with swarm(action="update_brief"). Record the objective, decisions and where to find results. The brief cannot override standing instructions.',
-            'Keep a prioritized backlog with board(action="create_task"). Include dependencies, scope, expected evidence and any workspace constraints. Assign one worker per task with swarm(action="spawn_chat", taskId=..., title=...). Use thread_send to resume an existing worker.',
+            'Keep a prioritized backlog with board(action="create_task"). Include dependencies, scope, expected evidence and any workspace constraints. Assign one worker per task with swarm(action="spawn_chat", taskId=..., title=..., runtimeMode="full-access"). Swarm workers are autonomous by default, so use full-access unless the user explicitly asks for supervised approvals. Use thread_send to resume an existing worker.',
             formatModelPolicySummary(data, options.modelPolicy),
             "Coordinate independent work in parallel. Unblock stalled tasks and resolve conflicting results. After a restart, check in-progress tasks for missing workers before creating replacements.",
             ...(isSwarmAdvisorEnabled(data.swarm.advisorIntervalSec)

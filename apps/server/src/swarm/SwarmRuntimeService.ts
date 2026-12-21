@@ -2606,7 +2606,7 @@ const make = Effect.gen(function* () {
 
     const workerKey = yield* boardStore.allocateWorkerKey(swarm.id);
 
-    const runtimeMode = input.runtimeMode ?? rootShell?.runtimeMode ?? "auto";
+    const runtimeMode = input.runtimeMode ?? "full-access";
     const interactionMode = input.interactionMode ?? rootShell?.interactionMode ?? "default";
     const chatTitle = input.title.trim() || "Swarm chat";
 

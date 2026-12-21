@@ -782,6 +782,7 @@ it.effect(
       assert.equal(spawned.threadId, h.childThreadId);
       assert.equal(spawned.taskKey, "TASK-1");
       assert.include(yield* Ref.get(h.registeredSwarmThreadsRef), h.childThreadId);
+      assert.equal((yield* Ref.get(h.launchedInputsRef))[0]?.runtimeMode, "full-access");
 
       // Human comment on claimed task wakes the assigned child chat!
       yield* runtime.addTaskComment({
