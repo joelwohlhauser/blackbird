@@ -3107,6 +3107,14 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_submit_output",
 ];
 
+const CLAUDE_SWARM_ADVISOR_MCP_ALLOWED_TOOLS = new Set(
+  McpProviderSession.SWARM_ADVISOR_TOOLS.map((tool) => rebrand(`mcp__t3-code__${tool}`)),
+);
+
+export function isClaudeSwarmAdvisorMcpTool(toolName: string): boolean {
+  return CLAUDE_SWARM_ADVISOR_MCP_ALLOWED_TOOLS.has(toolName);
+}
+
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
 const CLAUDE_T3_MCP_SERVER = BLACKBIRD_MCP_SERVER;
 
@@ -14803,7 +14811,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           if (hasSwarmAdvisorTag(context.input.appThread.tags)) {
-            if (providerRequestKindFromClaudeTool(toolName) === "file-read") {
+            if (
+              isClaudeSwarmAdvisorMcpTool(toolName) ||
+              providerRequestKindFromClaudeTool(toolName) === "file-read"
+            ) {
               return {
                 behavior: "allow",
                 updatedInput: toolInput,

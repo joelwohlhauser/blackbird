@@ -807,6 +807,13 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isFalse(overrides.allowedTools?.includes("Edit"));
   });
 
+  it("recognizes the advisor MCP tools in Claude's permission callback", () => {
+    assert.isTrue(ClaudeAdapter.isClaudeSwarmAdvisorMcpTool("mcp__blackbird__board"));
+    assert.isTrue(ClaudeAdapter.isClaudeSwarmAdvisorMcpTool("mcp__blackbird__swarm"));
+    assert.isTrue(ClaudeAdapter.isClaudeSwarmAdvisorMcpTool("mcp__blackbird__thread_read"));
+    assert.isFalse(ClaudeAdapter.isClaudeSwarmAdvisorMcpTool("mcp__blackbird__thread_send"));
+  });
+
   it("pre-approves only read-only blackbird tools in a read-only sandbox and matches toolkit annotations", () => {
     const mcpSession = makeMcpSession(ThreadId.make("thread-claude-mcp-read-only"));
     const overrides = ClaudeAdapter.claudeMcpQueryOverrides({
