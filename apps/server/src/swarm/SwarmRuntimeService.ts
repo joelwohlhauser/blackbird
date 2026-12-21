@@ -4070,6 +4070,13 @@ const make = Effect.gen(function* () {
             .pipe(Effect.ignore);
         }
 
+        if (swarm.status !== "completed") {
+          const shells = yield* listSwarmShells(swarm, { includeAdvisor: true });
+          for (const shell of shells) {
+            yield* ensureSwarmWorkerRuntimeMode(swarm, shell);
+          }
+        }
+
         // The event listener is already live. Only one path may publish the final recommendation.
         yield* advisorDispatchLocks.withLock(
           swarm.id,
@@ -4096,7 +4103,6 @@ const make = Effect.gen(function* () {
           for (const shell of shells) {
             yield* agentScope.registerSwarmThread?.(shell.id) ?? Effect.void;
             if (isManagedSwarmChild(swarm, shell)) {
-              yield* ensureSwarmWorkerRuntimeMode(swarm, shell);
               const childKind = classifySwarmChild(shell.tags);
               if (shouldAutoResolveSwarmQuestion(swarm, childKind)) {
                 const records = yield* threads
