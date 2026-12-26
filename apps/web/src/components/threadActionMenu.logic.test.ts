@@ -95,6 +95,13 @@ describe("buildSidebarThreadMenuItems", () => {
       canShareWithGuest: true,
       canContinueElsewhere: true,
       canMoveWorkspace: true,
+      spaceMove: {
+        spaces: [
+          { id: "home", name: "Home" },
+          { id: "work", name: "Work" },
+        ],
+        currentSpaceId: "home",
+      },
       confirmsDelete: true,
     });
     const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
@@ -109,6 +116,9 @@ describe("buildSidebarThreadMenuItems", () => {
       "organize",
       "group",
       "move-workspace",
+      "move-to-space",
+      "move-to-space:home",
+      "move-to-space:work",
       "continue-elsewhere",
       "archive",
       "delete",

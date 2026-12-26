@@ -144,10 +144,6 @@ export interface ThreadActionMenuState {
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   readonly projectFilter?: { readonly label: string; readonly isActive: boolean } | null;
-  readonly spaceMove?: {
-    readonly spaces: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-    readonly currentSpaceId: string | null;
-  } | null;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -161,6 +157,10 @@ export type SidebarThreadMenuState = Omit<
   "canFind" | "autoSettleEnabled" | "groups" | "supports"
 > & {
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
+  readonly spaceMove?: {
+    readonly spaces: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    readonly currentSpaceId: string | null;
+  } | null;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
 };
@@ -496,6 +496,19 @@ export function buildSidebarThreadMenuItems(
         },
         organize,
       ),
+      ...(state.spaceMove?.spaces.length
+        ? [
+            {
+              id: "move-to-space" as const,
+              label: resolve(msg("Move to space")),
+              children: state.spaceMove.spaces.map((space) => ({
+                id: `move-to-space:${space.id}` as const,
+                label: space.name,
+                checked: space.id === state.spaceMove?.currentSpaceId,
+              })),
+            },
+          ]
+        : []),
     ],
     [
       ...(state.canPopout
@@ -665,20 +678,6 @@ export function buildThreadActionMenuItems(
               ? resolve(msg("Show all projects"))
               : resolve(msg`Filter by ${{ project: state.projectFilter.label }}`),
             icon: "folder-tree",
-          },
-        ]
-      : []),
-    ...(state.spaceMove
-      ? [
-          {
-            id: "move-to-space" as const,
-            label: resolve(msg("Move to space")),
-            icon: "folder-tree",
-            children: state.spaceMove.spaces.map((space) => ({
-              id: `move-to-space:${space.id}` as const,
-              label: space.name,
-              checked: space.id === state.spaceMove?.currentSpaceId,
-            })),
           },
         ]
       : []),
